@@ -1,0 +1,418 @@
+"""Mesh data structures, UV-safe extraction, normals, hidden-body culling, and skin-preserving decimation."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+try:
+    import fast_simplification
+except ImportError:
+    fast_simplification = None
+
+
+@dataclass
+class MeshPart:
+    """Self-contained rigged mesh ready for Three.js preview or glTF 2.0 export."""
+
+    name: str
+    material_name: str
+    positions: np.ndarray  # (N, 3) float32
+    normals: np.ndarray  # (N, 3) float32
+    uvs: np.ndarray  # (N, 2) float32 in glTF space (0,0 top-left)
+    indices: np.ndarray  # (M, 3) uint32
+    joints: np.ndarray  # (N, 4) uint8 (or uint16 if >255 bones)
+    weights: np.ndarray  # (N, 4) float32
+    morph_deltas: Dict[str, np.ndarray] = field(default_factory=dict)  # name -> (N, 3) float32
+    double_sided: bool = False
+
+
+def compute_smooth_normals(positions: np.ndarray, indices: np.ndarray) -> np.ndarray:
+    """Area-weighted smooth vertex normals."""
+    normals = np.zeros_like(positions, dtype=np.float32)
+    if len(indices) == 0:
+        return normals
+    v0 = positions[indices[:, 0]]
+    v1 = positions[indices[:, 1]]
+    v2 = positions[indices[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    np.add.at(normals, indices[:, 0], fn)
+    np.add.at(normals, indices[:, 1], fn)
+    np.add.at(normals, indices[:, 2], fn)
+    lens = np.linalg.norm(normals, axis=1, keepdims=True)
+    lens = np.where(lens < 1e-8, 1.0, lens)
+    return (normals / lens).astype(np.float32)
+
+
+def convert_to_flat_faceted(part: MeshPart) -> MeshPart:
+    """Split vertices per triangle with crisp flat-faceted normals (classic low-poly stylized look)."""
+    tris = part.indices.reshape(-1)
+    pos = part.positions[tris].copy()
+    uvs = part.uvs[tris].copy()
+    jnt = part.joints[tris].copy()
+    wgt = part.weights[tris].copy()
+
+    n_tris = len(part.indices)
+    v0 = pos[0::3]
+    v1 = pos[1::3]
+    v2 = pos[2::3]
+    fn = np.cross(v1 - v0, v2 - v0)
+    lens = np.linalg.norm(fn, axis=1, keepdims=True)
+    lens = np.where(lens < 1e-8, 1.0, lens)
+    fn = (fn / lens).astype(np.float32)
+    normals = np.repeat(fn, 3, axis=0)
+
+    new_indices = np.arange(n_tris * 3, dtype=np.uint32).reshape(n_tris, 3)
+    new_morphs = {k: v[tris].copy() for k, v in part.morph_deltas.items()}
+    return MeshPart(
+        name=part.name,
+        material_name=part.material_name,
+        positions=pos,
+        normals=normals,
+        uvs=uvs,
+        indices=new_indices,
+        joints=jnt,
+        weights=wgt,
+        morph_deltas=new_morphs,
+        double_sided=part.double_sided,
+    )
+
+
+def extract_submesh_from_makehuman(
+    name: str,
+    material_name: str,
+    all_verts: np.ndarray,
+    all_uvs: np.ndarray,
+    all_joints: np.ndarray,
+    all_weights: np.ndarray,
+    tris_v: np.ndarray,
+    tris_vt: np.ndarray,
+    face_mask: Optional[np.ndarray] = None,
+    morph_deltas_full: Optional[Dict[str, np.ndarray]] = None,
+    double_sided: bool = False,
+) -> MeshPart:
+    """
+    Extract a UV-seam-correct submesh from MakeHuman's 19,158-vertex array.
+    Splits vertices only along UV seams so textures have zero stretching.
+    """
+    if face_mask is not None:
+        tris_v = tris_v[face_mask]
+        tris_vt = tris_vt[face_mask]
+
+    if len(tris_v) == 0:
+        return MeshPart(
+            name=name,
+            material_name=material_name,
+            positions=np.zeros((0, 3), dtype=np.float32),
+            normals=np.zeros((0, 3), dtype=np.float32),
+            uvs=np.zeros((0, 2), dtype=np.float32),
+            indices=np.zeros((0, 3), dtype=np.uint32),
+            joints=np.zeros((0, 4), dtype=np.uint8),
+            weights=np.zeros((0, 4), dtype=np.float32),
+            double_sided=double_sided,
+        )
+
+    flat_v = tris_v.reshape(-1)
+    flat_vt = tris_vt.reshape(-1)
+    # Unique (v, vt) pairs
+    keys = flat_v.astype(np.int64) * 100000 + flat_vt.astype(np.int64)
+    uniq_keys, inv = np.unique(keys, return_inverse=True)
+    uniq_v = (uniq_keys // 100000).astype(np.int32)
+    uniq_vt = (uniq_keys % 100000).astype(np.int32)
+
+    positions = all_verts[uniq_v].astype(np.float32)
+    uvs_obj = all_uvs[uniq_vt].astype(np.float32)
+    uvs = np.stack([uvs_obj[:, 0], 1.0 - uvs_obj[:, 1]], axis=1).astype(np.float32)
+    joints = all_joints[uniq_v].astype(np.uint8)
+    weights = all_weights[uniq_v].astype(np.float32)
+    indices = inv.reshape(-1, 3).astype(np.uint32)
+
+    # Compute smooth normals on welded geometry first so UV seams don't create shading creases
+    welded_v, welded_inv = np.unique(flat_v, return_inverse=True)
+    welded_pos = all_verts[welded_v].astype(np.float32)
+    welded_tris = welded_inv.reshape(-1, 3).astype(np.uint32)
+    welded_normals = compute_smooth_normals(welded_pos, welded_tris)
+    # Map back to UV-split vertices
+    v_to_welded = np.searchsorted(welded_v, uniq_v)
+    normals = welded_normals[v_to_welded].astype(np.float32)
+
+    morphs_sub: Dict[str, np.ndarray] = {}
+    if morph_deltas_full:
+        for mname, full_d in morph_deltas_full.items():
+            morphs_sub[mname] = full_d[uniq_v].astype(np.float32)
+
+    return MeshPart(
+        name=name,
+        material_name=material_name,
+        positions=positions,
+        normals=normals,
+        uvs=uvs,
+        indices=indices,
+        joints=joints,
+        weights=weights,
+        morph_deltas=morphs_sub,
+        double_sided=double_sided,
+    )
+
+
+def simplify_mesh_part(part: MeshPart, target_tris: int, preserve_uv_seams: bool = True) -> MeshPart:
+    """
+    Quadric decimation preserving skin weights, UVs, and runtime morph deltas.
+    Uses fast_simplification (QEM) on welded geometry, then transfers UVs/weights/morphs cleanly.
+    """
+    cur_tris = len(part.indices)
+    if fast_simplification is None or cur_tris <= target_tris or target_tris < 120:
+        return part
+
+    # Weld coincident UV-seam vertices before QEM so seams don't tear open
+    rounded = np.round(part.positions * 1e5).astype(np.int64)
+    _, uniq_idx, inv = np.unique(rounded, axis=0, return_index=True, return_inverse=True)
+    w_pos = part.positions[uniq_idx].astype(np.float32)
+    w_tris = inv[part.indices].astype(np.int32)
+
+    # Remove degenerate tris if any
+    valid = (w_tris[:, 0] != w_tris[:, 1]) & (w_tris[:, 1] != w_tris[:, 2]) & (w_tris[:, 0] != w_tris[:, 2])
+    w_tris = w_tris[valid]
+    if len(w_tris) <= target_tris:
+        return part
+
+    reduction = float(np.clip(1.0 - (target_tris / float(len(w_tris))), 0.05, 0.94))
+    new_pos, new_tris = fast_simplification.simplify(
+        w_pos, w_tris, target_reduction=reduction, agg=7
+    )
+    new_pos = np.asarray(new_pos, dtype=np.float32)
+    new_tris = np.asarray(new_tris, dtype=np.uint32)
+
+    if len(new_tris) == 0 or len(new_pos) == 0:
+        return part
+
+    # Transfer skinning weights & morph deltas via nearest original vertex
+    tree_orig = cKDTree(part.positions)
+    _, nn_idx = tree_orig.query(new_pos, k=1)
+
+    new_joints = part.joints[nn_idx].astype(np.uint8)
+    new_weights = part.weights[nn_idx].astype(np.float32)
+    # Re-normalize skin weights strictly
+    wsum = new_weights.sum(axis=1, keepdims=True)
+    wsum = np.where(wsum < 1e-6, 1.0, wsum)
+    new_weights = (new_weights / wsum).astype(np.float32)
+
+    new_uvs = part.uvs[nn_idx].astype(np.float32)
+
+    # Fix potential UV seam triangles: if a triangle wraps across a UV seam (delta U > 0.45),
+    # split only those seam triangles using nearest original UV per triangle centroid
+    if preserve_uv_seams and len(new_tris) > 0:
+        tri_u = new_uvs[new_tris, 0]
+        seam_tri = (tri_u.max(axis=1) - tri_u.min(axis=1)) > 0.45
+        if np.any(seam_tri):
+            orig_centroids = part.positions[part.indices].mean(axis=1)
+            tri_tree = cKDTree(orig_centroids)
+            seam_ids = np.where(seam_tri)[0]
+            seam_centroids = new_pos[new_tris[seam_ids]].mean(axis=1)
+            _, orig_tri_nn = tri_tree.query(seam_centroids, k=1)
+
+            extra_pos = []
+            extra_uvs = []
+            extra_jnt = []
+            extra_wgt = []
+            extra_morphs: Dict[str, List[np.ndarray]] = {k: [] for k in part.morph_deltas}
+            base_n = len(new_pos)
+
+            for s_i, o_ti in zip(seam_ids, orig_tri_nn):
+                o_tri = part.indices[o_ti]
+                o_pos_tri = part.positions[o_tri]
+                o_uv_tri = part.uvs[o_tri]
+                for c in range(3):
+                    vi = new_tris[s_i, c]
+                    p = new_pos[vi]
+                    # Nearest corner of the matched original triangle
+                    d2 = np.sum((o_pos_tri - p) ** 2, axis=1)
+                    best_c = int(np.argmin(d2))
+                    extra_pos.append(p)
+                    extra_uvs.append(o_uv_tri[best_c])
+                    extra_jnt.append(new_joints[vi])
+                    extra_wgt.append(new_weights[vi])
+                    for mk, mv in part.morph_deltas.items():
+                        extra_morphs[mk].append(mv[nn_idx[vi]])
+                    new_tris[s_i, c] = base_n
+                    base_n += 1
+
+            new_pos = np.vstack([new_pos, np.asarray(extra_pos, dtype=np.float32)])
+            new_uvs = np.vstack([new_uvs, np.asarray(extra_uvs, dtype=np.float32)])
+            new_joints = np.vstack([new_joints, np.asarray(extra_jnt, dtype=np.uint8)])
+            new_weights = np.vstack([new_weights, np.asarray(extra_wgt, dtype=np.float32)])
+            new_morphs = {
+                mk: np.vstack([mv[nn_idx], np.asarray(extra_morphs[mk], dtype=np.float32)]).astype(np.float32)
+                for mk, mv in part.morph_deltas.items()
+            }
+        else:
+            new_morphs = {mk: mv[nn_idx].astype(np.float32) for mk, mv in part.morph_deltas.items()}
+    else:
+        new_morphs = {mk: mv[nn_idx].astype(np.float32) for mk, mv in part.morph_deltas.items()}
+
+    new_normals = compute_smooth_normals(new_pos, new_tris)
+    return MeshPart(
+        name=part.name,
+        material_name=part.material_name,
+        positions=new_pos,
+        normals=new_normals,
+        uvs=new_uvs,
+        indices=new_tris,
+        joints=new_joints,
+        weights=new_weights,
+        morph_deltas=new_morphs,
+        double_sided=part.double_sided,
+    )
+
+
+def build_parametric_tube(
+    name: str,
+    material_name: str,
+    centers: np.ndarray,
+    radii_x: np.ndarray,
+    radii_z: np.ndarray,
+    n_sides: int,
+    bone_indices: np.ndarray,
+    bone_weights: Optional[np.ndarray] = None,
+    cap_start: bool = False,
+    cap_end: bool = False,
+    double_sided: bool = False,
+) -> MeshPart:
+    """Utility to build clean UV-mapped rigged tubular/sculpted geometry (braids, drapes, accessories, shoes)."""
+    n_rings = len(centers)
+    angles = np.linspace(0, 2.0 * np.pi, n_sides + 1, dtype=np.float32)
+    cos_a = np.cos(angles)
+    sin_a = np.sin(angles)
+
+    # Compute local frames along spine
+    tangents = np.zeros_like(centers, dtype=np.float32)
+    tangents[0] = centers[1] - centers[0]
+    tangents[-1] = centers[-1] - centers[-2]
+    if n_rings > 2:
+        tangents[1:-1] = centers[2:] - centers[:-2]
+    t_len = np.linalg.norm(tangents, axis=1, keepdims=True)
+    tangents = tangents / np.where(t_len < 1e-6, 1.0, t_len)
+
+    positions = []
+    uvs = []
+    joints = []
+    weights = []
+
+    for r in range(n_rings):
+        t = tangents[r]
+        ref = np.array([0.0, 0.0, 1.0], dtype=np.float32) if abs(t[2]) < 0.9 else np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        side = np.cross(t, ref)
+        side /= max(float(np.linalg.norm(side)), 1e-6)
+        fwd = np.cross(side, t)
+        fwd /= max(float(np.linalg.norm(fwd)), 1e-6)
+
+        v_coord = r / max(n_rings - 1, 1)
+        for s in range(n_sides + 1):
+            u_coord = s / n_sides
+            p = centers[r] + side * (cos_a[s] * radii_x[r]) + fwd * (sin_a[s] * radii_z[r])
+            positions.append(p)
+            uvs.append([u_coord, v_coord])
+            if bone_indices.ndim == 2:
+                joints.append(bone_indices[r])
+                weights.append(bone_weights[r])
+            else:
+                joints.append([int(bone_indices[r]), 0, 0, 0])
+                weights.append([1.0, 0.0, 0.0, 0.0])
+
+    stride = n_sides + 1
+    tris = []
+    for r in range(n_rings - 1):
+        for s in range(n_sides):
+            i0 = r * stride + s
+            i1 = i0 + 1
+            i2 = (r + 1) * stride + s
+            i3 = i2 + 1
+            tris.append([i0, i2, i1])
+            tris.append([i1, i2, i3])
+
+    if cap_start:
+        c_idx = len(positions)
+        positions.append(centers[0])
+        uvs.append([0.5, 0.0])
+        joints.append(joints[0])
+        weights.append(weights[0])
+        for s in range(n_sides):
+            tris.append([c_idx, s, s + 1])
+
+    if cap_end:
+        c_idx = len(positions)
+        last_base = (n_rings - 1) * stride
+        positions.append(centers[-1])
+        uvs.append([0.5, 1.0])
+        joints.append(joints[last_base])
+        weights.append(weights[last_base])
+        for s in range(n_sides):
+            tris.append([c_idx, last_base + s + 1, last_base + s])
+
+    pos_arr = np.asarray(positions, dtype=np.float32)
+    tri_arr = np.asarray(tris, dtype=np.uint32)
+    normals = compute_smooth_normals(pos_arr, tri_arr)
+    return MeshPart(
+        name=name,
+        material_name=material_name,
+        positions=pos_arr,
+        normals=normals,
+        uvs=np.asarray(uvs, dtype=np.float32),
+        indices=tri_arr,
+        joints=np.asarray(joints, dtype=np.uint8),
+        weights=np.asarray(weights, dtype=np.float32),
+        double_sided=double_sided,
+    )
+
+
+def merge_mesh_parts(parts: List[MeshPart], name: str, material_name: str) -> MeshPart:
+    """Merge multiple MeshParts (e.g. sharing a texture atlas) into one single draw call."""
+    parts = [p for p in parts if len(p.positions) > 0 and len(p.indices) > 0]
+    if not parts:
+        return MeshPart(
+            name=name,
+            material_name=material_name,
+            positions=np.zeros((0, 3), dtype=np.float32),
+            normals=np.zeros((0, 3), dtype=np.float32),
+            uvs=np.zeros((0, 2), dtype=np.float32),
+            indices=np.zeros((0, 3), dtype=np.uint32),
+            joints=np.zeros((0, 4), dtype=np.uint8),
+            weights=np.zeros((0, 4), dtype=np.float32),
+        )
+
+    pos_list, nrm_list, uv_list, idx_list, jnt_list, wgt_list = [], [], [], [], [], []
+    all_morph_names = sorted({k for p in parts for k in p.morph_deltas.keys()})
+    morph_lists: Dict[str, List[np.ndarray]] = {k: [] for k in all_morph_names}
+
+    offset = 0
+    any_double_sided = False
+    for p in parts:
+        pos_list.append(p.positions)
+        nrm_list.append(p.normals)
+        uv_list.append(p.uvs)
+        idx_list.append(p.indices + offset)
+        jnt_list.append(p.joints)
+        wgt_list.append(p.weights)
+        for mk in all_morph_names:
+            if mk in p.morph_deltas:
+                morph_lists[mk].append(p.morph_deltas[mk])
+            else:
+                morph_lists[mk].append(np.zeros_like(p.positions, dtype=np.float32))
+        offset += len(p.positions)
+        any_double_sided = any_double_sided or p.double_sided
+
+    return MeshPart(
+        name=name,
+        material_name=material_name,
+        positions=np.vstack(pos_list).astype(np.float32),
+        normals=np.vstack(nrm_list).astype(np.float32),
+        uvs=np.vstack(uv_list).astype(np.float32),
+        indices=np.vstack(idx_list).astype(np.uint32),
+        joints=np.vstack(jnt_list).astype(np.uint8),
+        weights=np.vstack(wgt_list).astype(np.float32),
+        morph_deltas={mk: np.vstack(vs).astype(np.float32) for mk, vs in morph_lists.items()},
+        double_sided=any_double_sided,
+    )

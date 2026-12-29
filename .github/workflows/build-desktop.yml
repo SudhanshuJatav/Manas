@@ -1,0 +1,58 @@
+name: Build Manas Desktop Installers
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  test-engine:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install engine dependencies
+        run: pip install -r engine/requirements.txt
+      - name: Run Manas geometry & GLB test suite
+        run: python3 engine/tests/test_engine.py
+
+  build-desktop:
+    needs: test-engine
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Studio UI dependencies
+        run: npm --prefix app ci || npm --prefix app install
+      - name: Build Studio UI
+        run: npm run build:ui
+      - name: Install Electron dependencies
+        run: npm ci || npm install
+      - name: Package Manas Desktop App (Linux)
+        if: runner.os == 'Linux'
+        run: npm run package:linux
+      - name: Package Manas Desktop App (Windows)
+        if: runner.os == 'Windows'
+        run: npm run package:win
+      - name: Package Manas Desktop App (macOS)
+        if: runner.os == 'macOS'
+        run: npm run package:mac
+      - name: Upload Desktop Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Manas-${{ runner.os }}
+          path: |
+            dist-desktop/*.AppImage
+            dist-desktop/*.tar.gz
+            dist-desktop/*.exe
+            dist-desktop/*.dmg
+          if-no-files-found: warn

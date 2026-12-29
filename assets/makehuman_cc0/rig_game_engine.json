@@ -1,0 +1,1484 @@
+{
+  "name": "manas_humanoid_53",
+  "source": "MakeHuman/MPFB2 game_engine (CC0)",
+  "bones": [
+    {
+      "index": 0,
+      "name": "Root",
+      "godot_name": "Root",
+      "mixamo_name": "mixamorig:Root",
+      "parent": "",
+      "parent_index": -1,
+      "head_verts": [
+        19150,
+        19151,
+        19152,
+        19153,
+        19154,
+        19155,
+        19156,
+        19157
+      ],
+      "tail_verts": [
+        19152,
+        19155
+      ]
+    },
+    {
+      "index": 1,
+      "name": "pelvis",
+      "godot_name": "Hips",
+      "mixamo_name": "mixamorig:Hips",
+      "parent": "Root",
+      "parent_index": 0,
+      "head_verts": [
+        13622,
+        13623,
+        13624,
+        13625,
+        13626,
+        13627,
+        13628,
+        13629
+      ],
+      "tail_verts": [
+        13630,
+        13631,
+        13632,
+        13633,
+        13634,
+        13635,
+        13636,
+        13637
+      ]
+    },
+    {
+      "index": 2,
+      "name": "spine_01",
+      "godot_name": "Spine",
+      "mixamo_name": "mixamorig:Spine",
+      "parent": "pelvis",
+      "parent_index": 1,
+      "head_verts": [
+        13630,
+        13631,
+        13632,
+        13633,
+        13634,
+        13635,
+        13636,
+        13637
+      ],
+      "tail_verts": [
+        13638,
+        13639,
+        13640,
+        13641,
+        13642,
+        13643,
+        13644,
+        13645
+      ]
+    },
+    {
+      "index": 3,
+      "name": "spine_02",
+      "godot_name": "Chest",
+      "mixamo_name": "mixamorig:Spine1",
+      "parent": "spine_01",
+      "parent_index": 2,
+      "head_verts": [
+        13638,
+        13639,
+        13640,
+        13641,
+        13642,
+        13643,
+        13644,
+        13645
+      ],
+      "tail_verts": [
+        13646,
+        13647,
+        13648,
+        13649,
+        13650,
+        13651,
+        13652,
+        13653
+      ]
+    },
+    {
+      "index": 4,
+      "name": "spine_03",
+      "godot_name": "UpperChest",
+      "mixamo_name": "mixamorig:Spine2",
+      "parent": "spine_02",
+      "parent_index": 3,
+      "head_verts": [
+        13646,
+        13647,
+        13648,
+        13649,
+        13650,
+        13651,
+        13652,
+        13653
+      ],
+      "tail_verts": [
+        13654,
+        13655,
+        13656,
+        13657,
+        13658,
+        13659,
+        13660,
+        13661
+      ]
+    },
+    {
+      "index": 5,
+      "name": "thigh_l",
+      "godot_name": "LeftUpperLeg",
+      "mixamo_name": "mixamorig:LeftUpLeg",
+      "parent": "pelvis",
+      "parent_index": 1,
+      "head_verts": [
+        13846,
+        13847,
+        13848,
+        13849,
+        13850,
+        13851,
+        13852,
+        13853
+      ],
+      "tail_verts": [
+        13838,
+        13839,
+        13840,
+        13841,
+        13842,
+        13843,
+        13844,
+        13845
+      ]
+    },
+    {
+      "index": 6,
+      "name": "thigh_r",
+      "godot_name": "RightUpperLeg",
+      "mixamo_name": "mixamorig:RightUpLeg",
+      "parent": "pelvis",
+      "parent_index": 1,
+      "head_verts": [
+        14286,
+        14287,
+        14288,
+        14289,
+        14290,
+        14291,
+        14292,
+        14293
+      ],
+      "tail_verts": [
+        14278,
+        14279,
+        14280,
+        14281,
+        14282,
+        14283,
+        14284,
+        14285
+      ]
+    },
+    {
+      "index": 7,
+      "name": "calf_l",
+      "godot_name": "LeftLowerLeg",
+      "mixamo_name": "mixamorig:LeftLeg",
+      "parent": "thigh_l",
+      "parent_index": 5,
+      "head_verts": [
+        13838,
+        13839,
+        13840,
+        13841,
+        13842,
+        13843,
+        13844,
+        13845
+      ],
+      "tail_verts": [
+        13830,
+        13831,
+        13832,
+        13833,
+        13834,
+        13835,
+        13836,
+        13837
+      ]
+    },
+    {
+      "index": 8,
+      "name": "calf_r",
+      "godot_name": "RightLowerLeg",
+      "mixamo_name": "mixamorig:RightLeg",
+      "parent": "thigh_r",
+      "parent_index": 6,
+      "head_verts": [
+        14278,
+        14279,
+        14280,
+        14281,
+        14282,
+        14283,
+        14284,
+        14285
+      ],
+      "tail_verts": [
+        14270,
+        14271,
+        14272,
+        14273,
+        14274,
+        14275,
+        14276,
+        14277
+      ]
+    },
+    {
+      "index": 9,
+      "name": "clavicle_l",
+      "godot_name": "LeftShoulder",
+      "mixamo_name": "mixamorig:LeftShoulder",
+      "parent": "spine_03",
+      "parent_index": 4,
+      "head_verts": [
+        14054,
+        14055,
+        14056,
+        14057,
+        14058,
+        14059,
+        14060,
+        14061
+      ],
+      "tail_verts": [
+        14046,
+        14047,
+        14048,
+        14049,
+        14050,
+        14051,
+        14052,
+        14053
+      ]
+    },
+    {
+      "index": 10,
+      "name": "clavicle_r",
+      "godot_name": "RightShoulder",
+      "mixamo_name": "mixamorig:RightShoulder",
+      "parent": "spine_03",
+      "parent_index": 4,
+      "head_verts": [
+        14494,
+        14495,
+        14496,
+        14497,
+        14498,
+        14499,
+        14500,
+        14501
+      ],
+      "tail_verts": [
+        14486,
+        14487,
+        14488,
+        14489,
+        14490,
+        14491,
+        14492,
+        14493
+      ]
+    },
+    {
+      "index": 11,
+      "name": "foot_l",
+      "godot_name": "LeftFoot",
+      "mixamo_name": "mixamorig:LeftFoot",
+      "parent": "calf_l",
+      "parent_index": 7,
+      "head_verts": [
+        13830,
+        13831,
+        13832,
+        13833,
+        13834,
+        13835,
+        13836,
+        13837
+      ],
+      "tail_verts": [
+        13670,
+        13671,
+        13672,
+        13673,
+        13674,
+        13675,
+        13676,
+        13677
+      ]
+    },
+    {
+      "index": 12,
+      "name": "foot_r",
+      "godot_name": "RightFoot",
+      "mixamo_name": "mixamorig:RightFoot",
+      "parent": "calf_r",
+      "parent_index": 8,
+      "head_verts": [
+        14270,
+        14271,
+        14272,
+        14273,
+        14274,
+        14275,
+        14276,
+        14277
+      ],
+      "tail_verts": [
+        14110,
+        14111,
+        14112,
+        14113,
+        14114,
+        14115,
+        14116,
+        14117
+      ]
+    },
+    {
+      "index": 13,
+      "name": "neck_01",
+      "godot_name": "Neck",
+      "mixamo_name": "mixamorig:Neck",
+      "parent": "spine_03",
+      "parent_index": 4,
+      "head_verts": [
+        14534,
+        14535,
+        14536,
+        14537,
+        14538,
+        14539,
+        14540,
+        14541
+      ],
+      "tail_verts": [
+        14070,
+        14071,
+        14072,
+        14073,
+        14074,
+        14075,
+        14076,
+        14077
+      ]
+    },
+    {
+      "index": 14,
+      "name": "upperarm_l",
+      "godot_name": "LeftUpperArm",
+      "mixamo_name": "mixamorig:LeftArm",
+      "parent": "clavicle_l",
+      "parent_index": 9,
+      "head_verts": [
+        14046,
+        14047,
+        14048,
+        14049,
+        14050,
+        14051,
+        14052,
+        14053
+      ],
+      "tail_verts": [
+        14038,
+        14039,
+        14040,
+        14041,
+        14042,
+        14043,
+        14044,
+        14045
+      ]
+    },
+    {
+      "index": 15,
+      "name": "upperarm_r",
+      "godot_name": "RightUpperArm",
+      "mixamo_name": "mixamorig:RightArm",
+      "parent": "clavicle_r",
+      "parent_index": 10,
+      "head_verts": [
+        14486,
+        14487,
+        14488,
+        14489,
+        14490,
+        14491,
+        14492,
+        14493
+      ],
+      "tail_verts": [
+        14478,
+        14479,
+        14480,
+        14481,
+        14482,
+        14483,
+        14484,
+        14485
+      ]
+    },
+    {
+      "index": 16,
+      "name": "ball_l",
+      "godot_name": "LeftToes",
+      "mixamo_name": "mixamorig:LeftToeBase",
+      "parent": "foot_l",
+      "parent_index": 11,
+      "head_verts": [
+        13670,
+        13671,
+        13672,
+        13673,
+        13674,
+        13675,
+        13676,
+        13677
+      ],
+      "tail_verts": [
+        13726,
+        13727,
+        13728,
+        13729,
+        13730,
+        13731,
+        13732,
+        13733
+      ]
+    },
+    {
+      "index": 17,
+      "name": "ball_r",
+      "godot_name": "RightToes",
+      "mixamo_name": "mixamorig:RightToeBase",
+      "parent": "foot_r",
+      "parent_index": 12,
+      "head_verts": [
+        14110,
+        14111,
+        14112,
+        14113,
+        14114,
+        14115,
+        14116,
+        14117
+      ],
+      "tail_verts": [
+        14166,
+        14167,
+        14168,
+        14169,
+        14170,
+        14171,
+        14172,
+        14173
+      ]
+    },
+    {
+      "index": 18,
+      "name": "head",
+      "godot_name": "Head",
+      "mixamo_name": "mixamorig:Head",
+      "parent": "neck_01",
+      "parent_index": 13,
+      "head_verts": [
+        14070,
+        14071,
+        14072,
+        14073,
+        14074,
+        14075,
+        14076,
+        14077
+      ],
+      "tail_verts": [
+        14566,
+        14567,
+        14568,
+        14569,
+        14570,
+        14571,
+        14572,
+        14573
+      ]
+    },
+    {
+      "index": 19,
+      "name": "lowerarm_l",
+      "godot_name": "LeftLowerArm",
+      "mixamo_name": "mixamorig:LeftForeArm",
+      "parent": "upperarm_l",
+      "parent_index": 14,
+      "head_verts": [
+        14038,
+        14039,
+        14040,
+        14041,
+        14042,
+        14043,
+        14044,
+        14045
+      ],
+      "tail_verts": [
+        14030,
+        14031,
+        14032,
+        14033,
+        14034,
+        14035,
+        14036,
+        14037
+      ]
+    },
+    {
+      "index": 20,
+      "name": "lowerarm_r",
+      "godot_name": "RightLowerArm",
+      "mixamo_name": "mixamorig:RightForeArm",
+      "parent": "upperarm_r",
+      "parent_index": 15,
+      "head_verts": [
+        14478,
+        14479,
+        14480,
+        14481,
+        14482,
+        14483,
+        14484,
+        14485
+      ],
+      "tail_verts": [
+        14470,
+        14471,
+        14472,
+        14473,
+        14474,
+        14475,
+        14476,
+        14477
+      ]
+    },
+    {
+      "index": 21,
+      "name": "hand_l",
+      "godot_name": "LeftHand",
+      "mixamo_name": "mixamorig:LeftHand",
+      "parent": "lowerarm_l",
+      "parent_index": 19,
+      "head_verts": [
+        14030,
+        14031,
+        14032,
+        14033,
+        14034,
+        14035,
+        14036,
+        14037
+      ],
+      "tail_verts": [
+        14014,
+        14015,
+        14016,
+        14017,
+        14018,
+        14019,
+        14020,
+        14021
+      ]
+    },
+    {
+      "index": 22,
+      "name": "hand_r",
+      "godot_name": "RightHand",
+      "mixamo_name": "mixamorig:RightHand",
+      "parent": "lowerarm_r",
+      "parent_index": 20,
+      "head_verts": [
+        14470,
+        14471,
+        14472,
+        14473,
+        14474,
+        14475,
+        14476,
+        14477
+      ],
+      "tail_verts": [
+        14454,
+        14455,
+        14456,
+        14457,
+        14458,
+        14459,
+        14460,
+        14461
+      ]
+    },
+    {
+      "index": 23,
+      "name": "index_01_l",
+      "godot_name": "LeftIndexProximal",
+      "mixamo_name": "mixamorig:LeftHandIndex1",
+      "parent": "hand_l",
+      "parent_index": 21,
+      "head_verts": [
+        13974,
+        13975,
+        13976,
+        13977,
+        13978,
+        13979,
+        13980,
+        13981
+      ],
+      "tail_verts": [
+        13918,
+        13919,
+        13920,
+        13921,
+        13922,
+        13923,
+        13924,
+        13925
+      ]
+    },
+    {
+      "index": 24,
+      "name": "index_01_r",
+      "godot_name": "RightIndexProximal",
+      "mixamo_name": "mixamorig:RightHandIndex1",
+      "parent": "hand_r",
+      "parent_index": 22,
+      "head_verts": [
+        14414,
+        14415,
+        14416,
+        14417,
+        14418,
+        14419,
+        14420,
+        14421
+      ],
+      "tail_verts": [
+        14358,
+        14359,
+        14360,
+        14361,
+        14362,
+        14363,
+        14364,
+        14365
+      ]
+    },
+    {
+      "index": 25,
+      "name": "index_02_l",
+      "godot_name": "LeftIndexIntermediate",
+      "mixamo_name": "mixamorig:LeftHandIndex2",
+      "parent": "index_01_l",
+      "parent_index": 23,
+      "head_verts": [
+        13918,
+        13919,
+        13920,
+        13921,
+        13922,
+        13923,
+        13924,
+        13925
+      ],
+      "tail_verts": [
+        13910,
+        13911,
+        13912,
+        13913,
+        13914,
+        13915,
+        13916,
+        13917
+      ]
+    },
+    {
+      "index": 26,
+      "name": "index_02_r",
+      "godot_name": "RightIndexIntermediate",
+      "mixamo_name": "mixamorig:RightHandIndex2",
+      "parent": "index_01_r",
+      "parent_index": 24,
+      "head_verts": [
+        14358,
+        14359,
+        14360,
+        14361,
+        14362,
+        14363,
+        14364,
+        14365
+      ],
+      "tail_verts": [
+        14350,
+        14351,
+        14352,
+        14353,
+        14354,
+        14355,
+        14356,
+        14357
+      ]
+    },
+    {
+      "index": 27,
+      "name": "index_03_l",
+      "godot_name": "LeftIndexDistal",
+      "mixamo_name": "mixamorig:LeftHandIndex3",
+      "parent": "index_02_l",
+      "parent_index": 25,
+      "head_verts": [
+        13910,
+        13911,
+        13912,
+        13913,
+        13914,
+        13915,
+        13916,
+        13917
+      ],
+      "tail_verts": [
+        13854,
+        13855,
+        13856,
+        13857,
+        13858,
+        13859,
+        13860,
+        13861
+      ]
+    },
+    {
+      "index": 28,
+      "name": "index_03_r",
+      "godot_name": "RightIndexDistal",
+      "mixamo_name": "mixamorig:RightHandIndex3",
+      "parent": "index_02_r",
+      "parent_index": 26,
+      "head_verts": [
+        14350,
+        14351,
+        14352,
+        14353,
+        14354,
+        14355,
+        14356,
+        14357
+      ],
+      "tail_verts": [
+        14294,
+        14295,
+        14296,
+        14297,
+        14298,
+        14299,
+        14300,
+        14301
+      ]
+    },
+    {
+      "index": 29,
+      "name": "middle_01_l",
+      "godot_name": "LeftMiddleProximal",
+      "mixamo_name": "mixamorig:LeftHandMiddle1",
+      "parent": "hand_l",
+      "parent_index": 21,
+      "head_verts": [
+        13966,
+        13967,
+        13968,
+        13969,
+        13970,
+        13971,
+        13972,
+        13973
+      ],
+      "tail_verts": [
+        13926,
+        13927,
+        13928,
+        13929,
+        13930,
+        13931,
+        13932,
+        13933
+      ]
+    },
+    {
+      "index": 30,
+      "name": "middle_01_r",
+      "godot_name": "RightMiddleProximal",
+      "mixamo_name": "mixamorig:RightHandMiddle1",
+      "parent": "hand_r",
+      "parent_index": 22,
+      "head_verts": [
+        14406,
+        14407,
+        14408,
+        14409,
+        14410,
+        14411,
+        14412,
+        14413
+      ],
+      "tail_verts": [
+        14366,
+        14367,
+        14368,
+        14369,
+        14370,
+        14371,
+        14372,
+        14373
+      ]
+    },
+    {
+      "index": 31,
+      "name": "middle_02_l",
+      "godot_name": "LeftMiddleIntermediate",
+      "mixamo_name": "mixamorig:LeftHandMiddle2",
+      "parent": "middle_01_l",
+      "parent_index": 29,
+      "head_verts": [
+        13926,
+        13927,
+        13928,
+        13929,
+        13930,
+        13931,
+        13932,
+        13933
+      ],
+      "tail_verts": [
+        13902,
+        13903,
+        13904,
+        13905,
+        13906,
+        13907,
+        13908,
+        13909
+      ]
+    },
+    {
+      "index": 32,
+      "name": "middle_02_r",
+      "godot_name": "RightMiddleIntermediate",
+      "mixamo_name": "mixamorig:RightHandMiddle2",
+      "parent": "middle_01_r",
+      "parent_index": 30,
+      "head_verts": [
+        14366,
+        14367,
+        14368,
+        14369,
+        14370,
+        14371,
+        14372,
+        14373
+      ],
+      "tail_verts": [
+        14342,
+        14343,
+        14344,
+        14345,
+        14346,
+        14347,
+        14348,
+        14349
+      ]
+    },
+    {
+      "index": 33,
+      "name": "middle_03_l",
+      "godot_name": "LeftMiddleDistal",
+      "mixamo_name": "mixamorig:LeftHandMiddle3",
+      "parent": "middle_02_l",
+      "parent_index": 31,
+      "head_verts": [
+        13902,
+        13903,
+        13904,
+        13905,
+        13906,
+        13907,
+        13908,
+        13909
+      ],
+      "tail_verts": [
+        13862,
+        13863,
+        13864,
+        13865,
+        13866,
+        13867,
+        13868,
+        13869
+      ]
+    },
+    {
+      "index": 34,
+      "name": "middle_03_r",
+      "godot_name": "RightMiddleDistal",
+      "mixamo_name": "mixamorig:RightHandMiddle3",
+      "parent": "middle_02_r",
+      "parent_index": 32,
+      "head_verts": [
+        14342,
+        14343,
+        14344,
+        14345,
+        14346,
+        14347,
+        14348,
+        14349
+      ],
+      "tail_verts": [
+        14302,
+        14303,
+        14304,
+        14305,
+        14306,
+        14307,
+        14308,
+        14309
+      ]
+    },
+    {
+      "index": 35,
+      "name": "pinky_01_l",
+      "godot_name": "LeftLittleProximal",
+      "mixamo_name": "mixamorig:LeftHandPinky1",
+      "parent": "hand_l",
+      "parent_index": 21,
+      "head_verts": [
+        13950,
+        13951,
+        13952,
+        13953,
+        13954,
+        13955,
+        13956,
+        13957
+      ],
+      "tail_verts": [
+        13942,
+        13943,
+        13944,
+        13945,
+        13946,
+        13947,
+        13948,
+        13949
+      ]
+    },
+    {
+      "index": 36,
+      "name": "pinky_01_r",
+      "godot_name": "RightLittleProximal",
+      "mixamo_name": "mixamorig:RightHandPinky1",
+      "parent": "hand_r",
+      "parent_index": 22,
+      "head_verts": [
+        14390,
+        14391,
+        14392,
+        14393,
+        14394,
+        14395,
+        14396,
+        14397
+      ],
+      "tail_verts": [
+        14382,
+        14383,
+        14384,
+        14385,
+        14386,
+        14387,
+        14388,
+        14389
+      ]
+    },
+    {
+      "index": 37,
+      "name": "pinky_02_l",
+      "godot_name": "LeftLittleIntermediate",
+      "mixamo_name": "mixamorig:LeftHandPinky2",
+      "parent": "pinky_01_l",
+      "parent_index": 35,
+      "head_verts": [
+        13942,
+        13943,
+        13944,
+        13945,
+        13946,
+        13947,
+        13948,
+        13949
+      ],
+      "tail_verts": [
+        13886,
+        13887,
+        13888,
+        13889,
+        13890,
+        13891,
+        13892,
+        13893
+      ]
+    },
+    {
+      "index": 38,
+      "name": "pinky_02_r",
+      "godot_name": "RightLittleIntermediate",
+      "mixamo_name": "mixamorig:RightHandPinky2",
+      "parent": "pinky_01_r",
+      "parent_index": 36,
+      "head_verts": [
+        14382,
+        14383,
+        14384,
+        14385,
+        14386,
+        14387,
+        14388,
+        14389
+      ],
+      "tail_verts": [
+        14326,
+        14327,
+        14328,
+        14329,
+        14330,
+        14331,
+        14332,
+        14333
+      ]
+    },
+    {
+      "index": 39,
+      "name": "pinky_03_l",
+      "godot_name": "LeftLittleDistal",
+      "mixamo_name": "mixamorig:LeftHandPinky3",
+      "parent": "pinky_02_l",
+      "parent_index": 37,
+      "head_verts": [
+        13886,
+        13887,
+        13888,
+        13889,
+        13890,
+        13891,
+        13892,
+        13893
+      ],
+      "tail_verts": [
+        13878,
+        13879,
+        13880,
+        13881,
+        13882,
+        13883,
+        13884,
+        13885
+      ]
+    },
+    {
+      "index": 40,
+      "name": "pinky_03_r",
+      "godot_name": "RightLittleDistal",
+      "mixamo_name": "mixamorig:RightHandPinky3",
+      "parent": "pinky_02_r",
+      "parent_index": 38,
+      "head_verts": [
+        14326,
+        14327,
+        14328,
+        14329,
+        14330,
+        14331,
+        14332,
+        14333
+      ],
+      "tail_verts": [
+        14318,
+        14319,
+        14320,
+        14321,
+        14322,
+        14323,
+        14324,
+        14325
+      ]
+    },
+    {
+      "index": 41,
+      "name": "ring_01_l",
+      "godot_name": "LeftRingProximal",
+      "mixamo_name": "mixamorig:LeftHandRing1",
+      "parent": "hand_l",
+      "parent_index": 21,
+      "head_verts": [
+        13958,
+        13959,
+        13960,
+        13961,
+        13962,
+        13963,
+        13964,
+        13965
+      ],
+      "tail_verts": [
+        13934,
+        13935,
+        13936,
+        13937,
+        13938,
+        13939,
+        13940,
+        13941
+      ]
+    },
+    {
+      "index": 42,
+      "name": "ring_01_r",
+      "godot_name": "RightRingProximal",
+      "mixamo_name": "mixamorig:RightHandRing1",
+      "parent": "hand_r",
+      "parent_index": 22,
+      "head_verts": [
+        14398,
+        14399,
+        14400,
+        14401,
+        14402,
+        14403,
+        14404,
+        14405
+      ],
+      "tail_verts": [
+        14374,
+        14375,
+        14376,
+        14377,
+        14378,
+        14379,
+        14380,
+        14381
+      ]
+    },
+    {
+      "index": 43,
+      "name": "ring_02_l",
+      "godot_name": "LeftRingIntermediate",
+      "mixamo_name": "mixamorig:LeftHandRing2",
+      "parent": "ring_01_l",
+      "parent_index": 41,
+      "head_verts": [
+        13934,
+        13935,
+        13936,
+        13937,
+        13938,
+        13939,
+        13940,
+        13941
+      ],
+      "tail_verts": [
+        13894,
+        13895,
+        13896,
+        13897,
+        13898,
+        13899,
+        13900,
+        13901
+      ]
+    },
+    {
+      "index": 44,
+      "name": "ring_02_r",
+      "godot_name": "RightRingIntermediate",
+      "mixamo_name": "mixamorig:RightHandRing2",
+      "parent": "ring_01_r",
+      "parent_index": 42,
+      "head_verts": [
+        14374,
+        14375,
+        14376,
+        14377,
+        14378,
+        14379,
+        14380,
+        14381
+      ],
+      "tail_verts": [
+        14334,
+        14335,
+        14336,
+        14337,
+        14338,
+        14339,
+        14340,
+        14341
+      ]
+    },
+    {
+      "index": 45,
+      "name": "ring_03_l",
+      "godot_name": "LeftRingDistal",
+      "mixamo_name": "mixamorig:LeftHandRing3",
+      "parent": "ring_02_l",
+      "parent_index": 43,
+      "head_verts": [
+        13894,
+        13895,
+        13896,
+        13897,
+        13898,
+        13899,
+        13900,
+        13901
+      ],
+      "tail_verts": [
+        13870,
+        13871,
+        13872,
+        13873,
+        13874,
+        13875,
+        13876,
+        13877
+      ]
+    },
+    {
+      "index": 46,
+      "name": "ring_03_r",
+      "godot_name": "RightRingDistal",
+      "mixamo_name": "mixamorig:RightHandRing3",
+      "parent": "ring_02_r",
+      "parent_index": 44,
+      "head_verts": [
+        14334,
+        14335,
+        14336,
+        14337,
+        14338,
+        14339,
+        14340,
+        14341
+      ],
+      "tail_verts": [
+        14310,
+        14311,
+        14312,
+        14313,
+        14314,
+        14315,
+        14316,
+        14317
+      ]
+    },
+    {
+      "index": 47,
+      "name": "thumb_01_l",
+      "godot_name": "LeftThumbMetacarpal",
+      "mixamo_name": "mixamorig:LeftHandThumb1",
+      "parent": "hand_l",
+      "parent_index": 21,
+      "head_verts": [
+        14006,
+        14007,
+        14008,
+        14009,
+        14010,
+        14011,
+        14012,
+        14013
+      ],
+      "tail_verts": [
+        13998,
+        13999,
+        14000,
+        14001,
+        14002,
+        14003,
+        14004,
+        14005
+      ]
+    },
+    {
+      "index": 48,
+      "name": "thumb_01_r",
+      "godot_name": "RightThumbMetacarpal",
+      "mixamo_name": "mixamorig:RightHandThumb1",
+      "parent": "hand_r",
+      "parent_index": 22,
+      "head_verts": [
+        14446,
+        14447,
+        14448,
+        14449,
+        14450,
+        14451,
+        14452,
+        14453
+      ],
+      "tail_verts": [
+        14438,
+        14439,
+        14440,
+        14441,
+        14442,
+        14443,
+        14444,
+        14445
+      ]
+    },
+    {
+      "index": 49,
+      "name": "thumb_02_l",
+      "godot_name": "LeftThumbProximal",
+      "mixamo_name": "mixamorig:LeftHandThumb2",
+      "parent": "thumb_01_l",
+      "parent_index": 47,
+      "head_verts": [
+        13998,
+        13999,
+        14000,
+        14001,
+        14002,
+        14003,
+        14004,
+        14005
+      ],
+      "tail_verts": [
+        13990,
+        13991,
+        13992,
+        13993,
+        13994,
+        13995,
+        13996,
+        13997
+      ]
+    },
+    {
+      "index": 50,
+      "name": "thumb_02_r",
+      "godot_name": "RightThumbProximal",
+      "mixamo_name": "mixamorig:RightHandThumb2",
+      "parent": "thumb_01_r",
+      "parent_index": 48,
+      "head_verts": [
+        14438,
+        14439,
+        14440,
+        14441,
+        14442,
+        14443,
+        14444,
+        14445
+      ],
+      "tail_verts": [
+        14430,
+        14431,
+        14432,
+        14433,
+        14434,
+        14435,
+        14436,
+        14437
+      ]
+    },
+    {
+      "index": 51,
+      "name": "thumb_03_l",
+      "godot_name": "LeftThumbDistal",
+      "mixamo_name": "mixamorig:LeftHandThumb3",
+      "parent": "thumb_02_l",
+      "parent_index": 49,
+      "head_verts": [
+        13990,
+        13991,
+        13992,
+        13993,
+        13994,
+        13995,
+        13996,
+        13997
+      ],
+      "tail_verts": [
+        13982,
+        13983,
+        13984,
+        13985,
+        13986,
+        13987,
+        13988,
+        13989
+      ]
+    },
+    {
+      "index": 52,
+      "name": "thumb_03_r",
+      "godot_name": "RightThumbDistal",
+      "mixamo_name": "mixamorig:RightHandThumb3",
+      "parent": "thumb_02_r",
+      "parent_index": 50,
+      "head_verts": [
+        14430,
+        14431,
+        14432,
+        14433,
+        14434,
+        14435,
+        14436,
+        14437
+      ],
+      "tail_verts": [
+        14422,
+        14423,
+        14424,
+        14425,
+        14426,
+        14427,
+        14428,
+        14429
+      ]
+    }
+  ]
+}

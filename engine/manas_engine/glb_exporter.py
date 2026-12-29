@@ -1,0 +1,623 @@
+"""
+Spec-compliant glTF 2.0 (.glb) binary exporter & full character assembly pipeline for Godot 4.
+
+Supports:
+- Both Stylized Low-Poly and Semi-Realistic Mid-Poly (+ High-Detail) modes
+- Both Smooth / Crisp Stylized and Flat-Faceted shading
+- Both Baked Single-Mesh (with ORM single-atlas 1 draw call!) AND Modular Parts modes
+- Both Embedded Animations AND Separate Shared Godot AnimationLibrary .glb
+- Optional Runtime Blendshapes (Morph Targets) preserved in GLB
+- Optional LOD0 / LOD1 / LOD2 generation
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import pathlib
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+import pygltflib as gltf
+
+from .assets import ManasAssets, load_assets
+from .clothing import build_clothing
+from .hair import build_hair_and_accessories
+from .mesh_ops import (
+    MeshPart,
+    convert_to_flat_faceted,
+    extract_submesh_from_makehuman,
+    merge_mesh_parts,
+    simplify_mesh_part,
+)
+from .morpher import compute_morphed_vertices, compute_runtime_morph_deltas
+from .rig_animations import AnimationClipData, RigBone, build_rig_from_morphed_verts, generate_animations
+from .schema import CharacterSpec
+from .skin_textiles import (
+    PBRMaterialTextures,
+    generate_eye_textures,
+    generate_hair_textures,
+    generate_skin_textures,
+    generate_solid_material,
+    generate_textile_textures,
+    pack_orm_atlas,
+)
+
+
+@dataclass
+class AssembledCharacter:
+    spec: CharacterSpec
+    parts: List[MeshPart]
+    materials: Dict[str, PBRMaterialTextures]
+    bones: List[RigBone]
+    animations: List[AnimationClipData]
+    stats: dict
+
+
+def _remap_part_uvs_to_atlas(part: MeshPart, uv_rects: Dict[str, Tuple[float, float, float, float]]) -> MeshPart:
+    rect = uv_rects.get(part.material_name)
+    if rect is None or len(part.uvs) == 0:
+        return part
+    u0, v0, us, vs = rect
+    uvs = np.clip(part.uvs, 0.0, 1.0)
+    new_uvs = np.stack([u0 + uvs[:, 0] * us, v0 + uvs[:, 1] * vs], axis=1).astype(np.float32)
+    return MeshPart(
+        name=part.name,
+        material_name="Manas_Atlas",
+        positions=part.positions,
+        normals=part.normals,
+        uvs=new_uvs,
+        indices=part.indices,
+        joints=part.joints,
+        weights=part.weights,
+        morph_deltas=part.morph_deltas,
+        double_sided=part.double_sided,
+    )
+
+
+def assemble_character(
+    spec: CharacterSpec,
+    assets: Optional[ManasAssets] = None,
+    lod_scale: float = 1.0,
+    for_preview: bool = False,
+) -> AssembledCharacter:
+    """Run the complete Manas pipeline: Morph -> Cloth -> Hair -> Simplify -> Shade -> Rig -> Animate."""
+    if assets is None:
+        assets = load_assets()
+
+    verts_m, _ = compute_morphed_vertices(assets, spec)
+    morph_deltas_full = (
+        compute_runtime_morph_deltas(assets, spec, verts_m)
+        if (spec.export.include_blendshapes and not for_preview)
+        else None
+    )
+
+    # 1. Build Clothing (allocates spring bones starting at index 53)
+    next_sb = len(assets.rig_bones)
+    cloth_res = build_clothing(
+        assets, verts_m, spec, morph_deltas_full=morph_deltas_full, next_spring_bone_idx=next_sb
+    )
+    sb_count = sum(len(v) for v in cloth_res.spring_chains.values())
+    next_sb += sb_count
+
+    # 2. Build Hair, Facial Hair, Headwear & Glasses
+    hair_res = build_hair_and_accessories(assets, verts_m, spec, next_spring_bone_idx=next_sb)
+    all_spring_chains = {**cloth_res.spring_chains, **hair_res.spring_chains}
+
+    # 3. Extract Body (with hidden-body faces culled!) and Eyeballs
+    body_grp = assets.groups["body"]
+    visible_body_mask = ~cloth_res.hidden_body_face_mask
+    body_part = extract_submesh_from_makehuman(
+        name="Body",
+        material_name="Skin",
+        all_verts=verts_m,
+        all_uvs=assets.base_uvs,
+        all_joints=assets.joints,
+        all_weights=assets.weights,
+        tris_v=body_grp["tris_v"],
+        tris_vt=body_grp["tris_vt"],
+        face_mask=visible_body_mask,
+        morph_deltas_full=morph_deltas_full,
+        double_sided=False,
+    )
+
+    eye_parts = []
+    for side in ("l", "r"):
+        eg = assets.groups[f"helper_{side}_eye"]
+        ep = extract_submesh_from_makehuman(
+            name=f"Eye_{side}",
+            material_name="Eyes",
+            all_verts=verts_m,
+            all_uvs=assets.base_uvs,
+            all_joints=assets.joints,
+            all_weights=assets.weights,
+            tris_v=eg["tris_v"],
+            tris_vt=eg["tris_vt"],
+            morph_deltas_full=None,
+        )
+        # Remap eye UVs cleanly into spherical front projection so iris faces +Z!
+        if len(ep.positions) > 0:
+            center = ep.positions.mean(axis=0)
+            rel = ep.positions - center
+            r = np.linalg.norm(rel, axis=1, keepdims=True)
+            rel = rel / np.where(r < 1e-6, 1.0, r)
+            ep.uvs = np.stack([0.5 + rel[:, 0] * 0.45, 0.5 - rel[:, 1] * 0.45], axis=1).astype(np.float32)
+        eye_parts.append(ep)
+    eyes_merged = merge_mesh_parts(eye_parts, name="Eyes", material_name="Eyes")
+
+    # 4. Target Poly-Budget Decimation (Stylized Low-Poly vs Semi-Realistic Mid-Poly vs High Detail)
+    if spec.export.target_tris is not None:
+        base_budget = int(spec.export.target_tris)
+    elif spec.style_mode == "stylized_lowpoly":
+        base_budget = 3400
+    elif spec.style_mode == "semi_realistic_midpoly":
+        base_budget = 9200
+    else:
+        base_budget = 24000
+
+    budget = max(1200, int(base_budget * lod_scale))
+    body_budget = int(budget * 0.56)
+    garment_budget = int(budget * 0.16)
+
+    if len(body_part.indices) > body_budget:
+        body_part = simplify_mesh_part(body_part, target_tris=body_budget, preserve_uv_seams=True)
+
+    processed_cloth: List[MeshPart] = []
+    for cp in cloth_res.parts:
+        if len(cp.indices) > garment_budget and cp.name in ("Top", "Bottom"):
+            cp = simplify_mesh_part(cp, target_tris=garment_budget, preserve_uv_seams=True)
+        processed_cloth.append(cp)
+
+    raw_parts: List[MeshPart] = [body_part, eyes_merged] + processed_cloth + hair_res.parts
+    raw_parts = [p for p in raw_parts if len(p.positions) > 0 and len(p.indices) > 0]
+
+    # 5. Shading Mode (Flat-Faceted Low-Poly vs Smooth/Crisp)
+    if spec.shading_mode == "flat_faceted":
+        raw_parts = [
+            convert_to_flat_faceted(p) if p.name != "Eyes" else p for p in raw_parts
+        ]
+
+    # 6. Generate PBR Materials (Skin, Eyes, Hair, Textiles, Footwear, Headwear, Glasses, Gajra)
+    tex_size = 512 if for_preview else min(1024, spec.export.texture_size)
+    used_mats = {p.material_name for p in raw_parts}
+    materials: Dict[str, PBRMaterialTextures] = {}
+
+    if "Skin" in used_mats:
+        materials["Skin"] = generate_skin_textures(spec, size=tex_size)
+    if "Eyes" in used_mats:
+        materials["Eyes"] = generate_eye_textures(spec, size=128)
+    if "Hair" in used_mats:
+        materials["Hair"] = generate_hair_textures(spec, size=256)
+    if "Gajra" in used_mats:
+        materials["Gajra"] = generate_solid_material("Gajra", "#f7f4e8", roughness=0.72)
+    if "Top" in used_mats:
+        materials["Top"] = generate_textile_textures(
+            "Top", spec.clothing.top_textile, seed=spec.seed + 11, size=tex_size, double_sided=True
+        )
+    if "Bottom" in used_mats:
+        materials["Bottom"] = generate_textile_textures(
+            "Bottom", spec.clothing.bottom_textile, seed=spec.seed + 22, size=tex_size, double_sided=True
+        )
+    if "Drape" in used_mats:
+        materials["Drape"] = generate_textile_textures(
+            "Drape", spec.clothing.drape_textile, seed=spec.seed + 33, size=tex_size, double_sided=True
+        )
+    if "Footwear" in used_mats:
+        materials["Footwear"] = generate_solid_material("Footwear", spec.clothing.footwear_color, roughness=0.68)
+    if "Headwear" in used_mats:
+        from .schema import GarmentTextile
+        hw_tex = GarmentTextile(
+            primary_color=spec.hair.headwear_color,
+            accent_color=spec.hair.headwear_accent,
+            pattern="zari_border" if spec.hair.headwear == "rajasthani_pagdi" else "solid_cotton",
+            wear=0.08,
+        )
+        materials["Headwear"] = generate_textile_textures(
+            "Headwear", hw_tex, seed=spec.seed + 44, size=256, double_sided=True
+        )
+    if "Glasses" in used_mats:
+        materials["Glasses"] = generate_solid_material("Glasses", spec.skin.glasses_color, roughness=0.25, metallic=0.75)
+
+    # 7. Material Packing & Mesh Merging
+    final_parts = raw_parts
+    final_materials = materials
+
+    if spec.export.material_mode == "orm_atlas" and not for_preview:
+        atlas_mat, uv_rects = pack_orm_atlas(materials, atlas_size=spec.export.texture_size)
+        remapped = [_remap_part_uvs_to_atlas(p, uv_rects) for p in raw_parts]
+        final_materials = {"Manas_Atlas": atlas_mat}
+        if spec.export.export_mode == "baked_single":
+            final_parts = [merge_mesh_parts(remapped, name=spec.name, material_name="Manas_Atlas")]
+        else:
+            final_parts = remapped
+    else:
+        if spec.export.export_mode == "baked_single" and not for_preview:
+            # Group parts sharing the same material to minimize draw calls while keeping separate materials
+            by_mat: Dict[str, List[MeshPart]] = {}
+            for p in raw_parts:
+                by_mat.setdefault(p.material_name, []).append(p)
+            final_parts = [
+                merge_mesh_parts(plist, name=f"{spec.name}_{mname}", material_name=mname)
+                for mname, plist in by_mat.items()
+            ]
+
+    # 8. Build Skeleton & Synthesize Animations
+    bones = build_rig_from_morphed_verts(assets, verts_m, spec.export.rig_type, all_spring_chains)
+    animations = generate_animations(bones, spec.export.animations, spec)
+
+    total_tris = int(sum(len(p.indices) for p in final_parts))
+    total_verts = int(sum(len(p.positions) for p in final_parts))
+    body_h = float(verts_m[assets.groups["body"]["verts"], 1].max())
+    stats = {
+        "triangles": total_tris,
+        "vertices": total_verts,
+        "draw_calls": len(final_parts),
+        "materials": len(final_materials),
+        "bones": len(bones),
+        "spring_bones": len(bones) - len(assets.rig_bones),
+        "animations": [a.name for a in animations],
+        "height_m": round(body_h, 3),
+        "hidden_body_tris_culled": int(cloth_res.hidden_body_face_mask.sum()),
+        "style_mode": spec.style_mode,
+        "rig_type": spec.export.rig_type,
+    }
+
+    return AssembledCharacter(
+        spec=spec,
+        parts=final_parts,
+        materials=final_materials,
+        bones=bones,
+        animations=animations,
+        stats=stats,
+    )
+
+
+class _BinBuilder:
+    """Helper that packs 4-byte aligned binary buffers and creates glTF BufferViews & Accessors."""
+
+    def __init__(self) -> None:
+        self.buf = bytearray()
+        self.buffer_views: List[gltf.BufferView] = []
+        self.accessors: List[gltf.Accessor] = []
+
+    def _pad4(self) -> None:
+        rem = len(self.buf) % 4
+        if rem:
+            self.buf.extend(b"\x00" * (4 - rem))
+
+    def add_bytes(self, data: bytes, target: Optional[int] = None) -> int:
+        self._pad4()
+        offset = len(self.buf)
+        self.buf.extend(data)
+        self._pad4()
+        bv_idx = len(self.buffer_views)
+        self.buffer_views.append(
+            gltf.BufferView(buffer=0, byteOffset=offset, byteLength=len(data), target=target)
+        )
+        return bv_idx
+
+    def add_array(
+        self,
+        arr: np.ndarray,
+        accessor_type: str,
+        component_type: int,
+        target: Optional[int] = None,
+        include_minmax: bool = False,
+    ) -> int:
+        raw = np.ascontiguousarray(arr).tobytes()
+        bv_idx = self.add_bytes(raw, target=target)
+        acc_kwargs = {
+            "bufferView": bv_idx,
+            "componentType": component_type,
+            "count": int(arr.shape[0]),
+            "type": accessor_type,
+        }
+        if include_minmax and len(arr) > 0:
+            if arr.ndim == 1:
+                acc_kwargs["min"] = [float(arr.min())]
+                acc_kwargs["max"] = [float(arr.max())]
+            else:
+                acc_kwargs["min"] = [float(x) for x in arr.min(axis=0)]
+                acc_kwargs["max"] = [float(x) for x in arr.max(axis=0)]
+        acc_idx = len(self.accessors)
+        self.accessors.append(gltf.Accessor(**acc_kwargs))
+        return acc_idx
+
+
+def _pil_to_png_bytes(img) -> bytes:
+    bio = io.BytesIO()
+    img.save(bio, format="PNG", optimize=True)
+    return bio.getvalue()
+
+
+def export_glb_bytes(
+    assembled: AssembledCharacter,
+    include_meshes: bool = True,
+    include_animations: bool = True,
+) -> bytes:
+    """
+    Serialize an AssembledCharacter to a clean, Godot 4 & Three.js validated glTF 2.0 binary (.glb).
+    Set `include_meshes=False, include_animations=True` to export a standalone Godot AnimationLibrary .glb!
+    """
+    bb = _BinBuilder()
+    images: List[gltf.Image] = []
+    textures: List[gltf.Texture] = []
+    samplers: List[gltf.Sampler] = [
+        gltf.Sampler(magFilter=gltf.LINEAR, minFilter=gltf.LINEAR_MIPMAP_LINEAR, wrapS=gltf.REPEAT, wrapT=gltf.REPEAT)
+    ]
+    materials_gltf: List[gltf.Material] = []
+    mat_name_to_idx: Dict[str, int] = {}
+
+    if include_meshes:
+        for mname, mat in assembled.materials.items():
+            # Albedo image
+            alb_bv = bb.add_bytes(_pil_to_png_bytes(mat.albedo))
+            alb_img_idx = len(images)
+            images.append(gltf.Image(bufferView=alb_bv, mimeType="image/png", name=f"{mname}_Albedo"))
+            alb_tex_idx = len(textures)
+            textures.append(gltf.Texture(sampler=0, source=alb_img_idx))
+
+            # ORM image (R=AO, G=Roughness, B=Metallic)
+            orm_bv = bb.add_bytes(_pil_to_png_bytes(mat.orm))
+            orm_img_idx = len(images)
+            images.append(gltf.Image(bufferView=orm_bv, mimeType="image/png", name=f"{mname}_ORM"))
+            orm_tex_idx = len(textures)
+            textures.append(gltf.Texture(sampler=0, source=orm_img_idx))
+
+            mat_idx = len(materials_gltf)
+            mat_name_to_idx[mname] = mat_idx
+            materials_gltf.append(
+                gltf.Material(
+                    name=mname,
+                    pbrMetallicRoughness=gltf.PbrMetallicRoughness(
+                        baseColorFactor=list(mat.base_color_factor),
+                        baseColorTexture=gltf.TextureInfo(index=alb_tex_idx),
+                        metallicFactor=mat.metallic_factor,
+                        roughnessFactor=mat.roughness_factor,
+                        metallicRoughnessTexture=gltf.TextureInfo(index=orm_tex_idx),
+                    ),
+                    occlusionTexture=gltf.OcclusionTextureInfo(index=orm_tex_idx, strength=0.85),
+                    doubleSided=mat.double_sided,
+                )
+            )
+
+    # Build Nodes: Node 0 = Armature Root wrapper, followed by all Bone Nodes
+    nodes: List[gltf.Node] = []
+    armature_node_idx = 0
+    nodes.append(gltf.Node(name="Armature", children=[]))
+
+    bone_node_indices: List[int] = []
+    for b in assembled.bones:
+        n_idx = len(nodes)
+        bone_node_indices.append(n_idx)
+        nodes.append(
+            gltf.Node(
+                name=b.export_name,
+                translation=[float(b.local_pos[0]), float(b.local_pos[1]), float(b.local_pos[2])],
+                rotation=[0.0, 0.0, 0.0, 1.0],
+                children=[],
+            )
+        )
+
+    for b, n_idx in zip(assembled.bones, bone_node_indices):
+        if b.parent_index < 0:
+            nodes[armature_node_idx].children.append(n_idx)
+        else:
+            p_node_idx = bone_node_indices[b.parent_index]
+            nodes[p_node_idx].children.append(n_idx)
+
+    # Inverse Bind Matrices (column-major 4x4 float32 for translation-only identity rest joints)
+    ibms = np.zeros((len(assembled.bones), 16), dtype=np.float32)
+    for i, b in enumerate(assembled.bones):
+        ibms[i] = [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+            -float(b.world_pos[0]), -float(b.world_pos[1]), -float(b.world_pos[2]), 1.0,
+        ]
+    ibm_acc = bb.add_array(ibms, accessor_type=gltf.MAT4, component_type=gltf.FLOAT)
+
+    skins: List[gltf.Skin] = [
+        gltf.Skin(
+            name="ManasSkeleton",
+            inverseBindMatrices=ibm_acc,
+            joints=bone_node_indices,
+            skeleton=bone_node_indices[0],
+        )
+    ]
+
+    meshes_gltf: List[gltf.Mesh] = []
+    scene_root_nodes = [armature_node_idx]
+
+    if include_meshes:
+        for part in assembled.parts:
+            pos_acc = bb.add_array(
+                part.positions.astype(np.float32),
+                gltf.VEC3,
+                gltf.FLOAT,
+                target=gltf.ARRAY_BUFFER,
+                include_minmax=True,
+            )
+            nrm_acc = bb.add_array(
+                part.normals.astype(np.float32),
+                gltf.VEC3,
+                gltf.FLOAT,
+                target=gltf.ARRAY_BUFFER,
+            )
+            uv_acc = bb.add_array(
+                part.uvs.astype(np.float32),
+                gltf.VEC2,
+                gltf.FLOAT,
+                target=gltf.ARRAY_BUFFER,
+            )
+            jnt_acc = bb.add_array(
+                part.joints.astype(np.uint8),
+                gltf.VEC4,
+                gltf.UNSIGNED_BYTE,
+                target=gltf.ARRAY_BUFFER,
+            )
+            wgt_acc = bb.add_array(
+                part.weights.astype(np.float32),
+                gltf.VEC4,
+                gltf.FLOAT,
+                target=gltf.ARRAY_BUFFER,
+            )
+            idx_flat = part.indices.reshape(-1).astype(np.uint32)
+            idx_acc = bb.add_array(
+                idx_flat,
+                gltf.SCALAR,
+                gltf.UNSIGNED_INT,
+                target=gltf.ELEMENT_ARRAY_BUFFER,
+                include_minmax=True,
+            )
+
+            targets_list = []
+            target_names = []
+            if part.morph_deltas:
+                for mname, d_arr in part.morph_deltas.items():
+                    if len(d_arr) == len(part.positions):
+                        d_acc = bb.add_array(
+                            d_arr.astype(np.float32),
+                            gltf.VEC3,
+                            gltf.FLOAT,
+                            target=gltf.ARRAY_BUFFER,
+                            include_minmax=True,
+                        )
+                        targets_list.append(gltf.Attributes(POSITION=d_acc))
+                        target_names.append(mname)
+
+            prim = gltf.Primitive(
+                attributes=gltf.Attributes(
+                    POSITION=pos_acc,
+                    NORMAL=nrm_acc,
+                    TEXCOORD_0=uv_acc,
+                    JOINTS_0=jnt_acc,
+                    WEIGHTS_0=wgt_acc,
+                ),
+                indices=idx_acc,
+                material=mat_name_to_idx.get(part.material_name, 0),
+                targets=targets_list if targets_list else None,
+            )
+            mesh_idx = len(meshes_gltf)
+            mesh_obj = gltf.Mesh(
+                name=part.name,
+                primitives=[prim],
+                weights=[0.0] * len(target_names) if target_names else None,
+                extras={"targetNames": target_names} if target_names else None,
+            )
+            meshes_gltf.append(mesh_obj)
+
+            mesh_node_idx = len(nodes)
+            nodes.append(gltf.Node(name=part.name, mesh=mesh_idx, skin=0))
+            nodes[armature_node_idx].children.append(mesh_node_idx)
+
+    # Animations
+    anims_gltf: List[gltf.Animation] = []
+    if include_animations and assembled.animations:
+        for clip in assembled.animations:
+            samplers_a: List[gltf.AnimationSampler] = []
+            channels_a: List[gltf.AnimationChannel] = []
+            for ch in clip.channels:
+                t_acc = bb.add_array(
+                    ch.times.astype(np.float32),
+                    gltf.SCALAR,
+                    gltf.FLOAT,
+                    include_minmax=True,
+                )
+                v_type = gltf.VEC4 if ch.path == "rotation" else gltf.VEC3
+                v_acc = bb.add_array(ch.values.astype(np.float32), v_type, gltf.FLOAT)
+                s_idx = len(samplers_a)
+                samplers_a.append(
+                    gltf.AnimationSampler(input=t_acc, output=v_acc, interpolation="LINEAR")
+                )
+                channels_a.append(
+                    gltf.AnimationChannel(
+                        sampler=s_idx,
+                        target=gltf.AnimationChannelTarget(
+                            node=bone_node_indices[ch.bone_index],
+                            path=ch.path,
+                        ),
+                    )
+                )
+            anims_gltf.append(gltf.Animation(name=clip.name, samplers=samplers_a, channels=channels_a))
+
+    # Clean empty children lists (glTF spec forbids empty children arrays!)
+    for n in nodes:
+        if n.children is not None and len(n.children) == 0:
+            n.children = None
+
+    doc = gltf.GLTF2(
+        asset=gltf.Asset(
+            version="2.0",
+            generator="Manas 1.0 (Indie & Godot 4 Procedural Character Studio)",
+            extras={"manas_stats": assembled.stats},
+        ),
+        scene=0,
+        scenes=[gltf.Scene(name=assembled.spec.name, nodes=scene_root_nodes)],
+        nodes=nodes,
+        meshes=meshes_gltf if meshes_gltf else None,
+        skins=skins if include_meshes else None,
+        materials=materials_gltf if materials_gltf else None,
+        textures=textures if textures else None,
+        images=images if images else None,
+        samplers=samplers if textures else None,
+        animations=anims_gltf if anims_gltf else None,
+        accessors=bb.accessors,
+        bufferViews=bb.buffer_views,
+        buffers=[gltf.Buffer(byteLength=len(bb.buf))],
+    )
+    doc.set_binary_blob(bytes(bb.buf))
+    return b"".join(doc.save_to_bytes())
+
+
+def export_character_package(spec: CharacterSpec, output_dir: pathlib.Path, assets: Optional[ManasAssets] = None) -> dict:
+    """
+    Export full Godot-ready package to disk respecting all 'give both' options:
+    - Baked single-mesh AND/OR modular parts
+    - Embedded animations AND/OR separate Manas_AnimationLibrary.glb
+    - Optional LOD0/LOD1/LOD2 files
+    - Metadata JSON manifest
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = "".join(c if (c.isalnum() or c in "_-") else "_" for c in spec.name).strip("_") or "Manas_Character"
+    exported_files: List[str] = []
+
+    modes = ["baked_single", "modular_parts"] if spec.export.export_mode == "both" else [spec.export.export_mode]
+    embed_anims = spec.export.animation_export_mode in ("embedded", "both")
+    separate_anims = spec.export.animation_export_mode in ("separate_library", "both")
+
+    last_stats = {}
+    first_assembled: Optional[AssembledCharacter] = None
+
+    for mode in modes:
+        sub_spec = spec.model_copy(deep=True)
+        sub_spec.export.export_mode = mode  # type: ignore
+        suffix = "" if len(modes) == 1 else f"_{mode}"
+
+        lods = [(0, 1.0), (1, 0.55), (2, 0.28)] if spec.export.generate_lods else [(0, 1.0)]
+        for lod_i, lod_scale in lods:
+            assembled = assemble_character(sub_spec, assets=assets, lod_scale=lod_scale, for_preview=False)
+            if first_assembled is None:
+                first_assembled = assembled
+            last_stats = assembled.stats
+            lod_tag = f"_LOD{lod_i}" if spec.export.generate_lods else ""
+            out_path = output_dir / f"{safe_name}{suffix}{lod_tag}.glb"
+            glb_data = export_glb_bytes(assembled, include_meshes=True, include_animations=embed_anims)
+            out_path.write_bytes(glb_data)
+            exported_files.append(str(out_path))
+
+    if separate_anims and first_assembled is not None:
+        anim_path = output_dir / f"{safe_name}_AnimationLibrary.glb"
+        anim_glb = export_glb_bytes(first_assembled, include_meshes=False, include_animations=True)
+        anim_path.write_bytes(anim_glb)
+        exported_files.append(str(anim_path))
+
+    meta_path = output_dir / f"{safe_name}_spec.json"
+    meta_path.write_text(
+        json.dumps({"spec": spec.model_dump(), "stats": last_stats, "files": exported_files}, indent=2),
+        encoding="utf-8",
+    )
+    exported_files.append(str(meta_path))
+
+    return {"files": exported_files, "stats": last_stats, "output_dir": str(output_dir)}

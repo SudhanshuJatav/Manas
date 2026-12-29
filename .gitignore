@@ -1,0 +1,19 @@
+# Dependencies & build artifacts
+node_modules/
+app/node_modules/
+app/dist/
+dist-desktop/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

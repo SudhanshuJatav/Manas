@@ -1,0 +1,66 @@
+{
+  "name": "manas",
+  "productName": "Manas",
+  "version": "1.0.0",
+  "description": "Manas — Standalone procedural 3D human & Indian character studio for indie games and Godot 4",
+  "main": "electron/main.cjs",
+  "author": "Sudhanshu Jatav",
+  "license": "MIT",
+  "scripts": {
+    "dev:engine": "python3 -m manas_engine.server",
+    "dev:ui": "npm --prefix app run dev",
+    "build:ui": "npm --prefix app run build",
+    "start": "electron .",
+    "package:dir": "npm run build:ui && electron-builder --dir",
+    "package:linux": "npm run build:ui && electron-builder --linux",
+    "package:win": "npm run build:ui && electron-builder --win",
+    "package:mac": "npm run build:ui && electron-builder --mac"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "io.manas.studio",
+    "productName": "Manas",
+    "directories": {
+      "output": "dist-desktop"
+    },
+    "files": [
+      "electron/**/*",
+      "app/dist/**/*",
+      "package.json",
+      "LICENSE",
+      "LICENSE.ASSETS.md"
+    ],
+    "extraResources": [
+      {
+        "from": "engine/manas_engine",
+        "to": "engine/manas_engine"
+      },
+      {
+        "from": "engine/requirements.txt",
+        "to": "engine/requirements.txt"
+      },
+      {
+        "from": "assets/makehuman_cc0",
+        "to": "assets/makehuman_cc0"
+      },
+      {
+        "from": "godot_addon",
+        "to": "godot_addon"
+      }
+    ],
+    "linux": {
+      "target": ["AppImage", "tar.gz"],
+      "category": "Graphics"
+    },
+    "win": {
+      "target": ["nsis", "portable"]
+    },
+    "mac": {
+      "target": ["dmg"],
+      "category": "public.app-category.graphics-design"
+    }
+  }
+}
