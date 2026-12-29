@@ -66,20 +66,17 @@ class RandomizeRequest(BaseModel):
     style_mode: str = "semi_realistic_midpoly"
     shading_mode: str = "smooth"
     gender_ratio_male: float = 0.5
-    wardrobe_theme: str = "mixed_indian"
-    region: Optional[str] = None
+    wardrobe_theme: str = "mixed"
 
 
 @app.post("/api/randomize")
 def randomize(req: RandomizeRequest):
-    regions = [req.region] if req.region and req.region != "any" else None
     spec = randomize_indian_character(
         seed=req.seed,
         style_mode=req.style_mode,
         shading_mode=req.shading_mode,
         gender_ratio_male=req.gender_ratio_male,
         wardrobe_theme=req.wardrobe_theme,
-        regions=regions,  # type: ignore
     )
     return spec.model_dump()
 
@@ -192,8 +189,12 @@ if _UI_DIST.exists():
 def run_cli():
     import uvicorn
 
-    port = int(os.environ.get("MANAS_ENGINE_PORT", "18420"))
-    host = os.environ.get("MANAS_ENGINE_HOST", "127.0.0.1")
+    if "PORT" in os.environ:
+        port = int(os.environ["PORT"])
+        host = "0.0.0.0"
+    else:
+        port = int(os.environ.get("MANAS_ENGINE_PORT", "18420"))
+        host = os.environ.get("MANAS_ENGINE_HOST", "127.0.0.1")
     uvicorn.run(app, host=host, port=port, log_level="warning")
 
 

@@ -5,15 +5,6 @@ export type ExportMode = 'baked_single' | 'modular_parts' | 'both';
 export type MaterialMode = 'orm_atlas' | 'multi_material';
 export type AnimationExportMode = 'embedded' | 'separate_library' | 'both';
 
-export type RegionPreset =
-  | 'north_indian'
-  | 'south_indian'
-  | 'east_indian'
-  | 'west_indian'
-  | 'northeast_indian'
-  | 'central_indian'
-  | 'custom';
-
 export type BindiStyle =
   | 'none'
   | 'round_red'
@@ -32,7 +23,7 @@ export type HairStyle =
   | 'side_part'
   | 'oiled_slick'
   | 'curly_wavy'
-  | 'receding_uncle'
+  | 'receding'
   | 'medium_bob'
   | 'long_straight'
   | 'braid_plait'
@@ -42,9 +33,10 @@ export type HairStyle =
 export type FacialHairStyle =
   | 'none'
   | 'stubble'
-  | 'chevron_mustache'
-  | 'handlebar_mustache'
-  | 'trimmed_beard'
+  | 'mustache_neat'
+  | 'mustache_thick'
+  | 'goatee'
+  | 'short_beard'
   | 'full_beard'
   | 'sikh_beard';
 
@@ -66,6 +58,14 @@ export type TopStyle =
   | 'sherwani'
   | 'saree_blouse';
 
+export type NecklineStyle =
+  | 'round'
+  | 'v_neck'
+  | 'mandarin_collar'
+  | 'collared_open'
+  | 'boat_neck'
+  | 'scoop';
+
 export type BottomStyle =
   | 'none'
   | 'jeans'
@@ -80,7 +80,9 @@ export type BottomStyle =
 
 export type DrapeStyle =
   | 'none'
-  | 'saree_pallu'
+  | 'saree_pallu_pleated'
+  | 'saree_pallu_flowing'
+  | 'saree_pallu_front'
   | 'dupatta_shoulder'
   | 'dupatta_neck'
   | 'gamcha_shoulder'
@@ -116,7 +118,39 @@ export interface GarmentTextile {
   accent_color: string;
   pattern: TextilePattern;
   pattern_scale: number;
+  border_width: number;
+  roughness_bias: number;
   wear: number;
+}
+
+export interface BoneKeyframe {
+  time: number;
+  rx: number; // degrees
+  ry: number;
+  rz: number;
+  tx?: number | null;
+  ty?: number | null;
+  tz?: number | null;
+}
+
+export interface BoneTrack {
+  bone_name: string;
+  keyframes: BoneKeyframe[];
+}
+
+export interface CustomAnimationClip {
+  name: string;
+  duration: number;
+  tracks: BoneTrack[];
+}
+
+export interface BonePose {
+  rx: number;
+  ry: number;
+  rz: number;
+  tx?: number;
+  ty?: number;
+  tz?: number;
 }
 
 export interface CharacterSpec {
@@ -139,24 +173,28 @@ export interface CharacterSpec {
     leg_thickness: number;
     stylized_head_scale: number;
   };
-  ethnicity: {
-    region: RegionPreset;
-    caucasian_mix: number;
-    asian_mix: number;
-    african_mix: number;
+  structure: {
+    basis_a: number;
+    basis_b: number;
+    basis_c: number;
   };
   face: {
     face_width: number;
+    face_height: number;
     face_roundness: number;
+    face_diamond: number;
     face_fat: number;
     cheekbones: number;
+    cheek_fullness: number;
     chin_width: number;
+    chin_height: number;
     chin_prominence: number;
     forehead_height: number;
     nose_width: number;
     nose_length: number;
     nose_depth: number;
     nose_bridge_curve: number;
+    nose_hump: number;
     nose_tip_angle: number;
     eye_size: number;
     eye_epicanthus: number;
@@ -185,19 +223,30 @@ export interface CharacterSpec {
     graying: number;
     facial_hair: FacialHairStyle;
     facial_hair_density: number;
+    facial_hair_3d_volume: boolean;
     headwear: HeadwearStyle;
     headwear_color: string;
     headwear_accent: string;
   };
   clothing: {
     top: TopStyle;
+    top_neckline: NecklineStyle;
+    top_neck_depth: number;
+    top_hem_length: number;
     top_sleeve_length: number;
     top_ease: number;
+    top_flare: number;
     top_textile: GarmentTextile;
     bottom: BottomStyle;
+    bottom_waist_rise: number;
+    bottom_length: number;
     bottom_ease: number;
+    bottom_pleat_count: number;
+    bottom_pleat_depth: number;
     bottom_textile: GarmentTextile;
     drape: DrapeStyle;
+    drape_width: number;
+    drape_length: number;
     drape_textile: GarmentTextile;
     footwear: FootwearStyle;
     footwear_color: string;
@@ -210,6 +259,7 @@ export interface CharacterSpec {
     material_mode: MaterialMode;
     include_blendshapes: boolean;
     animations: AnimationClipName[];
+    custom_animations: CustomAnimationClip[];
     animation_export_mode: AnimationExportMode;
     generate_lods: boolean;
     texture_size: 512 | 1024 | 2048;
@@ -239,8 +289,7 @@ export interface BatchSpec {
   gender_ratio_male: number;
   age_min: number;
   age_max: number;
-  wardrobe_theme: 'mixed_indian' | 'urban_modern' | 'traditional_everyday' | 'festive' | 'rural_village';
-  regions: RegionPreset[];
+  wardrobe_theme: 'mixed' | 'urban_modern' | 'traditional_everyday' | 'festive' | 'casual_rural';
   export: CharacterSpec['export'];
   output_dir?: string | null;
 }

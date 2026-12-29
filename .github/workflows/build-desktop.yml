@@ -2,7 +2,6 @@ name: Build & Release Manas Desktop App
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 

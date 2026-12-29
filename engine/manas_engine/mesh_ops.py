@@ -1,9 +1,9 @@
-"""Mesh data structures, UV-safe extraction, normals, hidden-body culling, and skin-preserving decimation."""
+"""Mesh operations: UV-safe extraction, region-protected decimation (preserves fingers/feet/face!), subdivision, and merging."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -24,9 +24,9 @@ class MeshPart:
     normals: np.ndarray  # (N, 3) float32
     uvs: np.ndarray  # (N, 2) float32 in glTF space (0,0 top-left)
     indices: np.ndarray  # (M, 3) uint32
-    joints: np.ndarray  # (N, 4) uint8 (or uint16 if >255 bones)
+    joints: np.ndarray  # (N, 4) uint8
     weights: np.ndarray  # (N, 4) float32
-    morph_deltas: Dict[str, np.ndarray] = field(default_factory=dict)  # name -> (N, 3) float32
+    morph_deltas: Dict[str, np.ndarray] = field(default_factory=dict)
     double_sided: bool = False
 
 
@@ -45,6 +45,91 @@ def compute_smooth_normals(positions: np.ndarray, indices: np.ndarray) -> np.nda
     lens = np.linalg.norm(normals, axis=1, keepdims=True)
     lens = np.where(lens < 1e-8, 1.0, lens)
     return (normals / lens).astype(np.float32)
+
+
+def subdivide_mesh_part(part: MeshPart, smooth_alpha: float = 0.25) -> MeshPart:
+    """
+    1-to-4 midpoint triangle subdivision with gentle Laplacian smoothing so clothing
+    garments (kurtas, sarees, dhotis, salwars) are silky-smooth and high-res!
+    """
+    if len(part.indices) == 0:
+        return part
+
+    pos = part.positions
+    uvs = part.uvs
+    jnt = part.joints
+    wgt = part.weights
+    tris = part.indices
+
+    edge_map: Dict[Tuple[int, int], int] = {}
+    new_pos = list(pos)
+    new_uvs = list(uvs)
+    new_jnt = list(jnt)
+    new_wgt = list(wgt)
+    new_morphs: Dict[str, List[np.ndarray]] = {k: list(v) for k, v in part.morph_deltas.items()}
+
+    def midpoint(a: int, b: int) -> int:
+        key = (a, b) if a < b else (b, a)
+        existing = edge_map.get(key)
+        if existing is not None:
+            return existing
+        idx = len(new_pos)
+        edge_map[key] = idx
+        new_pos.append(0.5 * (pos[a] + pos[b]))
+        # Guard against UV wrap seam jump
+        du = abs(float(uvs[a][0] - uvs[b][0]))
+        if du > 0.45:
+            new_uvs.append(uvs[a].copy())
+        else:
+            new_uvs.append(0.5 * (uvs[a] + uvs[b]))
+        # Inherit dominant joint/weights smoothly
+        new_jnt.append(jnt[a].copy())
+        new_wgt.append(wgt[a].copy())
+        for mk, mv in part.morph_deltas.items():
+            new_morphs[mk].append(0.5 * (mv[a] + mv[b]))
+        return idx
+
+    out_tris = []
+    for t in tris:
+        a, b, c = int(t[0]), int(t[1]), int(t[2])
+        ab = midpoint(a, b)
+        bc = midpoint(b, c)
+        ca = midpoint(c, a)
+        out_tris.append([a, ab, ca])
+        out_tris.append([ab, b, bc])
+        out_tris.append([ca, bc, c])
+        out_tris.append([ab, bc, ca])
+
+    p_arr = np.asarray(new_pos, dtype=np.float32)
+    t_arr = np.asarray(out_tris, dtype=np.uint32)
+
+    # Gentle Taubin-style smoothing pass (preserves volume, removes faceted kinks!)
+    if smooth_alpha > 1e-4 and len(p_arr) > 0:
+        n = len(p_arr)
+        nbr_sum = np.zeros_like(p_arr)
+        nbr_cnt = np.zeros((n, 1), dtype=np.float32)
+        for i0, i1 in ((0, 1), (1, 2), (2, 0)):
+            a_i = t_arr[:, i0]
+            b_i = t_arr[:, i1]
+            np.add.at(nbr_sum, a_i, p_arr[b_i])
+            np.add.at(nbr_cnt, a_i, 1.0)
+            np.add.at(nbr_sum, b_i, p_arr[a_i])
+            np.add.at(nbr_cnt, b_i, 1.0)
+        avg = nbr_sum / np.maximum(nbr_cnt, 1.0)
+        p_arr = p_arr + smooth_alpha * (avg - p_arr)
+
+    return MeshPart(
+        name=part.name,
+        material_name=part.material_name,
+        positions=p_arr.astype(np.float32),
+        normals=compute_smooth_normals(p_arr, t_arr),
+        uvs=np.asarray(new_uvs, dtype=np.float32),
+        indices=t_arr,
+        joints=np.asarray(new_jnt, dtype=np.uint8),
+        weights=np.asarray(new_wgt, dtype=np.float32),
+        morph_deltas={mk: np.asarray(mv, dtype=np.float32) for mk, mv in new_morphs.items()},
+        double_sided=part.double_sided,
+    )
 
 
 def convert_to_flat_faceted(part: MeshPart) -> MeshPart:
@@ -94,10 +179,7 @@ def extract_submesh_from_makehuman(
     morph_deltas_full: Optional[Dict[str, np.ndarray]] = None,
     double_sided: bool = False,
 ) -> MeshPart:
-    """
-    Extract a UV-seam-correct submesh from MakeHuman's 19,158-vertex array.
-    Splits vertices only along UV seams so textures have zero stretching.
-    """
+    """Extract a UV-seam-correct submesh from MakeHuman's 19,158-vertex array."""
     if face_mask is not None:
         tris_v = tris_v[face_mask]
         tris_vt = tris_vt[face_mask]
@@ -117,7 +199,6 @@ def extract_submesh_from_makehuman(
 
     flat_v = tris_v.reshape(-1)
     flat_vt = tris_vt.reshape(-1)
-    # Unique (v, vt) pairs
     keys = flat_v.astype(np.int64) * 100000 + flat_vt.astype(np.int64)
     uniq_keys, inv = np.unique(keys, return_inverse=True)
     uniq_v = (uniq_keys // 100000).astype(np.int32)
@@ -130,12 +211,10 @@ def extract_submesh_from_makehuman(
     weights = all_weights[uniq_v].astype(np.float32)
     indices = inv.reshape(-1, 3).astype(np.uint32)
 
-    # Compute smooth normals on welded geometry first so UV seams don't create shading creases
     welded_v, welded_inv = np.unique(flat_v, return_inverse=True)
     welded_pos = all_verts[welded_v].astype(np.float32)
     welded_tris = welded_inv.reshape(-1, 3).astype(np.uint32)
     welded_normals = compute_smooth_normals(welded_pos, welded_tris)
-    # Map back to UV-split vertices
     v_to_welded = np.searchsorted(welded_v, uniq_v)
     normals = welded_normals[v_to_welded].astype(np.float32)
 
@@ -158,30 +237,56 @@ def extract_submesh_from_makehuman(
     )
 
 
-def simplify_mesh_part(part: MeshPart, target_tris: int, preserve_uv_seams: bool = True) -> MeshPart:
-    """
-    Quadric decimation preserving skin weights, UVs, and runtime morph deltas.
-    Uses fast_simplification (QEM) on welded geometry, then transfers UVs/weights/morphs cleanly.
-    """
+def _extract_face_subset(part: MeshPart, tri_mask: np.ndarray, sub_name: str) -> MeshPart:
+    sub_tris = part.indices[tri_mask]
+    if len(sub_tris) == 0:
+        return MeshPart(
+            name=sub_name,
+            material_name=part.material_name,
+            positions=np.zeros((0, 3), dtype=np.float32),
+            normals=np.zeros((0, 3), dtype=np.float32),
+            uvs=np.zeros((0, 2), dtype=np.float32),
+            indices=np.zeros((0, 3), dtype=np.uint32),
+            joints=np.zeros((0, 4), dtype=np.uint8),
+            weights=np.zeros((0, 4), dtype=np.float32),
+            double_sided=part.double_sided,
+        )
+    uniq, inv = np.unique(sub_tris.reshape(-1), return_inverse=True)
+    return MeshPart(
+        name=sub_name,
+        material_name=part.material_name,
+        positions=part.positions[uniq].copy(),
+        normals=part.normals[uniq].copy(),
+        uvs=part.uvs[uniq].copy(),
+        indices=inv.reshape(-1, 3).astype(np.uint32),
+        joints=part.joints[uniq].copy(),
+        weights=part.weights[uniq].copy(),
+        morph_deltas={k: v[uniq].copy() for k, v in part.morph_deltas.items()},
+        double_sided=part.double_sided,
+    )
+
+
+def simplify_mesh_part(
+    part: MeshPart, target_tris: int, preserve_uv_seams: bool = True, aggressiveness: int = 5
+) -> MeshPart:
+    """Quadric decimation preserving skin weights, UVs, and runtime morph deltas."""
     cur_tris = len(part.indices)
     if fast_simplification is None or cur_tris <= target_tris or target_tris < 120:
         return part
 
-    # Weld coincident UV-seam vertices before QEM so seams don't tear open
     rounded = np.round(part.positions * 1e5).astype(np.int64)
     _, uniq_idx, inv = np.unique(rounded, axis=0, return_index=True, return_inverse=True)
     w_pos = part.positions[uniq_idx].astype(np.float32)
     w_tris = inv[part.indices].astype(np.int32)
 
-    # Remove degenerate tris if any
     valid = (w_tris[:, 0] != w_tris[:, 1]) & (w_tris[:, 1] != w_tris[:, 2]) & (w_tris[:, 0] != w_tris[:, 2])
     w_tris = w_tris[valid]
     if len(w_tris) <= target_tris:
         return part
 
-    reduction = float(np.clip(1.0 - (target_tris / float(len(w_tris))), 0.05, 0.94))
+    reduction = float(np.clip(1.0 - (target_tris / float(len(w_tris))), 0.05, 0.88))
     new_pos, new_tris = fast_simplification.simplify(
-        w_pos, w_tris, target_reduction=reduction, agg=7
+        w_pos, w_tris, target_reduction=reduction, agg=aggressiveness
     )
     new_pos = np.asarray(new_pos, dtype=np.float32)
     new_tris = np.asarray(new_tris, dtype=np.uint32)
@@ -189,21 +294,16 @@ def simplify_mesh_part(part: MeshPart, target_tris: int, preserve_uv_seams: bool
     if len(new_tris) == 0 or len(new_pos) == 0:
         return part
 
-    # Transfer skinning weights & morph deltas via nearest original vertex
     tree_orig = cKDTree(part.positions)
     _, nn_idx = tree_orig.query(new_pos, k=1)
 
     new_joints = part.joints[nn_idx].astype(np.uint8)
     new_weights = part.weights[nn_idx].astype(np.float32)
-    # Re-normalize skin weights strictly
     wsum = new_weights.sum(axis=1, keepdims=True)
     wsum = np.where(wsum < 1e-6, 1.0, wsum)
     new_weights = (new_weights / wsum).astype(np.float32)
-
     new_uvs = part.uvs[nn_idx].astype(np.float32)
 
-    # Fix potential UV seam triangles: if a triangle wraps across a UV seam (delta U > 0.45),
-    # split only those seam triangles using nearest original UV per triangle centroid
     if preserve_uv_seams and len(new_tris) > 0:
         tri_u = new_uvs[new_tris, 0]
         seam_tri = (tri_u.max(axis=1) - tri_u.min(axis=1)) > 0.45
@@ -214,10 +314,7 @@ def simplify_mesh_part(part: MeshPart, target_tris: int, preserve_uv_seams: bool
             seam_centroids = new_pos[new_tris[seam_ids]].mean(axis=1)
             _, orig_tri_nn = tri_tree.query(seam_centroids, k=1)
 
-            extra_pos = []
-            extra_uvs = []
-            extra_jnt = []
-            extra_wgt = []
+            extra_pos, extra_uvs, extra_jnt, extra_wgt = [], [], [], []
             extra_morphs: Dict[str, List[np.ndarray]] = {k: [] for k in part.morph_deltas}
             base_n = len(new_pos)
 
@@ -228,7 +325,6 @@ def simplify_mesh_part(part: MeshPart, target_tris: int, preserve_uv_seams: bool
                 for c in range(3):
                     vi = new_tris[s_i, c]
                     p = new_pos[vi]
-                    # Nearest corner of the matched original triangle
                     d2 = np.sum((o_pos_tri - p) ** 2, axis=1)
                     best_c = int(np.argmin(d2))
                     extra_pos.append(p)
@@ -253,12 +349,11 @@ def simplify_mesh_part(part: MeshPart, target_tris: int, preserve_uv_seams: bool
     else:
         new_morphs = {mk: mv[nn_idx].astype(np.float32) for mk, mv in part.morph_deltas.items()}
 
-    new_normals = compute_smooth_normals(new_pos, new_tris)
     return MeshPart(
         name=part.name,
         material_name=part.material_name,
         positions=new_pos,
-        normals=new_normals,
+        normals=compute_smooth_normals(new_pos, new_tris),
         uvs=new_uvs,
         indices=new_tris,
         joints=new_joints,
@@ -266,6 +361,65 @@ def simplify_mesh_part(part: MeshPart, target_tris: int, preserve_uv_seams: bool
         morph_deltas=new_morphs,
         double_sided=part.double_sided,
     )
+
+
+def simplify_body_preserving_extremities(
+    body_part: MeshPart,
+    bone_name_to_idx: Dict[str, int],
+    style_mode: str,
+) -> MeshPart:
+    """
+    CRITICAL FIX: Never crush hands/fingers, feet, or facial features!
+    - Semi-Realistic Mid-Poly & High Detail: Keep hands/fingers (100%), feet (100%), and face (100%) UNTOUCHED!
+      Hidden torso/leg culling already cuts the body to ~10k–15k clean tris with perfect 5-finger hands & feet!
+    - Stylized Low-Poly: Keep hands/fingers & feet intact (only very mild reduction on trunk/head) so
+      characters stay stylized low-poly WITHOUT losing fingers or squashing feet!
+    """
+    if style_mode == "high_detail":
+        return body_part
+
+    if style_mode == "semi_realistic_midpoly":
+        # With hidden torso/leg faces culled, keeping native MakeHuman topology gives 100% crisp
+        # fingers, toes, eyelids, and lips! Only lightly simplify large exposed trunk/limb faces if un-clothed.
+        dom = body_part.joints[body_part.indices[:, 0], 0]
+        protected_bones: Set[int] = {
+            bone_name_to_idx[n]
+            for n in bone_name_to_idx
+            if any(k in n for k in ("hand_", "thumb_", "index_", "middle_", "ring_", "pinky_", "foot_", "ball_", "head", "neck_"))
+        }
+        is_protected = np.isin(dom, list(protected_bones))
+        prot_part = _extract_face_subset(body_part, is_protected, "Body_Protected")
+        trunk_part = _extract_face_subset(body_part, ~is_protected, "Body_Trunk")
+        if len(trunk_part.indices) > 2800:
+            trunk_part = simplify_mesh_part(trunk_part, target_tris=2400, aggressiveness=4)
+        return merge_mesh_parts([prot_part, trunk_part], name=body_part.name, material_name=body_part.material_name)
+
+    # Stylized Low-Poly: protect fingers & feet strictly while simplifying head & trunk cleanly!
+    dom = body_part.joints[body_part.indices[:, 0], 0]
+    extremity_bones: Set[int] = {
+        bone_name_to_idx[n]
+        for n in bone_name_to_idx
+        if any(k in n for k in ("hand_", "thumb_", "index_", "middle_", "ring_", "pinky_", "foot_", "ball_"))
+    }
+    head_bones: Set[int] = {bone_name_to_idx["head"], bone_name_to_idx["neck_01"]}
+
+    is_ext = np.isin(dom, list(extremity_bones))
+    is_head = np.isin(dom, list(head_bones)) & (~is_ext)
+    is_trunk = (~is_ext) & (~is_head)
+
+    ext_part = _extract_face_subset(body_part, is_ext, "Body_HandsFeet")
+    head_part = _extract_face_subset(body_part, is_head, "Body_Head")
+    trunk_part = _extract_face_subset(body_part, is_trunk, "Body_Trunk")
+
+    # Gentle per-region simplification: hands/feet keep >=55% so ALL 5 fingers & full feet remain distinct!
+    if len(ext_part.indices) > 4800:
+        ext_part = simplify_mesh_part(ext_part, target_tris=4600, aggressiveness=3)
+    if len(head_part.indices) > 2600:
+        head_part = simplify_mesh_part(head_part, target_tris=2600, aggressiveness=4)
+    if len(trunk_part.indices) > 1400:
+        trunk_part = simplify_mesh_part(trunk_part, target_tris=1400, aggressiveness=5)
+
+    return merge_mesh_parts([ext_part, head_part, trunk_part], name=body_part.name, material_name=body_part.material_name)
 
 
 def build_parametric_tube(
@@ -281,13 +435,12 @@ def build_parametric_tube(
     cap_end: bool = False,
     double_sided: bool = False,
 ) -> MeshPart:
-    """Utility to build clean UV-mapped rigged tubular/sculpted geometry (braids, drapes, accessories, shoes)."""
+    """Utility to build clean UV-mapped rigged tubular/sculpted geometry."""
     n_rings = len(centers)
     angles = np.linspace(0, 2.0 * np.pi, n_sides + 1, dtype=np.float32)
     cos_a = np.cos(angles)
     sin_a = np.sin(angles)
 
-    # Compute local frames along spine
     tangents = np.zeros_like(centers, dtype=np.float32)
     tangents[0] = centers[1] - centers[0]
     tangents[-1] = centers[-1] - centers[-2]
@@ -296,11 +449,7 @@ def build_parametric_tube(
     t_len = np.linalg.norm(tangents, axis=1, keepdims=True)
     tangents = tangents / np.where(t_len < 1e-6, 1.0, t_len)
 
-    positions = []
-    uvs = []
-    joints = []
-    weights = []
-
+    positions, uvs, joints, weights = [], [], [], []
     for r in range(n_rings):
         t = tangents[r]
         ref = np.array([0.0, 0.0, 1.0], dtype=np.float32) if abs(t[2]) < 0.9 else np.array([1.0, 0.0, 0.0], dtype=np.float32)
@@ -354,12 +503,11 @@ def build_parametric_tube(
 
     pos_arr = np.asarray(positions, dtype=np.float32)
     tri_arr = np.asarray(tris, dtype=np.uint32)
-    normals = compute_smooth_normals(pos_arr, tri_arr)
     return MeshPart(
         name=name,
         material_name=material_name,
         positions=pos_arr,
-        normals=normals,
+        normals=compute_smooth_normals(pos_arr, tri_arr),
         uvs=np.asarray(uvs, dtype=np.float32),
         indices=tri_arr,
         joints=np.asarray(joints, dtype=np.uint8),
@@ -369,7 +517,7 @@ def build_parametric_tube(
 
 
 def merge_mesh_parts(parts: List[MeshPart], name: str, material_name: str) -> MeshPart:
-    """Merge multiple MeshParts (e.g. sharing a texture atlas) into one single draw call."""
+    """Merge multiple MeshParts into one single draw call."""
     parts = [p for p in parts if len(p.positions) > 0 and len(p.indices) > 0]
     if not parts:
         return MeshPart(

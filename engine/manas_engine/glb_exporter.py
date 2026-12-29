@@ -146,28 +146,29 @@ def assemble_character(
         eye_parts.append(ep)
     eyes_merged = merge_mesh_parts(eye_parts, name="Eyes", material_name="Eyes")
 
-    # 4. Target Poly-Budget Decimation (Stylized Low-Poly vs Semi-Realistic Mid-Poly vs High Detail)
-    if spec.export.target_tris is not None:
-        base_budget = int(spec.export.target_tris)
-    elif spec.style_mode == "stylized_lowpoly":
-        base_budget = 3400
-    elif spec.style_mode == "semi_realistic_midpoly":
-        base_budget = 9200
+    # 4. Extremity-Safe Poly Optimization (NEVER crushes fingers, feet, or sculpted Saree/clothing pleats!)
+    from .mesh_ops import simplify_body_preserving_extremities
+
+    if lod_scale < 0.99:
+        # LOD1/LOD2 decimation
+        target_b = max(1400, int(len(body_part.indices) * lod_scale))
+        body_part = simplify_mesh_part(body_part, target_tris=target_b, preserve_uv_seams=True, aggressiveness=5)
+        processed_cloth = [
+            simplify_mesh_part(cp, target_tris=max(400, int(len(cp.indices) * lod_scale)), preserve_uv_seams=True)
+            if cp.name in ("Top", "Bottom", "Drape")
+            else cp
+            for cp in cloth_res.parts
+        ]
     else:
-        base_budget = 24000
-
-    budget = max(1200, int(base_budget * lod_scale))
-    body_budget = int(budget * 0.56)
-    garment_budget = int(budget * 0.16)
-
-    if len(body_part.indices) > body_budget:
-        body_part = simplify_mesh_part(body_part, target_tris=body_budget, preserve_uv_seams=True)
-
-    processed_cloth: List[MeshPart] = []
-    for cp in cloth_res.parts:
-        if len(cp.indices) > garment_budget and cp.name in ("Top", "Bottom"):
-            cp = simplify_mesh_part(cp, target_tris=garment_budget, preserve_uv_seams=True)
-        processed_cloth.append(cp)
+        body_part = simplify_body_preserving_extremities(body_part, assets.bone_name_to_idx, spec.style_mode)
+        processed_cloth = cloth_res.parts
+        if spec.style_mode == "stylized_lowpoly":
+            processed_cloth = [
+                simplify_mesh_part(cp, target_tris=1800, preserve_uv_seams=True, aggressiveness=4)
+                if (cp.name in ("Top", "Bottom") and len(cp.indices) > 2200)
+                else cp
+                for cp in processed_cloth
+            ]
 
     raw_parts: List[MeshPart] = [body_part, eyes_merged] + processed_cloth + hair_res.parts
     raw_parts = [p for p in raw_parts if len(p.positions) > 0 and len(p.indices) > 0]
@@ -178,7 +179,7 @@ def assemble_character(
             convert_to_flat_faceted(p) if p.name != "Eyes" else p for p in raw_parts
         ]
 
-    # 6. Generate PBR Materials (Skin, Eyes, Hair, Textiles, Footwear, Headwear, Glasses, Gajra)
+    # 6. Generate PBR Materials
     tex_size = 512 if for_preview else min(1024, spec.export.texture_size)
     used_mats = {p.material_name for p in raw_parts}
     materials: Dict[str, PBRMaterialTextures] = {}
@@ -211,11 +212,13 @@ def assemble_character(
             primary_color=spec.hair.headwear_color,
             accent_color=spec.hair.headwear_accent,
             pattern="zari_border" if spec.hair.headwear == "rajasthani_pagdi" else "solid_cotton",
-            wear=0.08,
+            wear=0.06,
         )
         materials["Headwear"] = generate_textile_textures(
             "Headwear", hw_tex, seed=spec.seed + 44, size=256, double_sided=True
         )
+    if "HeadwearAccent" in used_mats:
+        materials["HeadwearAccent"] = generate_solid_material("HeadwearAccent", spec.hair.headwear_accent, roughness=0.78)
     if "Glasses" in used_mats:
         materials["Glasses"] = generate_solid_material("Glasses", spec.skin.glasses_color, roughness=0.25, metallic=0.75)
 
@@ -233,7 +236,6 @@ def assemble_character(
             final_parts = remapped
     else:
         if spec.export.export_mode == "baked_single" and not for_preview:
-            # Group parts sharing the same material to minimize draw calls while keeping separate materials
             by_mat: Dict[str, List[MeshPart]] = {}
             for p in raw_parts:
                 by_mat.setdefault(p.material_name, []).append(p)
@@ -242,9 +244,9 @@ def assemble_character(
                 for mname, plist in by_mat.items()
             ]
 
-    # 8. Build Skeleton & Synthesize Animations
+    # 8. Build Skeleton & Synthesize Animations (+ user custom keyframe clips!)
     bones = build_rig_from_morphed_verts(assets, verts_m, spec.export.rig_type, all_spring_chains)
-    animations = generate_animations(bones, spec.export.animations, spec)
+    animations = generate_animations(bones, spec.export.animations, spec, assets=assets)
 
     total_tris = int(sum(len(p.indices) for p in final_parts))
     total_verts = int(sum(len(p.positions) for p in final_parts))

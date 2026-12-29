@@ -31,8 +31,7 @@ def generate_batch_crowd(batch: BatchSpec, output_dir: pathlib.Path) -> dict:
             age_min=batch.age_min,
             age_max=batch.age_max,
             wardrobe_theme=batch.wardrobe_theme,
-            regions=batch.regions,
-            name_prefix=f"Manas_NPC_{i+1:03d}",
+            name_prefix=f"Manas_Char_{i+1:03d}",
         )
         spec.export = batch.export.model_copy(deep=True)
         # In batch mode, if separate_library is requested, write ONE shared AnimationLibrary.glb for the whole crowd!
@@ -42,13 +41,12 @@ def generate_batch_crowd(batch: BatchSpec, output_dir: pathlib.Path) -> dict:
             lib_path.write_bytes(export_glb_bytes(first_asm, include_meshes=False, include_animations=True))
             shared_anim_written = True
 
-        # Avoid duplicating AnimationLibrary per NPC in batch folder
         orig_anim_mode = spec.export.animation_export_mode
         if orig_anim_mode == "both":
             spec.export.animation_export_mode = "embedded"
         elif orig_anim_mode == "separate_library":
             spec.export.animation_export_mode = "embedded"
-            spec.export.animations = []  # Lightweight mesh-only NPC sharing Manas_Shared_AnimationLibrary.glb!
+            spec.export.animations = []
 
         res = export_character_package(spec, output_dir, assets=assets)
         manifest_entries.append(
@@ -56,7 +54,6 @@ def generate_batch_crowd(batch: BatchSpec, output_dir: pathlib.Path) -> dict:
                 "index": i,
                 "name": spec.name,
                 "seed": seed,
-                "region": spec.ethnicity.region,
                 "gender": round(spec.body.gender, 2),
                 "age": round(spec.body.age, 2),
                 "wardrobe": {

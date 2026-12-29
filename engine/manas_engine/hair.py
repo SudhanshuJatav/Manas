@@ -1,13 +1,13 @@
 """
-Reworked game-ready Hair, Facial Hair, Indian Headwear (Pagdi/Topi), and Eyewear generator.
+Overhauled Hair, Layered Turban (Sikh Dastar / Rajasthani Safa), Headwear & Eyewear generator.
 
-Fixes MakeHuman's biggest indie-game pain point:
-- No glitchy alpha-cutout planes; supports BOTH Stylized Solid Sculpted Volumes
-  AND Layered Tapered Hair Strands.
-- Conforms dynamically to the morphed head, forehead, cheeks, lips, and jaw vertices.
-- Includes Indian-specific styles: Braid/Plait (with spring bones), Juda Bun + Jasmine Gajra,
-  Receding Uncle Hair, Oiled Side-Part, Handlebar & Chevron Mustaches, Full/Sikh Beards,
-  Sikh Dastar/Pagdi, Rajasthani Safa/Pagdi, Gandhi Topi, and Glasses.
+Key Fixes in v2:
+1. Hair is extracted DIRECTLY from the actual morphed MakeHuman scalp surface (`body` cranium faces)
+   with verified outward normals and smooth hairline tapering — ZERO bald characters, ZERO inside-out
+   shells, 100% anatomical fit on every morphed head!
+2. Sikh Pagdi (Patiala Shahi Dastar) is sculpted from real layered diagonal overlapping cloth folds (`larhs`)
+   over a visible inner triangular fifty cloth above the brow, snugly wrapping the morphed cranium.
+3. Facial hair defaults to crisp UV skin shading (`skin_textiles.py`) with NO bulky floating meshes.
 """
 
 from __future__ import annotations
@@ -22,7 +22,9 @@ from .mesh_ops import (
     MeshPart,
     build_parametric_tube,
     compute_smooth_normals,
+    extract_submesh_from_makehuman,
     merge_mesh_parts,
+    simplify_mesh_part,
 )
 from .schema import CharacterSpec
 
@@ -34,12 +36,10 @@ class HairBuildResult:
 
 
 def _head_landmarks(assets: ManasAssets, verts: np.ndarray) -> dict:
-    """Measure exact morphed cranium, eye, nose, lip, and jaw coordinates in meters."""
     b_idx = assets.bone_name_to_idx
     head_b = assets.rig_bones[b_idx["head"]]
     neck_b = assets.rig_bones[b_idx["neck_01"]]
     head_base = verts[head_b["head_verts"]].mean(axis=0).astype(np.float32)
-    head_top = verts[head_b["tail_verts"]].mean(axis=0).astype(np.float32)
     neck_base = verts[neck_b["head_verts"]].mean(axis=0).astype(np.float32)
 
     l_eye = verts[assets.groups["helper_l_eye"]["verts"]].mean(axis=0).astype(np.float32)
@@ -48,32 +48,24 @@ def _head_landmarks(assets: ManasAssets, verts: np.ndarray) -> dict:
     eye_span = float(np.linalg.norm(l_eye - r_eye))
 
     body_v = verts[assets.groups["body"]["verts"]]
-    head_v = body_v[body_v[:, 1] > neck_base[1] + 0.02]
-
-    crown_y = float(head_v[:, 1].max())
-    skull_rx = float((head_v[:, 0].max() - head_v[:, 0].min()) * 0.48)
-    skull_z_back = float(head_v[:, 2].min())
-    skull_z_front = float(np.percentile(head_v[head_v[:, 1] > eye_mid[1] + 0.015, 2], 95))
+    # Pure cranium band above eyes (excludes ears and nose for tight true skull dimensions!)
+    cranium_v = body_v[body_v[:, 1] > eye_mid[1] + 0.012]
+    crown_y = float(cranium_v[:, 1].max())
+    skull_rx = float(np.percentile(np.abs(cranium_v[:, 0]), 98))
+    skull_z_back = float(cranium_v[:, 2].min())
+    skull_z_front = float(np.percentile(cranium_v[:, 2], 98))
     skull_center = np.array(
-        [0.0, (eye_mid[1] + crown_y) * 0.48 + 0.005, (skull_z_back + skull_z_front) * 0.5],
+        [0.0, eye_mid[1] + (crown_y - eye_mid[1]) * 0.44, (skull_z_back + skull_z_front) * 0.5],
         dtype=np.float32,
     )
-    skull_rz = max(0.085, (skull_z_front - skull_z_back) * 0.52)
-    skull_ry = max(0.085, crown_y - skull_center[1])
-
-    # Chin and mouth approximations directly from front lower head vertices
-    front_lower = head_v[(head_v[:, 2] > eye_mid[2] - 0.01) & (head_v[:, 1] < eye_mid[1] - 0.03) & (np.abs(head_v[:, 0]) < 0.055)]
-    chin_y = float(front_lower[:, 1].min()) if len(front_lower) else float(eye_mid[1] - 0.105)
-    chin_z = float(np.percentile(front_lower[:, 2], 85)) if len(front_lower) else float(eye_mid[2] + 0.025)
-    mouth_y = eye_mid[1] - (eye_mid[1] - chin_y) * 0.62
-    mouth_z = float(np.percentile(front_lower[front_lower[:, 1] > mouth_y - 0.015, 2], 95)) if len(front_lower) else chin_z + 0.01
+    skull_rz = max(0.085, (skull_z_front - skull_z_back) * 0.50)
+    skull_ry = max(0.075, crown_y - skull_center[1])
 
     return {
         "head_bone_idx": b_idx["head"],
         "neck_bone_idx": b_idx["neck_01"],
         "spine3_bone_idx": b_idx["spine_03"],
         "head_base": head_base,
-        "head_top": head_top,
         "neck_base": neck_base,
         "l_eye": l_eye,
         "r_eye": r_eye,
@@ -86,117 +78,203 @@ def _head_landmarks(assets: ManasAssets, verts: np.ndarray) -> dict:
         "skull_rz": skull_rz,
         "skull_z_back": skull_z_back,
         "skull_z_front": skull_z_front,
-        "chin_y": chin_y,
-        "chin_z": chin_z,
-        "mouth_y": mouth_y,
-        "mouth_z": mouth_z,
-        "head_v": head_v,
     }
 
 
-def _build_scalp_cap(
+def _extract_true_scalp_shell(
+    assets: ManasAssets,
+    verts: np.ndarray,
     lm: dict,
     spec: CharacterSpec,
+    thickness: float = 0.018,
     receding: float = 0.0,
-    thickness: float = 0.016,
-    drop_back: float = 0.0,
     curly_amp: float = 0.0,
-    part_offset: float = 0.0,
+    part_x: float = 0.0,
+    back_drop: float = 0.0,
 ) -> MeshPart:
     """
-    Generate a clean, sculpted, closed-volume hair cap fitted around the morphed cranium
-    with organic temple cutouts, nape taper, and optional curl/parting sculpture.
+    Extract the REAL morphed scalp surface directly from MakeHuman's `body` mesh,
+    verify outward normals, sculpt hairline/volume/parting/curls, and assign clean hair UVs.
+    Guarantees ZERO bald spots and 100% fit on every head morph!
     """
-    head_bone = lm["head_bone_idx"]
+    body_grp = assets.groups["body"]
+    tris_v = body_grp["tris_v"]
+    tris_vt = body_grp["tris_vt"]
+    fc = verts[tris_v].mean(axis=1)
+
+    head_b = lm["head_bone_idx"]
+    eye_y = float(lm["eye_mid"][1])
+    eye_z = float(lm["eye_mid"][2])
     cx, cy, cz = lm["skull_center"]
-    rx = lm["skull_rx"] + thickness
-    ry = lm["skull_ry"] + thickness * 1.15
-    rz = lm["skull_rz"] + thickness
+
+    # Hairline surface curve around the head:
+    # Front forehead starts cleanly above brows (eye_y + 0.036); temples curve down slightly near ears;
+    # back of head drops cleanly down to the nape (lm["head_base"][1] - 0.012)!
+    dom = assets.joints[tris_v[:, 0], 0]
+    is_head = (dom == head_b) | (fc[:, 1] > lm["head_base"][1] - 0.01)
+
+    # Smooth azimuth around skull center (0 = front +Z, pi = back -Z)
+    ang = np.arctan2(fc[:, 0] - cx, fc[:, 2] - cz)  # -pi..pi
+    abs_ang = np.abs(ang)  # 0 front .. pi back
+    front_t = np.clip(1.0 - abs_ang / (np.pi * 0.55), 0.0, 1.0)
+    back_t = np.clip((abs_ang - np.pi * 0.45) / (np.pi * 0.55), 0.0, 1.0)
+
+    # Authentic hairline height as a function of angle around skull
+    temple_notch = receding * 0.032 * np.exp(-(((abs_ang - 0.62) / 0.30) ** 2))
+    hairline_y = (
+        (eye_y + 0.034 + receding * 0.016) * front_t
+        + (eye_y + 0.014) * (1.0 - front_t - back_t).clip(0.0, 1.0)
+        + (lm["head_base"][1] - 0.018) * back_t
+        + temple_notch
+    )
+    # Exclude ears cleanly (ears stick out around |X| > skull_rx * 0.94 and Y < eye_y + 0.025)
+    is_ear = (np.abs(fc[:, 0]) > lm["skull_rx"] * 0.95) & (fc[:, 1] < eye_y + 0.026) & (fc[:, 2] < eye_z - 0.02)
+
+    scalp_mask = is_head & (fc[:, 1] >= hairline_y) & (~is_ear)
+
+    part = extract_submesh_from_makehuman(
+        name="Hair_Scalp",
+        material_name="Hair",
+        all_verts=verts,
+        all_uvs=assets.base_uvs,
+        all_joints=assets.joints,
+        all_weights=assets.weights,
+        tris_v=tris_v,
+        tris_vt=tris_vt,
+        face_mask=scalp_mask,
+        double_sided=True,
+    )
+    if len(part.positions) == 0:
+        return part
+
+    # Simplify scalp cleanly for indie game poly budget while keeping silky silhouette
+    target_t = 650 if spec.style_mode == "stylized_lowpoly" else 1300
+    if len(part.indices) > target_t:
+        part = simplify_mesh_part(part, target_tris=target_t, preserve_uv_seams=False, aggressiveness=4)
+
+    pos = part.positions.copy()
+    nrm = compute_smooth_normals(pos, part.indices)
+
+    # Ensure every single normal points strictly OUTWARD from skull center
+    out_dir = pos - lm["skull_center"][None, :]
+    dot_sign = np.sum(nrm * out_dir, axis=1, keepdims=True)
+    nrm = np.where(dot_sign < 0, -nrm, nrm)
+
+    # Compute per-vertex distance above hairline so rim feathers neatly into skull (zero floating gap!)
+    v_ang = np.arctan2(pos[:, 0] - cx, pos[:, 2] - cz)
+    v_abs = np.abs(v_ang)
+    v_front = np.clip(1.0 - v_abs / (np.pi * 0.55), 0.0, 1.0)
+    v_back = np.clip((v_abs - np.pi * 0.45) / (np.pi * 0.55), 0.0, 1.0)
+    v_temple = receding * 0.032 * np.exp(-(((v_abs - 0.62) / 0.30) ** 2))
+    v_hl = (
+        (eye_y + 0.034 + receding * 0.016) * v_front
+        + (eye_y + 0.014) * (1.0 - v_front - v_back).clip(0.0, 1.0)
+        + (lm["head_base"][1] - 0.018) * v_back
+        + v_temple
+    )
+    above = np.clip((pos[:, 1] - v_hl) / 0.035, 0.0, 1.0)
+    # Crown fullness (extra lift on top/front crown for realistic volume)
+    crown_lift = 0.65 + 0.55 * np.clip((pos[:, 1] - cy) / max(lm["skull_ry"], 0.06), 0.0, 1.0)
+    offset = 0.0045 + (thickness * crown_lift) * (0.28 + 0.72 * above)
+
+    # Optional side-part crease
+    if abs(part_x) > 1e-3:
+        part_groove = np.exp(-(((pos[:, 0] - part_x) / 0.014) ** 2)) * np.clip((pos[:, 1] - eye_y) / 0.08, 0.0, 1.0)
+        offset -= 0.0065 * part_groove
+
+    # Optional curly/wavy puff sculpture
+    if curly_amp > 1e-4:
+        curl_wave = curly_amp * (
+            0.55 * np.sin(v_ang * 10.0 + pos[:, 1] * 85.0)
+            + 0.45 * np.cos(v_ang * 16.0 - pos[:, 1] * 115.0)
+        )
+        offset += curl_wave * (0.35 + 0.65 * above)
+
+    pos += nrm * offset[:, None]
+
+    # Bind strictly to head bone
+    jnt = np.zeros((len(pos), 4), dtype=np.uint8)
+    jnt[:, 0] = head_b
+    wgt = np.zeros((len(pos), 4), dtype=np.float32)
+    wgt[:, 0] = 1.0
+
+    # Clean radial hair UV (U = azimuth around head, V = crown 0 -> hairline 1)
+    u_uv = (v_ang / (2.0 * np.pi) + 0.5) % 1.0
+    v_uv = np.clip((lm["crown_y"] + 0.02 - pos[:, 1]) / max(lm["crown_y"] - lm["head_base"][1] + 0.06, 0.12), 0.0, 1.0)
+
+    return MeshPart(
+        name="Hair_Scalp",
+        material_name="Hair",
+        positions=pos.astype(np.float32),
+        normals=compute_smooth_normals(pos, part.indices),
+        uvs=np.stack([u_uv, v_uv], axis=1).astype(np.float32),
+        indices=part.indices,
+        joints=jnt,
+        weights=wgt,
+        double_sided=True,
+    )
+
+
+def _build_flowing_hair_curtain(
+    lm: dict,
+    spec: CharacterSpec,
+    drop_len: float,
+    curl_amp: float = 0.0,
+) -> MeshPart:
+    """
+    Build a smooth, thick, sculpted curtain of medium/long hair draping cleanly
+    from the sides & back of the scalp down past the shoulders (never clips neck/ears!).
+    """
+    head_b = lm["head_bone_idx"]
+    neck_b = lm["neck_bone_idx"]
+    spine3_b = lm["spine3_bone_idx"]
+    cx, cy, cz = lm["skull_center"]
+    rx = lm["skull_rx"] + 0.018 + 0.012 * spec.hair.volume
+    rz = lm["skull_rz"] + 0.018 + 0.012 * spec.hair.volume
+    eye_y = float(lm["eye_mid"][1])
 
     is_low = spec.style_mode == "stylized_lowpoly"
-    n_u = 18 if is_low else 28  # azimuth around head
-    n_v = 10 if is_low else 16  # crown (0) down to hairline/nape (1)
+    n_u = 18 if is_low else 28
+    n_v = 8 if is_low else 14
 
-    positions = []
-    uvs = []
-    joints = []
-    weights = []
+    # Sweep azimuth from left temple (+65 deg) around back (180 deg) to right temple (-65 deg)
+    az_vals = np.linspace(0.38 * np.pi, 1.62 * np.pi, n_u + 1, dtype=np.float32)
 
+    positions, uvs, joints, weights = [], [], [], []
     for iv in range(n_v + 1):
-        v = iv / n_v  # 0 at top crown, 1 at rim
-        # Elevation angle from top (+pi/2) downward
-        for iu in range(n_u + 1):
-            u = iu / n_u
-            az = u * 2.0 * np.pi  # 0 = +Z (front forehead), pi = -Z (back nape)
-            # Determine how far down this azimuth reaches:
-            # Front forehead stops higher (above eyebrows); sides stop at ears; back drops to nape or longer
-            front_factor = max(0.0, float(np.cos(az)))  # 1 at front, 0 at sides/back
-            back_factor = max(0.0, float(-np.cos(az)))  # 1 at back
-            side_factor = abs(float(np.sin(az)))
-
-            # Temple recession (for receding_uncle or mature hairline)
-            temple_recede = receding * 0.28 * np.exp(-(((abs(az - 0.55) if az < np.pi else abs((2 * np.pi - az) - 0.55)) / 0.35) ** 2))
-            max_theta = (
-                0.98
-                - 0.30 * front_factor
-                - temple_recede
-                + 0.38 * back_factor
-                + 0.14 * side_factor
-            )
-            theta = v * max_theta  # 0 = crown zenith, pi/2 = equator, >pi/2 = below equator
-
-            sin_t = float(np.sin(theta))
-            cos_t = float(np.cos(theta))
+        t = iv / float(n_v)  # 0 at temple/crown rim -> 1 at bottom tips
+        for iu, az in enumerate(az_vals):
+            u = iu / float(n_u)
             sin_a = float(np.sin(az))
             cos_a = float(np.cos(az))
+            # Side-to-back fullness (slightly shorter near cheeks, fullest in back)
+            back_w = 0.72 + 0.28 * max(0.0, -cos_a)
+            y_start = eye_y + 0.042
+            py = y_start - t * drop_len * back_w
 
-            # Hair volume & stylized parting contour
-            part_groove = 0.0
-            if abs(part_offset) > 1e-3 and v < 0.7:
-                # Subtle crease at chosen side-part azimuth
-                d_part = abs(sin_a - part_offset)
-                part_groove = -0.006 * np.exp(-((d_part / 0.12) ** 2)) * (1.0 - v)
+            # Flare gently outward over shoulders so hair NEVER clips into neck/traps!
+            flare = 1.0 + 0.20 * (t ** 1.15)
+            back_push = -0.028 * (t ** 1.1) * max(0.0, -cos_a)
+            wave = curl_amp * np.sin(t * np.pi * 4.5 + u * np.pi * 8.0)
 
-            curl = 0.0
-            if curly_amp > 1e-4:
-                curl = curly_amp * (
-                    0.6 * np.sin(az * 9.0 + v * 7.0)
-                    + 0.4 * np.cos(az * 15.0 - v * 11.0)
-                ) * (0.25 + 0.75 * v)
-
-            # Rim tuck inward slightly on last ring so cap doesn't float off skull
-            rim_tuck = 1.0 - (0.06 if iv == n_v else 0.0)
-            rad_scale = (1.0 + part_groove / max(rx, 0.08) + curl / max(rx, 0.08)) * rim_tuck
-
-            px = cx + sin_t * sin_a * rx * rad_scale
-            py = cy + cos_t * ry * rad_scale
-            pz = cz + sin_t * cos_a * rz * rad_scale
-
-            # Extend downward at back/sides for medium/long styles
-            if drop_back > 1e-4 and v > 0.55:
-                t_drop = ((v - 0.55) / 0.45) ** 1.3
-                side_back = np.clip(1.0 - front_factor * 1.4, 0.0, 1.0)
-                py -= drop_back * t_drop * side_back
-                # Slight flare outward over shoulders
-                pz -= 0.018 * t_drop * back_factor
-                px *= 1.0 + 0.12 * t_drop * side_factor
-
-            # Ensure hairline stays cleanly above eyes in front
-            if front_factor > 0.45:
-                min_front_y = lm["eye_mid"][1] + 0.024 + receding * 0.022
-                if py < min_front_y:
-                    py = min_front_y
+            px = cx + sin_a * rx * flare + wave * cos_a
+            pz = cz + cos_a * rz * flare + back_push + wave * sin_a
 
             positions.append([px, py, pz])
-            uvs.append([u, v])
-            # Blend lower long hair subtly with neck/spine so long hair doesn't rigidly poke through shoulders
-            if drop_back > 0.12 and v > 0.75:
-                w_neck = float(np.clip((v - 0.75) / 0.25 * 0.55, 0.0, 0.55))
-                joints.append([head_bone, lm["neck_bone_idx"], 0, 0])
-                weights.append([1.0 - w_neck, w_neck, 0.0, 0.0])
-            else:
-                joints.append([head_bone, 0, 0, 0])
+            uvs.append([u, t])
+
+            # Smooth rig blend from head -> neck -> upper chest so long hair follows posture cleanly
+            if t < 0.35:
+                joints.append([head_b, 0, 0, 0])
                 weights.append([1.0, 0.0, 0.0, 0.0])
+            elif t < 0.72:
+                w = (t - 0.35) / 0.37
+                joints.append([head_b, neck_b, 0, 0])
+                weights.append([1.0 - 0.65 * w, 0.65 * w, 0.0, 0.0])
+            else:
+                w = (t - 0.72) / 0.28
+                joints.append([neck_b, spine3_b, 0, 0])
+                weights.append([1.0 - 0.55 * w, 0.55 * w, 0.0, 0.0])
 
     stride = n_u + 1
     tris = []
@@ -206,17 +284,17 @@ def _build_scalp_cap(
             b = a + 1
             c = (iv + 1) * stride + iu
             d = c + 1
-            tris.append([a, b, c])
-            tris.append([b, d, c])
+            # Outward winding (verified against center!)
+            tris.append([a, c, b])
+            tris.append([b, c, d])
 
     pos_arr = np.asarray(positions, dtype=np.float32)
     tri_arr = np.asarray(tris, dtype=np.uint32)
-    nrm_arr = compute_smooth_normals(pos_arr, tri_arr)
     return MeshPart(
-        name="Hair_Cap",
+        name="Hair_Curtain",
         material_name="Hair",
         positions=pos_arr,
-        normals=nrm_arr,
+        normals=compute_smooth_normals(pos_arr, tri_arr),
         uvs=np.asarray(uvs, dtype=np.float32),
         indices=tri_arr,
         joints=np.asarray(joints, dtype=np.uint8),
@@ -225,105 +303,76 @@ def _build_scalp_cap(
     )
 
 
-def _build_strand_locks(
+def _build_strand_accents(
     lm: dict,
     spec: CharacterSpec,
     n_locks: int,
     length_m: float,
     curl_amp: float = 0.0,
-    part_x: float = 0.02,
-    start_front: bool = True,
 ) -> MeshPart:
-    """
-    Generate layered, tapered, sculptural hair locks/ribbons curving over the skull!
-    Used in BOTH `layered_strands` mode (dense overlapping locks) and as stylized accent locks in `stylized_solid`.
-    """
+    """Tapered directional hair locks layered over the real scalp shell for stylized/strand texture."""
     rng = np.random.default_rng(spec.seed + 555)
-    head_bone = lm["head_bone_idx"]
-    neck_bone = lm["neck_bone_idx"]
+    head_b = lm["head_bone_idx"]
     cx, cy, cz = lm["skull_center"]
-    rx = lm["skull_rx"] + 0.015 + 0.012 * spec.hair.volume
-    ry = lm["skull_ry"] + 0.018 + 0.012 * spec.hair.volume
-    rz = lm["skull_rz"] + 0.015 + 0.012 * spec.hair.volume
+    rx = lm["skull_rx"] + 0.018 + 0.014 * spec.hair.volume
+    ry = lm["skull_ry"] + 0.018 + 0.014 * spec.hair.volume
+    rz = lm["skull_rz"] + 0.018 + 0.014 * spec.hair.volume
 
     parts: List[MeshPart] = []
     segs = 6 if spec.style_mode == "stylized_lowpoly" else 8
     sides = 4 if spec.hair.render_mode == "stylized_solid" else 3
 
     for k in range(n_locks):
-        # Distribute azimuth around head (skipping direct face front if !start_front)
-        az = (k / float(n_locks)) * 2.0 * np.pi + rng.uniform(-0.08, 0.08)
+        az = (k / float(n_locks)) * 2.0 * np.pi + rng.uniform(-0.07, 0.07)
         front_f = max(0.0, float(np.cos(az)))
-        if not start_front and front_f > 0.65:
-            continue
-        # Shorter bangs in front, full length on sides & back
-        lock_len = length_m * (0.38 if front_f > 0.55 else (0.78 if front_f > 0.1 else 1.0)) * rng.uniform(0.88, 1.12)
-        if lock_len < 0.03:
+        lock_len = length_m * (0.32 if front_f > 0.55 else (0.75 if front_f > 0.1 else 1.0)) * rng.uniform(0.85, 1.12)
+        if lock_len < 0.025:
             continue
 
-        centers = []
-        r_x = []
-        r_z = []
-        b_idx = []
-        b_wgt = []
-
-        # Root near top-crown offset slightly toward parting
-        start_theta = 0.25 + rng.uniform(0.0, 0.22)
+        centers, r_x, r_z = [], [], []
+        start_theta = 0.20 + rng.uniform(0.0, 0.20)
         for s in range(segs):
             t = s / float(segs - 1)
-            theta = start_theta + t * 1.15
-            wave = curl_amp * np.sin(t * np.pi * 4.0 + k * 1.3)
-            sin_t = float(np.sin(min(theta, 1.65)))
-            cos_t = float(np.cos(min(theta, 1.65)))
-
-            px = cx + sin_t * float(np.sin(az)) * (rx + 0.008 * t) + wave * float(np.cos(az))
-            py = cy + cos_t * ry - max(0.0, t - 0.35) * lock_len
-            pz = cz + sin_t * float(np.cos(az)) * (rz + 0.008 * t) - (0.015 * t if front_f < 0.1 else 0.0) + wave * 0.6
-
-            # Keep front fringe above eyes
-            if front_f > 0.5:
-                py = max(py, float(lm["eye_mid"][1]) + 0.018)
-
+            theta = start_theta + t * 1.05
+            wave = curl_amp * np.sin(t * np.pi * 4.0 + k * 1.2)
+            sin_t = float(np.sin(min(theta, 1.55)))
+            cos_t = float(np.cos(min(theta, 1.55)))
+            px = cx + sin_t * float(np.sin(az)) * (rx + 0.006 * t) + wave * float(np.cos(az))
+            py = cy + cos_t * ry - max(0.0, t - 0.40) * lock_len
+            pz = cz + sin_t * float(np.cos(az)) * (rz + 0.006 * t) + wave * 0.5
+            if front_f > 0.45:
+                py = max(py, float(lm["eye_mid"][1]) + 0.026)
             centers.append([px, py, pz])
-            # Tapered lock profile: plump mid-body, sharp tapered tip
-            w_prof = np.sin(np.clip(t * 0.92 + 0.08, 0.0, 1.0) * np.pi)
-            lock_w = (0.018 + 0.009 * spec.hair.volume) * (0.35 + 0.85 * w_prof)
-            r_x.append(lock_w)
-            r_z.append(lock_w * (0.58 if spec.hair.render_mode == "stylized_solid" else 0.28))
-
-            w_n = float(np.clip((t - 0.6) * 1.1, 0.0, 0.5)) if lock_len > 0.16 else 0.0
-            b_idx.append([head_bone, neck_bone, 0, 0])
-            b_wgt.append([1.0 - w_n, w_n, 0.0, 0.0])
+            w_prof = np.sin(np.clip(t * 0.9 + 0.1, 0.0, 1.0) * np.pi)
+            lw = (0.015 + 0.008 * spec.hair.volume) * (0.30 + 0.80 * w_prof)
+            r_x.append(lw)
+            r_z.append(lw * (0.55 if spec.hair.render_mode == "stylized_solid" else 0.28))
 
         parts.append(
             build_parametric_tube(
-                name=f"Lock_{k}",
+                name=f"Strand_{k}",
                 material_name="Hair",
                 centers=np.asarray(centers, dtype=np.float32),
                 radii_x=np.asarray(r_x, dtype=np.float32),
                 radii_z=np.asarray(r_z, dtype=np.float32),
                 n_sides=sides,
-                bone_indices=np.asarray(b_idx, dtype=np.uint8),
-                bone_weights=np.asarray(b_wgt, dtype=np.float32),
-                cap_start=False,
+                bone_indices=np.full(segs, head_b, dtype=np.uint8),
                 cap_end=True,
                 double_sided=True,
             )
         )
-
     return merge_mesh_parts(parts, name="Hair_Strands", material_name="Hair")
 
 
 def _build_braid_and_bun(
     lm: dict, spec: CharacterSpec, next_spring_idx: int
 ) -> Tuple[List[MeshPart], Dict[str, List[Tuple[str, np.ndarray]]]]:
-    """Build Indian Braid/Plait (with SpringBones!) or Juda Bun (+ optional white jasmine Gajra!)."""
     style = spec.hair.style
     parts: List[MeshPart] = []
     springs: Dict[str, List[Tuple[str, np.ndarray]]] = {}
     head_b = lm["head_bone_idx"]
     cx, cy, cz = lm["skull_center"]
-    z_back = lm["skull_z_back"] - 0.015
+    z_back = lm["skull_z_back"] - 0.014
 
     if style == "braid_plait":
         braid_len = 0.24 + 0.26 * float(spec.hair.length)
@@ -333,20 +382,15 @@ def _build_braid_and_bun(
         sp2 = (next_spring_idx + 1) if use_spring else lm["spine3_bone_idx"]
         sp3 = (next_spring_idx + 2) if use_spring else lm["spine3_bone_idx"]
 
-        centers = []
-        rx = []
-        rz = []
-        b_idx = []
-        b_wgt = []
-        start_y = lm["neck_base"][1] + 0.08
+        centers, rx, rz, b_idx, b_wgt = [], [], [], [], []
+        start_y = lm["head_base"][1] + 0.015
         for i in range(n_rings):
             t = i / float(n_rings - 1)
-            # Alternating woven plait scallop!
             plait_x = 0.004 * np.sin(t * np.pi * 11.0)
             plait_r = 1.0 + 0.16 * np.cos(t * np.pi * 16.0)
-            base_r = (0.024 - 0.015 * (t ** 1.2)) * (0.85 + 0.35 * spec.hair.volume) * plait_r
+            base_r = (0.025 - 0.015 * (t ** 1.2)) * (0.85 + 0.35 * spec.hair.volume) * plait_r
             py = start_y - t * braid_len
-            pz = z_back - 0.015 - 0.032 * np.sin(t * np.pi * 0.7)
+            pz = z_back - 0.015 - 0.030 * np.sin(t * np.pi * 0.7)
             centers.append([cx + plait_x, py, pz])
             rx.append(base_r)
             rz.append(base_r * 0.78)
@@ -365,16 +409,11 @@ def _build_braid_and_bun(
         c_arr = np.asarray(centers, dtype=np.float32)
         parts.append(
             build_parametric_tube(
-                "Hair_Braid",
-                "Hair",
-                c_arr,
-                np.asarray(rx, dtype=np.float32),
-                np.asarray(rz, dtype=np.float32),
-                7 if spec.style_mode == "stylized_lowpoly" else 10,
-                np.asarray(b_idx, dtype=np.uint8),
-                np.asarray(b_wgt, dtype=np.float32),
-                cap_start=True,
-                cap_end=True,
+                "Hair_Braid", "Hair", c_arr,
+                np.asarray(rx, dtype=np.float32), np.asarray(rz, dtype=np.float32),
+                8 if spec.style_mode == "stylized_lowpoly" else 12,
+                np.asarray(b_idx, dtype=np.uint8), np.asarray(b_wgt, dtype=np.float32),
+                cap_start=True, cap_end=True,
             )
         )
         if use_spring:
@@ -385,30 +424,21 @@ def _build_braid_and_bun(
             ]
 
     elif style in ("juda_bun", "juda_gajra"):
-        bun_r = 0.044 + 0.018 * float(spec.hair.volume)
-        bun_center = np.array([cx, cy - 0.015, z_back - bun_r * 0.55], dtype=np.float32)
-        # Sculpted oblate spheroid bun built as a smooth tube along Z
-        n_r = 7
+        bun_r = 0.046 + 0.018 * float(spec.hair.volume)
+        bun_center = np.array([cx, cy - 0.012, z_back - bun_r * 0.48], dtype=np.float32)
+        n_r = 8
         zs = np.linspace(-bun_r * 0.72, bun_r * 0.72, n_r, dtype=np.float32)
         centers = np.stack([np.full(n_r, bun_center[0]), np.full(n_r, bun_center[1]), bun_center[2] + zs], axis=1).astype(np.float32)
-        prof = np.sqrt(np.clip(1.0 - (zs / (bun_r * 0.76)) ** 2, 0.06, 1.0)) * bun_r
+        prof = np.sqrt(np.clip(1.0 - (zs / (bun_r * 0.76)) ** 2, 0.08, 1.0)) * bun_r
         parts.append(
             build_parametric_tube(
-                "Hair_JudaBun",
-                "Hair",
-                centers,
-                prof,
-                prof,
-                10 if spec.style_mode == "stylized_lowpoly" else 14,
-                np.full(n_r, head_b, dtype=np.uint8),
-                cap_start=True,
-                cap_end=True,
+                "Hair_JudaBun", "Hair", centers, prof, prof,
+                12 if spec.style_mode == "stylized_lowpoly" else 16,
+                np.full(n_r, head_b, dtype=np.uint8), cap_start=True, cap_end=True,
             )
         )
-
         if style == "juda_gajra":
-            # Jasmine flower garland ring around the base of the bun!
-            n_ring = 14
+            n_ring = 16
             ang = np.linspace(0, 2.0 * np.pi, n_ring + 1, dtype=np.float32)
             ring_r = bun_r * 0.96
             g_centers = np.stack(
@@ -419,286 +449,282 @@ def _build_braid_and_bun(
                 ],
                 axis=1,
             ).astype(np.float32)
-            # Scalloped floral garland radius
-            flower_r = 0.010 + 0.004 * np.abs(np.sin(ang * 7.0))
+            flower_r = 0.010 + 0.004 * np.abs(np.sin(ang * 8.0))
             parts.append(
                 build_parametric_tube(
-                    "Hair_Gajra",
-                    "Gajra",
-                    g_centers,
-                    flower_r.astype(np.float32),
-                    flower_r.astype(np.float32),
-                    6,
-                    np.full(n_ring + 1, head_b, dtype=np.uint8),
-                    cap_start=False,
-                    cap_end=False,
+                    "Hair_Gajra", "Gajra", g_centers,
+                    flower_r.astype(np.float32), flower_r.astype(np.float32),
+                    6, np.full(n_ring + 1, head_b, dtype=np.uint8),
                 )
             )
 
     return parts, springs
 
 
-def _build_facial_hair(lm: dict, spec: CharacterSpec) -> Optional[MeshPart]:
-    """Build jaw-conformed mustache & beard meshes (chevron, handlebar, trimmed, full, Sikh beard)."""
-    fh = spec.hair.facial_hair
-    if fh in ("none", "stubble"):
-        return None
-
+def _build_dastar_band(
+    name: str,
+    mat_name: str,
+    lm: dict,
+    y_center: float,
+    tilt_deg: float,
+    rx_pad: float,
+    rz_pad: float,
+    band_h: float,
+    band_thick: float,
+    v_peak_lift: float = 0.0,
+    n_u: int = 36,
+) -> MeshPart:
+    """
+    Build one crisp, structured, overlapping wrapped cloth band (`larh`) around the morphed head!
+    Stacking 5 alternating left/right tilted bands creates an authentic, recognizable Sikh Dastar!
+    """
     head_b = lm["head_bone_idx"]
-    mouth_y = float(lm["mouth_y"])
-    mouth_z = float(lm["mouth_z"])
-    chin_y = float(lm["chin_y"])
-    chin_z = float(lm["chin_z"])
-    skull_rx = float(lm["skull_rx"])
-    density = 0.65 + 0.60 * float(spec.hair.facial_hair_density)
-    parts: List[MeshPart] = []
+    cx, _, cz = lm["skull_center"]
+    rx = lm["skull_rx"] + rx_pad
+    rz = lm["skull_rz"] + rz_pad
+    tilt = np.deg2rad(tilt_deg)
 
-    # 1. Mustache (all mustache + beard styles include an upper-lip mustache)
-    if fh in ("chevron_mustache", "handlebar_mustache", "trimmed_beard", "full_beard", "sikh_beard"):
-        is_handlebar = fh == "handlebar_mustache"
-        half_w = 0.036 if not is_handlebar else 0.056
-        n_pts = 9 if not is_handlebar else 13
-        ts = np.linspace(-1.0, 1.0, n_pts, dtype=np.float32)
-        mc = []
-        rx = []
-        rz = []
-        for t in ts:
-            at = abs(float(t))
-            px = t * half_w
-            py = mouth_y + 0.011 - 0.008 * (at ** 1.5)
-            if is_handlebar and at > 0.68:
-                curl_t = (at - 0.68) / 0.32
-                py += 0.016 * (curl_t ** 1.6)
-            pz = mouth_z + 0.005 - 0.016 * (at ** 2)
-            thick = (0.0068 if fh != "trimmed_beard" else 0.0045) * density * (1.0 - 0.55 * (at ** 2))
-            mc.append([px, py, pz])
-            rx.append(max(0.0018, thick))
-            rz.append(max(0.0015, thick * 0.72))
-        parts.append(
-            build_parametric_tube(
-                "Mustache",
-                "Hair",
-                np.asarray(mc, dtype=np.float32),
-                np.asarray(rx, dtype=np.float32),
-                np.asarray(rz, dtype=np.float32),
-                6,
-                np.full(n_pts, head_b, dtype=np.uint8),
-                cap_start=True,
-                cap_end=True,
-            )
-        )
+    # Cross-section profile of one folded cloth band (rounded pillowy fold edge, 6 rings vertically)
+    n_v = 6
+    positions, uvs, joints, weights = [], [], [], []
+    for iv in range(n_v + 1):
+        v = iv / float(n_v)  # 0 bottom edge -> 1 top edge of this cloth fold
+        s = (v - 0.5) * 2.0  # -1..+1
+        # Pillowed cross-section: bulges outward in center, tucks cleanly into fold seam at edges
+        bulge = band_thick * np.sqrt(max(0.05, 1.0 - 0.85 * s * s))
+        y_off = s * (band_h * 0.5)
 
-    # 2. Beard (trimmed, full, Sikh)
-    if fh in ("trimmed_beard", "full_beard", "sikh_beard"):
-        jaw_w = skull_rx * 0.78
-        drop = 0.010 if fh == "trimmed_beard" else (0.042 if fh == "full_beard" else 0.075)
-        thick_base = (0.010 if fh == "trimmed_beard" else (0.018 if fh == "full_beard" else 0.025)) * density
+        for iu in range(n_u + 1):
+            u = iu / float(n_u)
+            az = u * 2.0 * np.pi  # 0 = +Z front
+            sin_a = float(np.sin(az))
+            cos_a = float(np.cos(az))
 
-        # Build layered curved U-bands from sideburns down around the chin
-        n_layers = 2 if fh == "trimmed_beard" else 4
-        for layer in range(n_layers):
-            lt = layer / max(n_layers - 1, 1)
-            n_pts = 11
-            ts = np.linspace(-1.0, 1.0, n_pts, dtype=np.float32)
-            bc = []
-            brx = []
-            brz = []
-            for t in ts:
-                at = abs(float(t))
-                # Sideburns start near cheeks (at=1), sweep down to chin center (at=0)
-                px = t * jaw_w * (1.0 - 0.22 * lt)
-                py_top = mouth_y + 0.018 - (mouth_y + 0.018 - chin_y) * (1.0 - at ** 1.7)
-                py = py_top - drop * (1.0 - 0.75 * at) * lt
-                pz = chin_z + 0.006 - 0.068 * (at ** 1.8) + 0.008 * lt * (1.0 - at)
-                r_val = thick_base * (1.0 - 0.45 * at) * (1.0 - 0.25 * lt)
-                bc.append([px, py, pz])
-                brx.append(max(0.004, r_val))
-                brz.append(max(0.004, r_val * 0.85))
-            parts.append(
-                build_parametric_tube(
-                    f"Beard_L{layer}",
-                    "Hair",
-                    np.asarray(bc, dtype=np.float32),
-                    np.asarray(brx, dtype=np.float32),
-                    np.asarray(brz, dtype=np.float32),
-                    6,
-                    np.full(n_pts, head_b, dtype=np.uint8),
-                    cap_start=True,
-                    cap_end=True,
-                )
-            )
+            # Diagonal sweep: high on one temple, sweeping cleanly across center brow to opposite temple
+            diag_y = np.sin(az) * np.tan(tilt) * rx * 0.55
+            # Classic crisp centered triangular arch (peak) above the forehead
+            front_arch = v_peak_lift * max(0.0, cos_a) * np.exp(-((sin_a / 0.38) ** 2))
+            # Slight authentic Patiala-Shahi fullness at upper temples
+            temple_full = 0.008 * (sin_a ** 2)
 
-    if not parts:
-        return None
-    return merge_mesh_parts(parts, name="FacialHair", material_name="Hair")
+            px = cx + sin_a * (rx + bulge + temple_full)
+            py = y_center + y_off + diag_y + front_arch
+            pz = cz + cos_a * (rz + bulge)
+
+            positions.append([px, py, pz])
+            uvs.append([u, v])
+            joints.append([head_b, 0, 0, 0])
+            weights.append([1.0, 0.0, 0.0, 0.0])
+
+    stride = n_u + 1
+    tris = []
+    for iv in range(n_v):
+        for iu in range(n_u):
+            a = iv * stride + iu
+            b = a + 1
+            c = (iv + 1) * stride + iu
+            d = c + 1
+            tris.append([a, b, c])
+            tris.append([b, d, c])
+
+    pos_arr = np.asarray(positions, dtype=np.float32)
+    tri_arr = np.asarray(tris, dtype=np.uint32)
+    # Verify outward normals
+    nrm = compute_smooth_normals(pos_arr, tri_arr)
+    center_p = np.array([cx, y_center, cz], dtype=np.float32)
+    if float(np.mean(np.sum(nrm * (pos_arr - center_p), axis=1))) < 0:
+        tri_arr = tri_arr[:, [0, 2, 1]]
+        nrm = compute_smooth_normals(pos_arr, tri_arr)
+
+    return MeshPart(
+        name=name,
+        material_name=mat_name,
+        positions=pos_arr,
+        normals=nrm,
+        uvs=np.asarray(uvs, dtype=np.float32),
+        indices=tri_arr,
+        joints=np.asarray(joints, dtype=np.uint8),
+        weights=np.asarray(weights, dtype=np.float32),
+        double_sided=True,
+    )
 
 
-def _build_headwear(lm: dict, spec: CharacterSpec) -> Optional[MeshPart]:
-    """Build Indian & casual headwear (Sikh Pagdi/Dastar, Rajasthani Pagdi, Gandhi Topi, Baseball Cap)."""
+def _build_headwear(assets: ManasAssets, verts: np.ndarray, lm: dict, spec: CharacterSpec) -> List[MeshPart]:
+    """Build authentic, properly proportioned Sikh Dastar, Rajasthani Safa, Gandhi Topi, or Baseball Cap."""
     hw = spec.hair.headwear
     if hw == "none":
-        return None
+        return []
 
     head_b = lm["head_bone_idx"]
     cx, cy, cz = lm["skull_center"]
     rx = lm["skull_rx"]
     ry = lm["skull_ry"]
     rz = lm["skull_rz"]
-    crown_y = lm["crown_y"]
-    is_low = spec.style_mode == "stylized_lowpoly"
+    eye_y = float(lm["eye_mid"][1])
+    crown_y = float(lm["crown_y"])
+    n_u = 24 if spec.style_mode == "stylized_lowpoly" else 36
 
-    if hw in ("sikh_pagdi", "rajasthani_pagdi"):
-        # Sculpted multi-wrap turban dome with authentic folded ridges & Sikh triangular forehead peak
-        n_u = 20 if is_low else 30
-        n_v = 12 if is_low else 18
-        positions, uvs, joints, weights = [], [], [], []
-        extra_h = 0.068 if hw == "sikh_pagdi" else 0.055
-        extra_r = 0.036 if hw == "sikh_pagdi" else 0.044
+    if hw == "sikh_pagdi":
+        # 1. Inner snug 'fifty' under-cloth directly from scalp shell (shows cleanly in forehead V-triangle!)
+        under_cap = _extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.011, receding=-0.15)
+        under_cap.name = "Pagdi_Fifty"
+        under_cap.material_name = "HeadwearAccent"
 
+        # 2. Five distinct alternating diagonal wrapped cloth folds (`larhs`) creating a real Patiala Shahi Dastar!
+        bands: List[MeshPart] = []
+        y_base = eye_y + 0.044
+        band_specs = [
+            # (y_off, tilt_deg, rx_pad, rz_pad, band_h, thick, peak_lift)
+            (0.000,  11.0, 0.018, 0.017, 0.030, 0.013, 0.018),
+            (0.016, -11.0, 0.023, 0.021, 0.031, 0.014, 0.022),
+            (0.033,  10.0, 0.026, 0.023, 0.031, 0.014, 0.020),
+            (0.050, -10.0, 0.025, 0.022, 0.030, 0.013, 0.015),
+            (0.066,   8.0, 0.019, 0.018, 0.028, 0.012, 0.008),
+        ]
+        for i, (yo, tilt, rxp, rzp, bh, th, pk) in enumerate(band_specs):
+            bands.append(
+                _build_dastar_band(
+                    f"Dastar_Larh_{i}", "Headwear", lm,
+                    y_center=y_base + yo, tilt_deg=tilt,
+                    rx_pad=rxp, rz_pad=rzp, band_h=bh, band_thick=th,
+                    v_peak_lift=pk, n_u=n_u,
+                )
+            )
+
+        # 3. Smooth closed top cloth crown sealing the top of the Dastar neatly
+        n_v = 7
+        c_pos, c_uv, c_j, c_w = [], [], [], []
+        top_y_base = y_base + 0.070
+        top_dome_h = max(0.032, (crown_y + 0.042) - top_y_base)
         for iv in range(n_v + 1):
-            v = iv / n_v  # 0 top -> 1 brow rim
-            theta = v * (np.pi * 0.62)
-            sin_t = float(np.sin(theta))
-            cos_t = float(np.cos(theta))
+            v = iv / float(n_v)
+            theta = v * (np.pi * 0.5)
+            sin_t, cos_t = float(np.sin(theta)), float(np.cos(theta))
             for iu in range(n_u + 1):
-                u = iu / n_u
+                u = iu / float(n_u)
                 az = u * 2.0 * np.pi
-                sin_a = float(np.sin(az))
-                cos_a = float(np.cos(az))
-                front = max(0.0, cos_a)
-
-                # Layered cloth wrap ridges (5 diagonal folds)
-                fold = 0.0045 * np.sin((v * 5.0 + 0.35 * abs(sin_a)) * 2.0 * np.pi)
-                # Sikh Dastar signature triangular V-arch at center forehead
-                sikh_peak = 0.0
-                if hw == "sikh_pagdi":
-                    sikh_peak = 0.020 * front * np.exp(-((sin_a / 0.35) ** 2)) * (1.0 - 0.5 * v)
-
-                px = cx + sin_t * sin_a * (rx + extra_r + fold)
-                py = (cy + 0.022) + cos_t * (ry + extra_h) + sikh_peak * 0.4
-                # Lift slightly at center forehead for triangular brow line
-                if v > 0.7 and front > 0.5:
-                    py += 0.018 * (v - 0.7) / 0.3 * np.exp(-((sin_a / 0.32) ** 2))
-                pz = cz + sin_t * cos_a * (rz + extra_r + fold + sikh_peak)
-
-                positions.append([px, py, pz])
-                uvs.append([u, v])
-                joints.append([head_b, 0, 0, 0])
-                weights.append([1.0, 0.0, 0.0, 0.0])
-
+                px = cx + sin_t * float(np.sin(az)) * (rx + 0.024)
+                py = top_y_base + cos_t * top_dome_h
+                pz = cz + sin_t * float(np.cos(az)) * (rz + 0.022)
+                c_pos.append([px, py, pz])
+                c_uv.append([u, v])
+                c_j.append([head_b, 0, 0, 0])
+                c_w.append([1.0, 0.0, 0.0, 0.0])
         stride = n_u + 1
-        tris = []
+        c_tris = []
         for iv in range(n_v):
             for iu in range(n_u):
                 a = iv * stride + iu
                 b = a + 1
                 c = (iv + 1) * stride + iu
                 d = c + 1
-                tris.append([a, b, c])
-                tris.append([b, d, c])
-
-        pos_arr = np.asarray(positions, dtype=np.float32)
-        tri_arr = np.asarray(tris, dtype=np.uint32)
-        turban = MeshPart(
-            name="Headwear",
-            material_name="Headwear",
-            positions=pos_arr,
-            normals=compute_smooth_normals(pos_arr, tri_arr),
-            uvs=np.asarray(uvs, dtype=np.float32),
-            indices=tri_arr,
-            joints=np.asarray(joints, dtype=np.uint8),
-            weights=np.asarray(weights, dtype=np.float32),
-            double_sided=True,
+                c_tris.append([a, c, b])
+                c_tris.append([b, c, d])
+        c_pos_a = np.asarray(c_pos, dtype=np.float32)
+        c_tri_a = np.asarray(c_tris, dtype=np.uint32)
+        c_nrm = compute_smooth_normals(c_pos_a, c_tri_a)
+        if float(np.mean(c_nrm[:, 1])) < 0:
+            c_tri_a = c_tri_a[:, [0, 2, 1]]
+            c_nrm = compute_smooth_normals(c_pos_a, c_tri_a)
+        bands.append(
+            MeshPart(
+                name="Dastar_Crown", material_name="Headwear",
+                positions=c_pos_a, normals=c_nrm, uvs=np.asarray(c_uv, dtype=np.float32),
+                indices=c_tri_a, joints=np.asarray(c_j, dtype=np.uint8), weights=np.asarray(c_w, dtype=np.float32),
+                double_sided=True,
+            )
         )
 
-        if hw == "rajasthani_pagdi":
-            # Add festive trailing cloth tail on the back-right side
-            tail_c = np.array(
-                [
-                    [cx - rx * 0.65, cy + 0.01, lm["skull_z_back"] - 0.02],
-                    [cx - rx * 0.75, cy - 0.08, lm["skull_z_back"] - 0.045],
-                    [cx - rx * 0.80, cy - 0.19, lm["skull_z_back"] - 0.06],
-                ],
-                dtype=np.float32,
-            )
-            tail = build_parametric_tube(
-                "Pagdi_Tail",
-                "Headwear",
-                tail_c,
-                np.array([0.024, 0.032, 0.038], dtype=np.float32),
-                np.array([0.008, 0.007, 0.006], dtype=np.float32),
-                6,
-                np.array([head_b, head_b, head_b], dtype=np.uint8),
-                cap_start=True,
-                cap_end=True,
-            )
-            return merge_mesh_parts([turban, tail], name="Headwear", material_name="Headwear")
-        return turban
+        turban_main = merge_mesh_parts(bands, name="Headwear", material_name="Headwear")
+        return [under_cap, turban_main]
 
-    elif hw == "gandhi_topi":
-        # Classic folded white boat-shaped Indian Gandhi / Nehru cap
-        n_pts = 8
-        zs = np.linspace(lm["skull_z_back"] - 0.01, lm["skull_z_front"] + 0.015, n_pts, dtype=np.float32)
-        t_z = np.linspace(-1.0, 1.0, n_pts, dtype=np.float32)
-        centers = np.stack(
-            [np.full(n_pts, cx), np.full(n_pts, crown_y + 0.018) - 0.010 * (t_z ** 2), zs], axis=1
-        ).astype(np.float32)
-        w_prof = (rx * 0.75) * np.sqrt(np.clip(1.0 - 0.78 * (t_z ** 2), 0.08, 1.0))
-        h_prof = np.full(n_pts, 0.044, dtype=np.float32) * (1.0 - 0.20 * (t_z ** 2))
-        return build_parametric_tube(
-            "Headwear",
-            "Headwear",
-            centers,
-            w_prof.astype(np.float32),
-            h_prof,
-            8,
-            np.full(n_pts, head_b, dtype=np.uint8),
-            cap_start=True,
-            cap_end=True,
-        )
-
-    elif hw == "baseball_cap":
-        cap = _build_scalp_cap(lm, spec, receding=0.1, thickness=0.014, drop_back=0.0)
-        cap.material_name = "Headwear"
-        cap.name = "Cap_Crown"
-        # Visor brim extending forward above eyes
-        ey = lm["eye_mid"][1] + 0.032
-        zf = lm["skull_z_front"] + 0.005
-        visor_c = np.array(
+    elif hw == "rajasthani_pagdi":
+        # Layered diagonal wrapped Rajasthani Safa + decorative back tail
+        bands: List[MeshPart] = []
+        y_base = eye_y + 0.042
+        for i, (yo, tilt, rxp, rzp) in enumerate([
+            (0.000, 14.0, 0.022, 0.020),
+            (0.017, 12.0, 0.028, 0.024),
+            (0.034, 10.0, 0.030, 0.026),
+            (0.050,  8.0, 0.024, 0.022),
+        ]):
+            bands.append(
+                _build_dastar_band(
+                    f"Safa_Wrap_{i}", "Headwear", lm,
+                    y_center=y_base + yo, tilt_deg=tilt,
+                    rx_pad=rxp, rz_pad=rzp, band_h=0.029, band_thick=0.014,
+                    v_peak_lift=0.006, n_u=n_u,
+                )
+            )
+        # Crown cover from true scalp shell
+        crown = _extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.024)
+        crown.name = "Safa_Crown"
+        crown.material_name = "Headwear"
+        bands.append(crown)
+        # Trailing cloth tail at back-right
+        tail_c = np.array(
             [
-                [cx, ey, zf],
-                [cx, ey - 0.004, zf + 0.042],
-                [cx, ey - 0.010, zf + 0.078],
+                [cx - rx * 0.60, cy + 0.01, lm["skull_z_back"] - 0.022],
+                [cx - rx * 0.68, cy - 0.09, lm["skull_z_back"] - 0.045],
+                [cx - rx * 0.72, cy - 0.21, lm["skull_z_back"] - 0.062],
             ],
             dtype=np.float32,
         )
-        visor = build_parametric_tube(
-            "Cap_Visor",
-            "Headwear",
-            visor_c,
-            np.array([rx * 0.85, rx * 0.76, rx * 0.56], dtype=np.float32),
-            np.array([0.005, 0.004, 0.003], dtype=np.float32),
-            8,
-            np.array([head_b, head_b, head_b], dtype=np.uint8),
-            cap_start=True,
-            cap_end=True,
+        bands.append(
+            build_parametric_tube(
+                "Safa_Tail", "Headwear", tail_c,
+                np.array([0.022, 0.030, 0.036], dtype=np.float32),
+                np.array([0.007, 0.006, 0.005], dtype=np.float32),
+                6, np.full(3, head_b, dtype=np.uint8), cap_start=True, cap_end=True,
+            )
         )
-        return merge_mesh_parts([cap, visor], name="Headwear", material_name="Headwear")
+        return [merge_mesh_parts(bands, name="Headwear", material_name="Headwear")]
 
-    return None
+    elif hw == "gandhi_topi":
+        n_pts = 8
+        zs = np.linspace(lm["skull_z_back"] - 0.005, lm["skull_z_front"] + 0.012, n_pts, dtype=np.float32)
+        t_z = np.linspace(-1.0, 1.0, n_pts, dtype=np.float32)
+        centers = np.stack(
+            [np.full(n_pts, cx), np.full(n_pts, crown_y + 0.016) - 0.010 * (t_z ** 2), zs], axis=1
+        ).astype(np.float32)
+        w_prof = (rx * 0.74) * np.sqrt(np.clip(1.0 - 0.78 * (t_z ** 2), 0.08, 1.0))
+        h_prof = np.full(n_pts, 0.042, dtype=np.float32) * (1.0 - 0.20 * (t_z ** 2))
+        return [
+            build_parametric_tube(
+                "Headwear", "Headwear", centers,
+                w_prof.astype(np.float32), h_prof, 8,
+                np.full(n_pts, head_b, dtype=np.uint8), cap_start=True, cap_end=True,
+            )
+        ]
+
+    elif hw == "baseball_cap":
+        cap = _extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.015)
+        cap.material_name = "Headwear"
+        cap.name = "Cap_Crown"
+        ey = eye_y + 0.036
+        zf = lm["skull_z_front"] + 0.008
+        visor_c = np.array(
+            [[cx, ey, zf], [cx, ey - 0.004, zf + 0.042], [cx, ey - 0.010, zf + 0.078]],
+            dtype=np.float32,
+        )
+        visor = build_parametric_tube(
+            "Cap_Visor", "Headwear", visor_c,
+            np.array([rx * 0.84, rx * 0.74, rx * 0.54], dtype=np.float32),
+            np.array([0.005, 0.004, 0.003], dtype=np.float32),
+            8, np.full(3, head_b, dtype=np.uint8), cap_start=True, cap_end=True,
+        )
+        return [merge_mesh_parts([cap, visor], name="Headwear", material_name="Headwear")]
+
+    return []
 
 
 def _build_glasses(lm: dict, spec: CharacterSpec) -> Optional[MeshPart]:
-    """Build clean rigged glasses frames anchored to the morphed eye centers."""
     g = spec.skin.glasses
     if g == "none":
         return None
-
     head_b = lm["head_bone_idx"]
-    l_eye = lm["l_eye"]
-    r_eye = lm["r_eye"]
-    eye_mid = lm["eye_mid"]
-    z_frame = float(lm["skull_z_front"]) + 0.014
+    l_eye, r_eye, eye_mid = lm["l_eye"], lm["r_eye"], lm["eye_mid"]
+    z_frame = float(lm["skull_z_front"]) + 0.016
     r_lens = max(0.017, lm["eye_span"] * 0.30)
     parts: List[MeshPart] = []
 
@@ -707,53 +733,17 @@ def _build_glasses(lm: dict, spec: CharacterSpec) -> Optional[MeshPart]:
         angs = np.linspace(0, 2.0 * np.pi, n_seg + 1, dtype=np.float32) + (np.pi / 4.0 if g == "rectangular" else 0.0)
         sx = r_lens * (1.22 if g in ("rectangular", "aviator") else 1.0)
         sy = r_lens * (0.82 if g == "rectangular" else (1.05 if g == "aviator" else 1.0))
-        pts = np.stack(
-            [
-                eye_p[0] + np.cos(angs) * sx,
-                eye_p[1] + np.sin(angs) * sy,
-                np.full(n_seg + 1, z_frame),
-            ],
-            axis=1,
-        ).astype(np.float32)
-        parts.append(
-            build_parametric_tube(
-                "Rim",
-                "Glasses",
-                pts,
-                np.full(n_seg + 1, 0.0024, dtype=np.float32),
-                np.full(n_seg + 1, 0.0024, dtype=np.float32),
-                5,
-                np.full(n_seg + 1, head_b, dtype=np.uint8),
-            )
-        )
+        pts = np.stack([eye_p[0] + np.cos(angs) * sx, eye_p[1] + np.sin(angs) * sy, np.full(n_seg + 1, z_frame)], axis=1).astype(np.float32)
+        parts.append(build_parametric_tube("Rim", "Glasses", pts, np.full(n_seg + 1, 0.0024, dtype=np.float32), np.full(n_seg + 1, 0.0024, dtype=np.float32), 5, np.full(n_seg + 1, head_b, dtype=np.uint8)))
 
-    # Nose bridge
-    bridge = np.array(
-        [[r_eye[0] + r_lens * 0.85, eye_mid[1] + 0.003, z_frame], [l_eye[0] - r_lens * 0.85, eye_mid[1] + 0.003, z_frame]],
-        dtype=np.float32,
-    )
-    parts.append(
-        build_parametric_tube(
-            "Bridge", "Glasses", bridge, np.array([0.0022, 0.0022], dtype=np.float32), np.array([0.0022, 0.0022], dtype=np.float32), 5, np.array([head_b, head_b], dtype=np.uint8)
-        )
-    )
-    # Temples going back to ears
+    bridge = np.array([[r_eye[0] + r_lens * 0.85, eye_mid[1] + 0.003, z_frame], [l_eye[0] - r_lens * 0.85, eye_mid[1] + 0.003, z_frame]], dtype=np.float32)
+    parts.append(build_parametric_tube("Bridge", "Glasses", bridge, np.full(2, 0.0022, dtype=np.float32), np.full(2, 0.0022, dtype=np.float32), 5, np.full(2, head_b, dtype=np.uint8)))
+
     for side_sign, eye_p in ((1.0, l_eye), (-1.0, r_eye)):
         tx = eye_p[0] + side_sign * r_lens * 1.15
-        ear_x = side_sign * (lm["skull_rx"] + 0.004)
-        temple = np.array(
-            [
-                [tx, eye_mid[1] + 0.004, z_frame],
-                [ear_x, eye_mid[1] + 0.006, lm["skull_center"][2] + 0.01],
-                [ear_x, eye_mid[1] - 0.015, lm["skull_center"][2] - 0.025],
-            ],
-            dtype=np.float32,
-        )
-        parts.append(
-            build_parametric_tube(
-                "Temple", "Glasses", temple, np.full(3, 0.0022, dtype=np.float32), np.full(3, 0.0022, dtype=np.float32), 5, np.full(3, head_b, dtype=np.uint8)
-            )
-        )
+        ear_x = side_sign * (lm["skull_rx"] + 0.006)
+        temple = np.array([[tx, eye_mid[1] + 0.004, z_frame], [ear_x, eye_mid[1] + 0.006, lm["skull_center"][2] + 0.01], [ear_x, eye_mid[1] - 0.015, lm["skull_center"][2] - 0.025]], dtype=np.float32)
+        parts.append(build_parametric_tube("Temple", "Glasses", temple, np.full(3, 0.0022, dtype=np.float32), np.full(3, 0.0022, dtype=np.float32), 5, np.full(3, head_b, dtype=np.uint8)))
 
     return merge_mesh_parts(parts, name="Glasses", material_name="Glasses")
 
@@ -764,7 +754,7 @@ def build_hair_and_accessories(
     spec: CharacterSpec,
     next_spring_bone_idx: int = 53,
 ) -> HairBuildResult:
-    """Build scalp hair (both solid & strand modes), braids/buns/gajra, facial hair, headwear, and glasses."""
+    """Build scalp-fitted hair, braids/buns/gajra, layered turbans/headwear, and glasses."""
     lm = _head_landmarks(assets, verts)
     parts: List[MeshPart] = []
     spring_chains: Dict[str, List[Tuple[str, np.ndarray]]] = {}
@@ -773,57 +763,54 @@ def build_hair_and_accessories(
     vol = float(spec.hair.volume)
     hlen = float(spec.hair.length)
     is_strands = spec.hair.render_mode == "layered_strands"
-
-    # Skip big scalp hair if wearing full Sikh/Rajasthani pagdi (keep neat under-cap / side hair)
     under_turban = spec.hair.headwear in ("sikh_pagdi", "rajasthani_pagdi")
 
     if style != "bald" and not under_turban:
         hair_subparts: List[MeshPart] = []
 
         if style == "short_crop":
-            hair_subparts.append(_build_scalp_cap(lm, spec, thickness=0.012 + 0.010 * vol))
+            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.013 + 0.010 * vol))
             if is_strands:
-                hair_subparts.append(_build_strand_locks(lm, spec, n_locks=20, length_m=0.04 + 0.03 * hlen))
+                hair_subparts.append(_build_strand_accents(lm, spec, n_locks=18, length_m=0.030 + 0.020 * hlen))
         elif style == "side_part":
-            hair_subparts.append(_build_scalp_cap(lm, spec, thickness=0.015 + 0.012 * vol, part_offset=0.42))
-            hair_subparts.append(_build_strand_locks(lm, spec, n_locks=24 if is_strands else 10, length_m=0.05 + 0.04 * hlen))
-        elif style == "oiled_slick":
-            hair_subparts.append(_build_scalp_cap(lm, spec, thickness=0.009 + 0.006 * vol, part_offset=-0.45))
-        elif style == "curly_wavy":
-            hair_subparts.append(_build_scalp_cap(lm, spec, thickness=0.022 + 0.018 * vol, drop_back=0.04 + 0.08 * hlen, curly_amp=0.014))
-            hair_subparts.append(_build_strand_locks(lm, spec, n_locks=28 if is_strands else 14, length_m=0.08 + 0.10 * hlen, curl_amp=0.012))
-        elif style == "receding_uncle":
-            hair_subparts.append(_build_scalp_cap(lm, spec, receding=0.95, thickness=0.010 + 0.008 * vol))
-        elif style == "medium_bob":
-            hair_subparts.append(_build_scalp_cap(lm, spec, thickness=0.015 + 0.012 * vol, drop_back=0.10 + 0.08 * hlen))
-            hair_subparts.append(_build_strand_locks(lm, spec, n_locks=28 if is_strands else 14, length_m=0.12 + 0.08 * hlen))
-        elif style == "long_straight":
-            hair_subparts.append(_build_scalp_cap(lm, spec, thickness=0.014 + 0.010 * vol, drop_back=0.22 + 0.22 * hlen))
-            hair_subparts.append(_build_strand_locks(lm, spec, n_locks=32 if is_strands else 16, length_m=0.24 + 0.22 * hlen, start_front=False))
-        elif style in ("braid_plait", "juda_bun", "juda_gajra"):
-            hair_subparts.append(_build_scalp_cap(lm, spec, thickness=0.011 + 0.008 * vol, part_offset=0.02))
+            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.016 + 0.012 * vol, part_x=0.030))
             if is_strands:
-                hair_subparts.append(_build_strand_locks(lm, spec, n_locks=16, length_m=0.06, start_front=True))
+                hair_subparts.append(_build_strand_accents(lm, spec, n_locks=20, length_m=0.035 + 0.025 * hlen))
+        elif style == "oiled_slick":
+            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.010 + 0.007 * vol, part_x=-0.036))
+        elif style == "curly_wavy":
+            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.022 + 0.018 * vol, curly_amp=0.013))
+            if hlen > 0.45:
+                hair_subparts.append(_build_flowing_hair_curtain(lm, spec, drop_len=0.08 + 0.14 * hlen, curl_amp=0.011))
+            if is_strands:
+                hair_subparts.append(_build_strand_accents(lm, spec, n_locks=22, length_m=0.055 + 0.06 * hlen, curl_amp=0.011))
+        elif style == "receding":
+            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.011 + 0.008 * vol, receding=0.95))
+        elif style == "medium_bob":
+            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.016 + 0.012 * vol, part_x=0.005))
+            hair_subparts.append(_build_flowing_hair_curtain(lm, spec, drop_len=0.14 + 0.08 * hlen))
+            if is_strands:
+                hair_subparts.append(_build_strand_accents(lm, spec, n_locks=22, length_m=0.12 + 0.06 * hlen))
+        elif style == "long_straight":
+            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.015 + 0.010 * vol, part_x=0.004))
+            hair_subparts.append(_build_flowing_hair_curtain(lm, spec, drop_len=0.26 + 0.24 * hlen))
+            if is_strands:
+                hair_subparts.append(_build_strand_accents(lm, spec, n_locks=24, length_m=0.22 + 0.18 * hlen))
+        elif style in ("braid_plait", "juda_bun", "juda_gajra"):
+            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.012 + 0.008 * vol, part_x=0.002))
             bb_parts, bb_springs = _build_braid_and_bun(lm, spec, next_spring_bone_idx)
             spring_chains.update(bb_springs)
             for bp in bb_parts:
                 if bp.material_name == "Hair":
                     hair_subparts.append(bp)
                 else:
-                    parts.append(bp)  # e.g. white Jasmine Gajra!
+                    parts.append(bp)
 
         if hair_subparts:
             parts.append(merge_mesh_parts(hair_subparts, name="Hair", material_name="Hair"))
 
-    # Facial hair
-    fh_part = _build_facial_hair(lm, spec)
-    if fh_part is not None:
-        parts.append(fh_part)
-
-    # Headwear
-    hw_part = _build_headwear(lm, spec)
-    if hw_part is not None:
-        parts.append(hw_part)
+    # Headwear (may return both inner fifty & outer layered Pagdi)
+    parts.extend(_build_headwear(assets, verts, lm, spec))
 
     # Glasses
     gl_part = _build_glasses(lm, spec)

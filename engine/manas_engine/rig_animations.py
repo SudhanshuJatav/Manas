@@ -1,7 +1,6 @@
 """
-Dynamic humanoid rig builder (Godot 4 SkeletonProfileHumanoid / Mixamo / GameEngine),
-spring-bone attachment, and procedural keyframe animation synthesizer
-(including Indian-specific gestures: Namaste, Head Wobble, Floor Cross-Legged Sit, Squat).
+Dynamic humanoid rig builder, biomechanically accurate Walk/Run/Idle/Gesture animations,
+and user-authored custom keyframe animation compiler for Godot 4 glTF 2.0 export.
 """
 
 from __future__ import annotations
@@ -12,14 +11,14 @@ from typing import Dict, List, Tuple
 import numpy as np
 
 from .assets import ManasAssets
-from .schema import AnimationClipName, CharacterSpec, RigType
+from .schema import AnimationClipName, CharacterSpec, CustomAnimationClip, RigType
 
 
 @dataclass
 class RigBone:
     index: int
-    internal_name: str  # MakeHuman game_engine key (e.g., 'pelvis', 'upperarm_l')
-    export_name: str    # Godot Humanoid / Mixamo / GameEngine name
+    internal_name: str
+    export_name: str
     parent_index: int
     world_pos: np.ndarray  # (3,) float32 meters
     local_pos: np.ndarray  # (3,) float32 meters relative to parent
@@ -30,7 +29,7 @@ class AnimationChannelData:
     bone_index: int
     path: str  # "rotation" or "translation"
     times: np.ndarray  # (K,) float32
-    values: np.ndarray  # (K, 4) for rotation xyzw, or (K, 3) for translation
+    values: np.ndarray  # (K, 4) xyzw or (K, 3) xyz
 
 
 @dataclass
@@ -40,19 +39,61 @@ class AnimationClipData:
     channels: List[AnimationChannelData]
 
 
-def euler_xyz_to_quat(rx: float, ry: float, rz: float) -> np.ndarray:
-    """Convert Euler XYZ radians -> glTF quaternion [x, y, z, w]."""
-    cx, sx = np.cos(rx * 0.5), np.sin(rx * 0.5)
-    cy, sy = np.cos(ry * 0.5), np.sin(ry * 0.5)
-    cz, sz = np.cos(rz * 0.5), np.sin(rz * 0.5)
-    # q = qz * qy * qx (intrinsic XYZ)
-    qx = sx * cy * cz - cx * sy * sz
-    qy = cx * sy * cz + sx * cy * sz
-    qz = cx * cy * sz - sx * sy * cz
-    qw = cx * cy * cz + sx * sy * sz
-    q = np.array([qx, qy, qz, qw], dtype=np.float32)
+def quat_mul(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
+    """Hamilton product q1 * q2 for glTF quaternions [x, y, z, w]."""
+    x1, y1, z1, w1 = q1
+    x2, y2, z2, w2 = q2
+    q = np.array(
+        [
+            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+        ],
+        dtype=np.float32,
+    )
     n = float(np.linalg.norm(q))
     return q / n if n > 1e-8 else np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32)
+
+
+def quat_axis_angle(axis: Tuple[float, float, float], angle_rad: float) -> np.ndarray:
+    a = np.asarray(axis, dtype=np.float32)
+    a = a / max(float(np.linalg.norm(a)), 1e-8)
+    s = float(np.sin(angle_rad * 0.5))
+    c = float(np.cos(angle_rad * 0.5))
+    return np.array([a[0] * s, a[1] * s, a[2] * s, c], dtype=np.float32)
+
+
+def euler_xyz_to_quat(rx: float, ry: float, rz: float) -> np.ndarray:
+    """Convert Euler XYZ radians -> glTF quaternion [x, y, z, w] (Three.js 'XYZ' convention: qx * qy * qz)."""
+    qx = quat_axis_angle((1.0, 0.0, 0.0), rx)
+    qy = quat_axis_angle((0.0, 1.0, 0.0), ry)
+    qz = quat_axis_angle((0.0, 0.0, 1.0), rz)
+    return quat_mul(quat_mul(qx, qy), qz)
+
+
+def _arm_swing_quat(side: str, pitch_x: float, yaw_y: float = 0.0, abduc_z: float = 0.0) -> np.ndarray:
+    """
+    Proper arm rotation from MakeHuman's 42-degree A-pose:
+    1. First lowers the arm from A-pose cleanly down against the side (around Z).
+    2. Then applies sagittal forward/back pitch (around X: negative = arm swings FORWARD toward +Z!)
+       and optional yaw/abduction!
+    """
+    base_lower_z = -0.66 if side == "l" else 0.66
+    q_lower = quat_axis_angle((0.0, 0.0, 1.0), base_lower_z + abduc_z)
+    q_pitch = quat_axis_angle((1.0, 0.0, 0.0), pitch_x)
+    q_yaw = quat_axis_angle((0.0, 1.0, 0.0), yaw_y)
+    # Apply q_lower first (right), then q_pitch & q_yaw in world-aligned torso space!
+    return quat_mul(quat_mul(q_yaw, q_pitch), q_lower)
+
+
+def _ensure_quat_continuity(quats: np.ndarray) -> np.ndarray:
+    """Flip quaternion signs where needed so slerp never takes the long 360-degree way around!"""
+    out = quats.copy()
+    for i in range(1, len(out)):
+        if float(np.dot(out[i - 1], out[i])) < 0.0:
+            out[i] = -out[i]
+    return out
 
 
 def build_rig_from_morphed_verts(
@@ -61,10 +102,6 @@ def build_rig_from_morphed_verts(
     rig_type: RigType,
     spring_chains: Dict[str, List[Tuple[str, np.ndarray]]],
 ) -> List[RigBone]:
-    """
-    Compute exact joint world & local rest positions from the morphed MakeHuman joint cubes,
-    plus attach any procedural spring-bone chains (Drape_Spring_*, Braid_Spring_*).
-    """
     bones: List[RigBone] = []
     name_key = {
         "godot_humanoid": "godot_name",
@@ -94,7 +131,6 @@ def build_rig_from_morphed_verts(
             )
         )
 
-    # Append spring bone chains (Drape attached to spine_03, Braid attached to head)
     parent_map = {
         "Drape": assets.bone_name_to_idx["spine_03"],
         "Braid": assets.bone_name_to_idx["head"],
@@ -120,9 +156,14 @@ def build_rig_from_morphed_verts(
     return bones
 
 
+def _make_quat_channel(bone_idx: int, times: np.ndarray, quat_fn) -> AnimationChannelData:
+    vals = np.array([quat_fn(float(t)) for t in times], dtype=np.float32)
+    return AnimationChannelData(bone_index=bone_idx, path="rotation", times=times, values=_ensure_quat_continuity(vals))
+
+
 def _make_rot_channel(bone_idx: int, times: np.ndarray, euler_fn) -> AnimationChannelData:
     vals = np.array([euler_xyz_to_quat(*euler_fn(float(t))) for t in times], dtype=np.float32)
-    return AnimationChannelData(bone_index=bone_idx, path="rotation", times=times, values=vals)
+    return AnimationChannelData(bone_index=bone_idx, path="rotation", times=times, values=_ensure_quat_continuity(vals))
 
 
 def _make_trans_channel(bone_idx: int, base_local: np.ndarray, times: np.ndarray, offset_fn) -> AnimationChannelData:
@@ -130,23 +171,105 @@ def _make_trans_channel(bone_idx: int, base_local: np.ndarray, times: np.ndarray
     return AnimationChannelData(bone_index=bone_idx, path="translation", times=times, values=vals)
 
 
+def _cyclic_interp(phase_01: float, keys: List[Tuple[float, float]]) -> float:
+    """Periodic cosine-eased keyframe interpolation on [0, 1) for crisp gait cycles."""
+    u = phase_01 % 1.0
+    # Ensure keys cover [0, 1]
+    pts = list(keys) + [(1.0, keys[0][1])]
+    for i in range(len(pts) - 1):
+        t0, v0 = pts[i]
+        t1, v1 = pts[i + 1]
+        if t0 <= u <= t1:
+            local = (u - t0) / max(t1 - t0, 1e-6)
+            # Smooth Hermite ease
+            s = local * local * (3.0 - 2.0 * local)
+            return v0 + (v1 - v0) * s
+    return keys[0][1]
+
+
+def compile_custom_animations(
+    bones: List[RigBone],
+    custom_clips: List[CustomAnimationClip],
+    assets: ManasAssets,
+) -> List[AnimationClipData]:
+    """Compile user-authored keyframed bone tracks from the Blender-style Animation Editor into glTF AnimationClipData."""
+    lookup: Dict[str, RigBone] = {}
+    for b in bones:
+        lookup[b.internal_name] = b
+        lookup[b.export_name] = b
+    for bdef in assets.rig_bones:
+        rb = bones[int(bdef["index"])]
+        lookup[bdef["name"]] = rb
+        lookup[bdef["godot_name"]] = rb
+        lookup[bdef["mixamo_name"]] = rb
+
+    compiled: List[AnimationClipData] = []
+    for clip in custom_clips:
+        channels: List[AnimationChannelData] = []
+        for track in clip.tracks:
+            bone = lookup.get(track.bone_name)
+            if bone is None or not track.keyframes:
+                continue
+            kfs = sorted(track.keyframes, key=lambda k: k.time)
+            # Ensure at least 2 keyframes for valid glTF linear interpolation
+            if len(kfs) == 1:
+                k0 = kfs[0]
+                kfs = [k0, k0.model_copy(update={"time": max(clip.duration, k0.time + 0.1)})]
+
+            times = np.array([float(k.time) for k in kfs], dtype=np.float32)
+            quats = np.array(
+                [euler_xyz_to_quat(np.deg2rad(k.rx), np.deg2rad(k.ry), np.deg2rad(k.rz)) for k in kfs],
+                dtype=np.float32,
+            )
+            channels.append(
+                AnimationChannelData(
+                    bone_index=bone.index,
+                    path="rotation",
+                    times=times,
+                    values=_ensure_quat_continuity(quats),
+                )
+            )
+            if any(k.tx is not None or k.ty is not None or k.tz is not None for k in kfs):
+                trans = np.array(
+                    [
+                        bone.local_pos
+                        + np.array([k.tx or 0.0, k.ty or 0.0, k.tz or 0.0], dtype=np.float32)
+                        for k in kfs
+                    ],
+                    dtype=np.float32,
+                )
+                channels.append(
+                    AnimationChannelData(
+                        bone_index=bone.index,
+                        path="translation",
+                        times=times,
+                        values=trans,
+                    )
+                )
+        if channels:
+            compiled.append(AnimationClipData(name=clip.name, duration=float(clip.duration), channels=channels))
+    return compiled
+
+
 def generate_animations(
     bones: List[RigBone],
     clip_names: List[AnimationClipName],
     spec: CharacterSpec,
+    assets: ManasAssets | None = None,
 ) -> List[AnimationClipData]:
-    """Synthesize clean, looping, game-ready animations tailored to the character's rig & spring bones."""
+    """Synthesize biomechanically accurate built-in animations + compile any user-authored custom clips."""
     bmap = {b.internal_name: b for b in bones}
     spring_bones = [b for b in bones if "Spring_" in b.internal_name]
-
-    # Subtle posture personality from age (elders lean slightly forward!)
-    age_hunch = max(0.0, (spec.body.age - 0.55) / 0.45) * 0.14
-
+    age_hunch = max(0.0, (spec.body.age - 0.55) / 0.45) * 0.12
     clips: List[AnimationClipData] = []
 
     def add_rot(ch: list, bname: str, times: np.ndarray, fn):
         if bname in bmap:
             ch.append(_make_rot_channel(bmap[bname].index, times, fn))
+
+    def add_quat(ch: list, bname: str, times: np.ndarray, fn):
+        if bname in bmap:
+            ch.append(_make_quat_channel(bmap[bname].index, times, fn))
 
     def add_trans(ch: list, bname: str, times: np.ndarray, fn):
         if bname in bmap:
@@ -157,9 +280,7 @@ def generate_animations(
         for k, sb in enumerate(spring_bones):
             phase = k * 0.6
             add_rot(
-                ch,
-                sb.internal_name,
-                times,
+                ch, sb.internal_name, times,
                 lambda t, ph=phase: (
                     amp_x * np.sin(2.0 * np.pi * freq_hz * t - ph),
                     0.0,
@@ -174,71 +295,119 @@ def generate_animations(
             dur = 2.6
             ts = np.linspace(0.0, dur, 27, dtype=np.float32)
             w = 2.0 * np.pi / dur
-            add_trans(ch, "pelvis", ts, lambda t: (0.0, 0.006 * np.sin(w * t), 0.0))
-            add_rot(ch, "spine_01", ts, lambda t: (age_hunch * 0.5 + 0.025 * np.sin(w * t), 0.02 * np.sin(w * t * 0.5), 0.012 * np.cos(w * t)))
-            add_rot(ch, "spine_03", ts, lambda t: (age_hunch * 0.5 + 0.03 * np.sin(w * t - 0.3), 0.0, 0.0))
-            add_rot(ch, "head", ts, lambda t: (-age_hunch * 0.4 + 0.03 * np.sin(w * t), 0.05 * np.sin(w * t), 0.02 * np.cos(w * t)))
-            # Relax arms down from A-pose toward sides
-            add_rot(ch, "upperarm_l", ts, lambda t: (0.04 * np.sin(w * t), -0.05, -0.48 + 0.025 * np.sin(w * t)))
-            add_rot(ch, "upperarm_r", ts, lambda t: (0.04 * np.sin(w * t), 0.05, 0.48 - 0.025 * np.sin(w * t)))
-            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.18, -0.10, 0.06))
-            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.18, 0.10, -0.06))
-            add_spring_sway(ch, ts, 1.0 / dur, 0.04, 0.03)
+            add_trans(ch, "pelvis", ts, lambda t: (0.0, 0.005 * np.sin(w * t), 0.0))
+            add_rot(ch, "spine_01", ts, lambda t: (age_hunch * 0.4 + 0.02 * np.sin(w * t), 0.018 * np.sin(w * t * 0.5), 0.01 * np.cos(w * t)))
+            add_rot(ch, "spine_03", ts, lambda t: (age_hunch * 0.4 + 0.025 * np.sin(w * t - 0.3), 0.0, 0.0))
+            add_rot(ch, "head", ts, lambda t: (-age_hunch * 0.35 + 0.025 * np.sin(w * t), 0.05 * np.sin(w * t), 0.02 * np.cos(w * t)))
+            add_quat(ch, "upperarm_l", ts, lambda t: _arm_swing_quat("l", 0.03 * np.sin(w * t), 0.0, 0.02 * np.sin(w * t)))
+            add_quat(ch, "upperarm_r", ts, lambda t: _arm_swing_quat("r", 0.03 * np.sin(w * t), 0.0, -0.02 * np.sin(w * t)))
+            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.16, 0.0, 0.04))
+            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.16, 0.0, -0.04))
+            add_spring_sway(ch, ts, 1.0 / dur, 0.035, 0.025)
             clips.append(AnimationClipData(name="Idle", duration=dur, channels=ch))
 
         elif clip == "walk":
-            dur = 1.05
-            ts = np.linspace(0.0, dur, 25, dtype=np.float32)
-            w = 2.0 * np.pi / dur
-            add_trans(ch, "pelvis", ts, lambda t: (0.014 * np.sin(w * t), -0.022 + 0.022 * abs(np.sin(w * t)), 0.0))
-            add_rot(ch, "pelvis", ts, lambda t: (0.04 + age_hunch * 0.3, 0.11 * np.sin(w * t), 0.04 * np.sin(w * t)))
-            add_rot(ch, "spine_02", ts, lambda t: (0.04 + age_hunch * 0.5, -0.12 * np.sin(w * t), -0.03 * np.sin(w * t)))
-            add_rot(ch, "head", ts, lambda t: (-0.03 - age_hunch * 0.3, 0.03 * np.sin(w * t), 0.0))
+            # Biomechanically accurate 4-phase Walk Cycle:
+            # 0.00 = Left Contact, 0.25 = Left Passing (Right Swing), 0.50 = Right Contact, 0.75 = Right Passing (Left Swing)
+            dur = 1.08
+            ts = np.linspace(0.0, dur, 33, dtype=np.float32)
 
-            # Legs: negative X swings thigh forward, positive X bends knee backward
-            add_rot(ch, "thigh_l", ts, lambda t: (-0.42 * np.sin(w * t), 0.0, 0.02))
-            add_rot(ch, "thigh_r", ts, lambda t: (0.42 * np.sin(w * t), 0.0, -0.02))
-            add_rot(ch, "calf_l", ts, lambda t: (0.06 + 0.52 * max(0.0, -np.cos(w * t)), 0.0, 0.0))
-            add_rot(ch, "calf_r", ts, lambda t: (0.06 + 0.52 * max(0.0, np.cos(w * t)), 0.0, 0.0))
-            add_rot(ch, "foot_l", ts, lambda t: (0.14 * np.sin(w * t + 0.5), 0.0, 0.0))
-            add_rot(ch, "foot_r", ts, lambda t: (-0.14 * np.sin(w * t + 0.5), 0.0, 0.0))
+            # Thigh X rotation: negative = forward, positive = backward
+            thigh_keys = [(0.00, -0.40), (0.14, -0.22), (0.25, 0.02), (0.40, 0.32), (0.50, 0.34), (0.65, 0.08), (0.75, -0.28), (0.90, -0.46)]
+            # Knee X rotation: positive = bend backward
+            knee_keys = [(0.00, 0.06), (0.12, 0.22), (0.25, 0.08), (0.42, 0.14), (0.55, 0.52), (0.70, 0.88), (0.85, 0.38), (0.95, 0.08)]
+            # Foot ankle X rotation: negative = toes up (heel strike), positive = toe push-off
+            foot_keys = [(0.00, -0.18), (0.12, 0.04), (0.25, 0.0), (0.45, 0.24), (0.62, 0.12), (0.78, -0.10)]
+            # Arm sagittal swing (negative = forward, positive = back): opposite to same-side leg!
+            arm_keys = [(0.00, 0.32), (0.25, 0.0), (0.50, -0.36), (0.75, 0.0)]
+            elbow_keys = [(0.00, -0.14), (0.25, -0.24), (0.50, -0.48), (0.75, -0.24)]
 
-            # Counter-swinging arms (lowered from A-pose)
-            add_rot(ch, "upperarm_l", ts, lambda t: (0.38 * np.sin(w * t), -0.08, -0.52))
-            add_rot(ch, "upperarm_r", ts, lambda t: (-0.38 * np.sin(w * t), 0.08, 0.52))
-            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.32 - 0.22 * max(0.0, -np.sin(w * t)), -0.10, 0.05))
-            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.32 - 0.22 * max(0.0, np.sin(w * t)), 0.10, -0.05))
-            add_spring_sway(ch, ts, 2.0 / dur, 0.14, 0.09)
+            add_trans(
+                ch, "pelvis", ts,
+                lambda t: (
+                    0.016 * np.sin(2.0 * np.pi * (t / dur)),
+                    -0.024 + 0.028 * (0.5 - 0.5 * np.cos(4.0 * np.pi * (t / dur))),
+                    0.0,
+                ),
+            )
+            add_rot(
+                ch, "pelvis", ts,
+                lambda t: (
+                    0.03 + age_hunch * 0.2,
+                    0.09 * np.cos(2.0 * np.pi * (t / dur)),
+                    -0.035 * np.sin(2.0 * np.pi * (t / dur)),
+                ),
+            )
+            add_rot(
+                ch, "spine_02", ts,
+                lambda t: (
+                    0.03 + age_hunch * 0.4,
+                    -0.11 * np.cos(2.0 * np.pi * (t / dur)),
+                    0.025 * np.sin(2.0 * np.pi * (t / dur)),
+                ),
+            )
+            add_rot(ch, "head", ts, lambda t: (-0.02 - age_hunch * 0.25, 0.03 * np.cos(2.0 * np.pi * (t / dur)), 0.0))
+
+            # Left leg (phase u) & Right leg (phase u + 0.5)
+            add_rot(ch, "thigh_l", ts, lambda t: (_cyclic_interp(t / dur, thigh_keys), 0.0, 0.015))
+            add_rot(ch, "thigh_r", ts, lambda t: (_cyclic_interp(t / dur + 0.5, thigh_keys), 0.0, -0.015))
+            add_rot(ch, "calf_l", ts, lambda t: (_cyclic_interp(t / dur, knee_keys), 0.0, 0.0))
+            add_rot(ch, "calf_r", ts, lambda t: (_cyclic_interp(t / dur + 0.5, knee_keys), 0.0, 0.0))
+            add_rot(ch, "foot_l", ts, lambda t: (_cyclic_interp(t / dur, foot_keys), 0.0, 0.0))
+            add_rot(ch, "foot_r", ts, lambda t: (_cyclic_interp(t / dur + 0.5, foot_keys), 0.0, 0.0))
+
+            # Clean sagittal counter-swinging arms (lowered from A-pose FIRST, then swung forward/back!)
+            add_quat(ch, "upperarm_l", ts, lambda t: _arm_swing_quat("l", _cyclic_interp(t / dur, arm_keys)))
+            add_quat(ch, "upperarm_r", ts, lambda t: _arm_swing_quat("r", _cyclic_interp(t / dur + 0.5, arm_keys)))
+            add_rot(ch, "lowerarm_l", ts, lambda t: (_cyclic_interp(t / dur, elbow_keys), 0.0, 0.04))
+            add_rot(ch, "lowerarm_r", ts, lambda t: (_cyclic_interp(t / dur + 0.5, elbow_keys), 0.0, -0.04))
+
+            add_spring_sway(ch, ts, 2.0 / dur, 0.14, 0.08)
             clips.append(AnimationClipData(name="Walk", duration=dur, channels=ch))
 
         elif clip == "run":
+            # Biomechanically accurate Athletic Run Cycle with proper knee drive, heel kick & pumping elbows!
             dur = 0.68
-            ts = np.linspace(0.0, dur, 21, dtype=np.float32)
-            w = 2.0 * np.pi / dur
-            add_trans(ch, "pelvis", ts, lambda t: (0.015 * np.sin(w * t), -0.055 + 0.048 * abs(np.sin(w * t)), 0.0))
-            add_rot(ch, "pelvis", ts, lambda t: (0.16, 0.16 * np.sin(w * t), 0.05 * np.sin(w * t)))
-            add_rot(ch, "spine_02", ts, lambda t: (0.14, -0.18 * np.sin(w * t), -0.04 * np.sin(w * t)))
-            add_rot(ch, "head", ts, lambda t: (-0.18, 0.04 * np.sin(w * t), 0.0))
+            ts = np.linspace(0.0, dur, 29, dtype=np.float32)
 
-            add_rot(ch, "thigh_l", ts, lambda t: (-0.78 * np.sin(w * t) - 0.15, 0.0, 0.02))
-            add_rot(ch, "thigh_r", ts, lambda t: (0.78 * np.sin(w * t) - 0.15, 0.0, -0.02))
-            add_rot(ch, "calf_l", ts, lambda t: (0.18 + 1.05 * max(0.0, -np.cos(w * t - 0.2)), 0.0, 0.0))
-            add_rot(ch, "calf_r", ts, lambda t: (0.18 + 1.05 * max(0.0, np.cos(w * t - 0.2)), 0.0, 0.0))
+            thigh_keys = [(0.00, -0.68), (0.14, -0.32), (0.28, 0.18), (0.45, 0.56), (0.62, 0.20), (0.78, -0.58), (0.90, -0.82)]
+            knee_keys = [(0.00, 0.22), (0.14, 0.52), (0.30, 0.20), (0.50, 0.78), (0.68, 1.52), (0.84, 0.85), (0.94, 0.28)]
+            foot_keys = [(0.00, -0.15), (0.15, 0.05), (0.38, 0.35), (0.68, 0.20), (0.88, -0.10)]
+            arm_keys = [(0.00, 0.68), (0.25, 0.05), (0.50, -0.78), (0.75, 0.05)]
+            elbow_keys = [(0.00, -0.95), (0.25, -1.18), (0.50, -1.35), (0.75, -1.12)]
 
-            add_rot(ch, "upperarm_l", ts, lambda t: (0.75 * np.sin(w * t), -0.12, -0.48))
-            add_rot(ch, "upperarm_r", ts, lambda t: (-0.75 * np.sin(w * t), 0.12, 0.48))
-            add_rot(ch, "lowerarm_l", ts, lambda t: (-1.10, -0.18, 0.05))
-            add_rot(ch, "lowerarm_r", ts, lambda t: (-1.10, 0.18, -0.05))
-            add_spring_sway(ch, ts, 2.0 / dur, 0.28, 0.15)
+            add_trans(
+                ch, "pelvis", ts,
+                lambda t: (
+                    0.015 * np.sin(2.0 * np.pi * (t / dur)),
+                    -0.068 + 0.072 * (0.5 - 0.5 * np.cos(4.0 * np.pi * (t / dur) - 0.6)),
+                    0.0,
+                ),
+            )
+            add_rot(ch, "pelvis", ts, lambda t: (0.12, 0.14 * np.cos(2.0 * np.pi * (t / dur)), -0.04 * np.sin(2.0 * np.pi * (t / dur))))
+            add_rot(ch, "spine_02", ts, lambda t: (0.14, -0.18 * np.cos(2.0 * np.pi * (t / dur)), 0.03 * np.sin(2.0 * np.pi * (t / dur))))
+            add_rot(ch, "head", ts, lambda t: (-0.18, 0.05 * np.cos(2.0 * np.pi * (t / dur)), 0.0))
+
+            add_rot(ch, "thigh_l", ts, lambda t: (_cyclic_interp(t / dur, thigh_keys), 0.0, 0.02))
+            add_rot(ch, "thigh_r", ts, lambda t: (_cyclic_interp(t / dur + 0.5, thigh_keys), 0.0, -0.02))
+            add_rot(ch, "calf_l", ts, lambda t: (_cyclic_interp(t / dur, knee_keys), 0.0, 0.0))
+            add_rot(ch, "calf_r", ts, lambda t: (_cyclic_interp(t / dur + 0.5, knee_keys), 0.0, 0.0))
+            add_rot(ch, "foot_l", ts, lambda t: (_cyclic_interp(t / dur, foot_keys), 0.0, 0.0))
+            add_rot(ch, "foot_r", ts, lambda t: (_cyclic_interp(t / dur + 0.5, foot_keys), 0.0, 0.0))
+
+            add_quat(ch, "upperarm_l", ts, lambda t: _arm_swing_quat("l", _cyclic_interp(t / dur, arm_keys), abduc_z=0.08))
+            add_quat(ch, "upperarm_r", ts, lambda t: _arm_swing_quat("r", _cyclic_interp(t / dur + 0.5, arm_keys), abduc_z=-0.08))
+            add_rot(ch, "lowerarm_l", ts, lambda t: (_cyclic_interp(t / dur, elbow_keys), -0.12, 0.06))
+            add_rot(ch, "lowerarm_r", ts, lambda t: (_cyclic_interp(t / dur + 0.5, elbow_keys), 0.12, -0.06))
+
+            add_spring_sway(ch, ts, 2.0 / dur, 0.26, 0.14)
             clips.append(AnimationClipData(name="Run", duration=dur, channels=ch))
 
         elif clip == "namaste":
-            # Authentic Indian Namaste greeting: palms pressed together at chest + respectful head/torso bow
             dur = 2.4
             ts = np.linspace(0.0, dur, 25, dtype=np.float32)
 
             def env(t: float) -> float:
-                # Smooth ease-in -> hold -> ease-out
                 u = t / dur
                 if u < 0.25:
                     return 0.5 - 0.5 * np.cos(np.pi * (u / 0.25))
@@ -253,29 +422,27 @@ def generate_animations(
                 return float(np.sin(np.pi * ((u - 0.30) / 0.48)))
 
             add_rot(ch, "spine_02", ts, lambda t: (0.14 * bow_env(t) + age_hunch * 0.4, 0.0, 0.0))
-            add_rot(ch, "neck_01", ts, lambda t: (0.16 * bow_env(t), 0.0, 0.0))
-            add_rot(ch, "head", ts, lambda t: (0.18 * bow_env(t), 0.0, 0.0))
-            # Bring both arms forward & inward to press palms together in front of chest
-            add_rot(ch, "upperarm_l", ts, lambda t: (-0.42 * env(t), -0.55 * env(t), -0.48 + 0.18 * env(t)))
-            add_rot(ch, "upperarm_r", ts, lambda t: (-0.42 * env(t), 0.55 * env(t), 0.48 - 0.18 * env(t)))
-            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.18 - 0.85 * env(t), -0.95 * env(t), 0.25 * env(t)))
-            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.18 - 0.85 * env(t), 0.95 * env(t), -0.25 * env(t)))
+            add_rot(ch, "neck_01", ts, lambda t: (0.15 * bow_env(t), 0.0, 0.0))
+            add_rot(ch, "head", ts, lambda t: (0.16 * bow_env(t), 0.0, 0.0))
+            add_quat(ch, "upperarm_l", ts, lambda t: _arm_swing_quat("l", -0.52 * env(t), yaw_y=-0.35 * env(t), abduc_z=0.22 * env(t)))
+            add_quat(ch, "upperarm_r", ts, lambda t: _arm_swing_quat("r", -0.52 * env(t), yaw_y=0.35 * env(t), abduc_z=-0.22 * env(t)))
+            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.18 - 1.10 * env(t), -0.95 * env(t), 0.25 * env(t)))
+            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.18 - 1.10 * env(t), 0.95 * env(t), -0.25 * env(t)))
             add_rot(ch, "hand_l", ts, lambda t: (0.0, 0.0, 0.35 * env(t)))
             add_rot(ch, "hand_r", ts, lambda t: (0.0, 0.0, -0.35 * env(t)))
-            add_spring_sway(ch, ts, 1.0 / dur, 0.06, 0.03)
+            add_spring_sway(ch, ts, 1.0 / dur, 0.05, 0.03)
             clips.append(AnimationClipData(name="Namaste", duration=dur, channels=ch))
 
         elif clip == "head_wobble":
-            # Classic expressive Indian head wobble / bobble (figure-8 side tilt + gentle nod)
             dur = 2.0
             ts = np.linspace(0.0, dur, 25, dtype=np.float32)
             w = 2.0 * np.pi / dur
             add_rot(ch, "neck_01", ts, lambda t: (0.04 * np.sin(2.0 * w * t), 0.04 * np.sin(w * t), 0.16 * np.sin(w * t)))
             add_rot(ch, "head", ts, lambda t: (0.05 * np.cos(2.0 * w * t), 0.09 * np.sin(w * t - 0.4), 0.22 * np.sin(w * t - 0.25)))
-            add_rot(ch, "upperarm_l", ts, lambda t: (0.02, -0.05, -0.48 + 0.03 * np.sin(w * t)))
-            add_rot(ch, "upperarm_r", ts, lambda t: (0.02, 0.05, 0.48 - 0.03 * np.sin(w * t)))
-            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.24, -0.10, 0.05))
-            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.24, 0.10, -0.05))
+            add_quat(ch, "upperarm_l", ts, lambda t: _arm_swing_quat("l", 0.02, 0.0, 0.02 * np.sin(w * t)))
+            add_quat(ch, "upperarm_r", ts, lambda t: _arm_swing_quat("r", 0.02, 0.0, -0.02 * np.sin(w * t)))
+            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.22, 0.0, 0.04))
+            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.22, 0.0, -0.04))
             add_spring_sway(ch, ts, 1.0 / dur, 0.03, 0.06)
             clips.append(AnimationClipData(name="HeadWobble", duration=dur, channels=ch))
 
@@ -288,15 +455,14 @@ def generate_animations(
             add_rot(ch, "thigh_r", ts, lambda t: (-1.48, -0.08, -0.08))
             add_rot(ch, "calf_l", ts, lambda t: (1.48, 0.0, 0.0))
             add_rot(ch, "calf_r", ts, lambda t: (1.48, 0.0, 0.0))
-            add_rot(ch, "spine_01", ts, lambda t: (0.06 + age_hunch * 0.4 + 0.02 * np.sin(w * t), 0.0, 0.0))
-            add_rot(ch, "upperarm_l", ts, lambda t: (-0.24, -0.12, -0.45))
-            add_rot(ch, "upperarm_r", ts, lambda t: (-0.24, 0.12, 0.45))
-            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.75, -0.18, 0.08))
-            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.75, 0.18, -0.08))
+            add_rot(ch, "spine_01", ts, lambda t: (0.05 + age_hunch * 0.4 + 0.02 * np.sin(w * t), 0.0, 0.0))
+            add_quat(ch, "upperarm_l", ts, lambda t: _arm_swing_quat("l", -0.22))
+            add_quat(ch, "upperarm_r", ts, lambda t: _arm_swing_quat("r", -0.22))
+            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.75, -0.15, 0.06))
+            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.75, 0.15, -0.06))
             clips.append(AnimationClipData(name="SitChair", duration=dur, channels=ch))
 
         elif clip == "sit_crosslegged":
-            # Traditional Indian floor sit (cross-legged / Sukhasana)
             dur = 2.4
             ts = np.linspace(0.0, dur, 15, dtype=np.float32)
             w = 2.0 * np.pi / dur
@@ -306,14 +472,13 @@ def generate_animations(
             add_rot(ch, "calf_l", ts, lambda t: (1.95, 0.25, -0.20))
             add_rot(ch, "calf_r", ts, lambda t: (1.95, -0.25, 0.20))
             add_rot(ch, "spine_01", ts, lambda t: (0.04 + 0.02 * np.sin(w * t), 0.0, 0.0))
-            add_rot(ch, "upperarm_l", ts, lambda t: (-0.20, -0.12, -0.42))
-            add_rot(ch, "upperarm_r", ts, lambda t: (-0.20, 0.12, 0.42))
-            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.65, -0.25, 0.10))
-            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.65, 0.25, -0.10))
+            add_quat(ch, "upperarm_l", ts, lambda t: _arm_swing_quat("l", -0.18))
+            add_quat(ch, "upperarm_r", ts, lambda t: _arm_swing_quat("r", -0.18))
+            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.65, -0.20, 0.08))
+            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.65, 0.20, -0.08))
             clips.append(AnimationClipData(name="SitCrossLegged", duration=dur, channels=ch))
 
         elif clip == "squat":
-            # Everyday Indian deep resting squat (chai stall / street vendor / village posture)
             dur = 2.2
             ts = np.linspace(0.0, dur, 15, dtype=np.float32)
             w = 2.0 * np.pi / dur
@@ -326,10 +491,10 @@ def generate_animations(
             add_rot(ch, "foot_r", ts, lambda t: (-0.22, 0.0, 0.0))
             add_rot(ch, "spine_01", ts, lambda t: (0.28 + 0.02 * np.sin(w * t), 0.0, 0.0))
             add_rot(ch, "head", ts, lambda t: (-0.22, 0.0, 0.0))
-            add_rot(ch, "upperarm_l", ts, lambda t: (-0.55, -0.15, -0.40))
-            add_rot(ch, "upperarm_r", ts, lambda t: (-0.55, 0.15, 0.40))
-            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.55, -0.30, 0.0))
-            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.55, 0.30, 0.0))
+            add_quat(ch, "upperarm_l", ts, lambda t: _arm_swing_quat("l", -0.52))
+            add_quat(ch, "upperarm_r", ts, lambda t: _arm_swing_quat("r", -0.52))
+            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.55, -0.25, 0.0))
+            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.55, 0.25, 0.0))
             clips.append(AnimationClipData(name="Squat", duration=dur, channels=ch))
 
         elif clip == "talk_gesture":
@@ -338,10 +503,10 @@ def generate_animations(
             w = 2.0 * np.pi / dur
             add_rot(ch, "spine_02", ts, lambda t: (0.04, 0.08 * np.sin(w * t), 0.02 * np.cos(w * t)))
             add_rot(ch, "head", ts, lambda t: (0.05 * np.sin(2 * w * t), 0.10 * np.sin(w * t), 0.08 * np.cos(w * t)))
-            add_rot(ch, "upperarm_l", ts, lambda t: (-0.30 - 0.15 * np.sin(w * t), -0.20, -0.42 + 0.08 * np.cos(w * t)))
-            add_rot(ch, "upperarm_r", ts, lambda t: (-0.35 - 0.20 * np.cos(w * t), 0.22, 0.42 - 0.10 * np.sin(w * t)))
-            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.85 - 0.20 * np.sin(2 * w * t), -0.25, 0.10))
-            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.95 - 0.25 * np.cos(2 * w * t), 0.25, -0.10))
+            add_quat(ch, "upperarm_l", ts, lambda t: _arm_swing_quat("l", -0.30 - 0.15 * np.sin(w * t), abduc_z=0.12 + 0.08 * np.cos(w * t)))
+            add_quat(ch, "upperarm_r", ts, lambda t: _arm_swing_quat("r", -0.35 - 0.20 * np.cos(w * t), abduc_z=-0.12 - 0.08 * np.sin(w * t)))
+            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.85 - 0.20 * np.sin(2 * w * t), -0.22, 0.08))
+            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.95 - 0.25 * np.cos(2 * w * t), 0.22, -0.08))
             clips.append(AnimationClipData(name="TalkGesture", duration=dur, channels=ch))
 
         elif clip == "wave":
@@ -350,11 +515,10 @@ def generate_animations(
             w = 2.0 * np.pi / dur
             add_rot(ch, "spine_02", ts, lambda t: (0.0, -0.06, -0.04))
             add_rot(ch, "head", ts, lambda t: (-0.04, 0.08, 0.05 * np.sin(2 * w * t)))
-            add_rot(ch, "upperarm_l", ts, lambda t: (0.02, -0.05, -0.48))
-            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.22, -0.10, 0.05))
-            # Right arm raised waving happily
-            add_rot(ch, "upperarm_r", ts, lambda t: (-0.25, 0.15, -0.85 + 0.08 * np.sin(3 * w * t)))
-            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.15, 0.15, -0.75 + 0.35 * np.sin(3 * w * t)))
+            add_quat(ch, "upperarm_l", ts, lambda t: _arm_swing_quat("l", 0.02))
+            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.20, 0.0, 0.04))
+            add_quat(ch, "upperarm_r", ts, lambda t: _arm_swing_quat("r", -0.25, abduc_z=-1.65 + 0.08 * np.sin(3 * w * t)))
+            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.25, 0.15, -0.65 + 0.35 * np.sin(3 * w * t)))
             add_rot(ch, "hand_r", ts, lambda t: (0.0, 0.0, 0.22 * np.sin(3 * w * t - 0.4)))
             clips.append(AnimationClipData(name="Wave", duration=dur, channels=ch))
 
@@ -364,11 +528,15 @@ def generate_animations(
             w = 2.0 * np.pi / dur
             add_trans(ch, "pelvis", ts, lambda t: (0.0, 0.06 * abs(np.sin(2 * w * t)), 0.0))
             add_rot(ch, "spine_02", ts, lambda t: (-0.06, 0.08 * np.sin(w * t), 0.06 * np.cos(w * t)))
-            add_rot(ch, "upperarm_l", ts, lambda t: (-0.20, -0.10, 0.95 + 0.18 * np.sin(2 * w * t)))
-            add_rot(ch, "upperarm_r", ts, lambda t: (-0.20, 0.10, -0.95 - 0.18 * np.sin(2 * w * t)))
-            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.25, -0.10, 0.25 * np.cos(2 * w * t)))
-            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.25, 0.10, -0.25 * np.cos(2 * w * t)))
+            add_quat(ch, "upperarm_l", ts, lambda t: _arm_swing_quat("l", -0.20, abduc_z=1.75 + 0.18 * np.sin(2 * w * t)))
+            add_quat(ch, "upperarm_r", ts, lambda t: _arm_swing_quat("r", -0.20, abduc_z=-1.75 - 0.18 * np.sin(2 * w * t)))
+            add_rot(ch, "lowerarm_l", ts, lambda t: (-0.25, -0.10, 0.22 * np.cos(2 * w * t)))
+            add_rot(ch, "lowerarm_r", ts, lambda t: (-0.25, 0.10, -0.22 * np.cos(2 * w * t)))
             add_spring_sway(ch, ts, 2.0 / dur, 0.22, 0.14)
             clips.append(AnimationClipData(name="Celebrate", duration=dur, channels=ch))
+
+    # Append any user-authored custom keyframe animations!
+    if spec.export.custom_animations and assets is not None:
+        clips.extend(compile_custom_animations(bones, spec.export.custom_animations, assets))
 
     return clips

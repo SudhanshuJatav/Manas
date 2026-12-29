@@ -8,7 +8,8 @@ export async function getEngineBaseUrl(): Promise<string> {
     cachedBaseUrl = await window.manasDesktop.getEngineUrl();
     return cachedBaseUrl;
   }
-  if (window.location.port === '18420') {
+  // Same-origin when served directly from FastAPI / Cloud Run / localhost:18420
+  if (window.location.protocol.startsWith('http') && window.location.port !== '5173') {
     cachedBaseUrl = '';
     return cachedBaseUrl;
   }
@@ -29,7 +30,6 @@ export async function randomizeCharacter(opts: {
   shading_mode: string;
   gender_ratio_male: number;
   wardrobe_theme: string;
-  region?: string;
 }): Promise<CharacterSpec> {
   const base = await getEngineBaseUrl();
   const res = await fetch(`${base}/api/randomize`, {
@@ -114,7 +114,7 @@ export async function downloadBatchExport(batch: BatchSpec): Promise<string> {
     body: JSON.stringify(batch),
   });
   if (!res.ok) throw new Error(`Batch download failed (${res.status})`);
-  const filename = `Manas_Crowd_${batch.count}_NPCs.zip`;
+  const filename = `Manas_Crowd_${batch.count}_Characters.zip`;
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

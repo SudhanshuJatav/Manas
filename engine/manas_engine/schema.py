@@ -1,4 +1,4 @@
-"""Pydantic schemas defining character parameters, clothing, hair, animations, and Godot export options."""
+"""Pydantic schemas for Manas v2: neutral diversity, deep clothing/saree controls, shaded beards, and custom keyframe animations."""
 
 from __future__ import annotations
 
@@ -13,16 +13,6 @@ ExportMode = Literal["baked_single", "modular_parts", "both"]
 MaterialMode = Literal["orm_atlas", "multi_material"]
 AnimationExportMode = Literal["embedded", "separate_library", "both"]
 
-RegionPreset = Literal[
-    "north_indian",
-    "south_indian",
-    "east_indian",
-    "west_indian",
-    "northeast_indian",
-    "central_indian",
-    "custom",
-]
-
 BindiStyle = Literal[
     "none",
     "round_red",
@@ -34,7 +24,6 @@ BindiStyle = Literal[
 ]
 
 GlassesStyle = Literal["none", "round", "rectangular", "aviator"]
-
 HairRenderMode = Literal["stylized_solid", "layered_strands"]
 
 HairStyle = Literal[
@@ -43,7 +32,7 @@ HairStyle = Literal[
     "side_part",
     "oiled_slick",
     "curly_wavy",
-    "receding_uncle",
+    "receding",
     "medium_bob",
     "long_straight",
     "braid_plait",
@@ -54,9 +43,10 @@ HairStyle = Literal[
 FacialHairStyle = Literal[
     "none",
     "stubble",
-    "chevron_mustache",
-    "handlebar_mustache",
-    "trimmed_beard",
+    "mustache_neat",
+    "mustache_thick",
+    "goatee",
+    "short_beard",
     "full_beard",
     "sikh_beard",
 ]
@@ -81,6 +71,15 @@ TopStyle = Literal[
     "saree_blouse",
 ]
 
+NecklineStyle = Literal[
+    "round",
+    "v_neck",
+    "mandarin_collar",
+    "collared_open",
+    "boat_neck",
+    "scoop",
+]
+
 BottomStyle = Literal[
     "none",
     "jeans",
@@ -96,7 +95,9 @@ BottomStyle = Literal[
 
 DrapeStyle = Literal[
     "none",
-    "saree_pallu",
+    "saree_pallu_pleated",
+    "saree_pallu_flowing",
+    "saree_pallu_front",
     "dupatta_shoulder",
     "dupatta_neck",
     "gamcha_shoulder",
@@ -132,40 +133,46 @@ AnimationClipName = Literal[
 
 
 class BodyParams(BaseModel):
-    gender: float = Field(0.5, ge=0.0, le=1.0, description="0.0 = Female, 1.0 = Male")
-    age: float = Field(0.45, ge=0.0, le=1.0, description="0.0 = Youth/Teen, 0.45 = Adult, 1.0 = Elder")
+    gender: float = Field(0.5, ge=0.0, le=1.0, description="0.0 = Feminine, 1.0 = Masculine")
+    age: float = Field(0.42, ge=0.0, le=1.0, description="0.0 = Youth, 0.45 = Adult, 1.0 = Elder")
     weight: float = Field(0.5, ge=0.0, le=1.0)
     muscle: float = Field(0.45, ge=0.0, le=1.0)
     height: float = Field(0.5, ge=0.0, le=1.0)
     shoulders: float = Field(0.0, ge=-1.0, le=1.0)
     waist: float = Field(0.0, ge=-1.0, le=1.0)
     hips: float = Field(0.0, ge=-1.0, le=1.0)
-    belly: float = Field(0.0, ge=0.0, le=1.0, description="Pot belly / round torso")
+    belly: float = Field(0.0, ge=0.0, le=1.0)
     chest_bust: float = Field(0.0, ge=-1.0, le=1.0)
     arm_thickness: float = Field(0.0, ge=-1.0, le=1.0)
     leg_thickness: float = Field(0.0, ge=-1.0, le=1.0)
-    stylized_head_scale: float = Field(0.0, ge=-0.3, le=0.5, description="Stylized head enlargement")
+    stylized_head_scale: float = Field(0.0, ge=-0.25, le=0.45)
 
 
-class EthnicityParams(BaseModel):
-    region: RegionPreset = "central_indian"
-    caucasian_mix: float = Field(0.45, ge=0.0, le=1.0)
-    asian_mix: float = Field(0.38, ge=0.0, le=1.0)
-    african_mix: float = Field(0.17, ge=0.0, le=1.0)
+class StructureParams(BaseModel):
+    """Neutral cranial & skeletal basis blend (no regional stereotypes)."""
+
+    basis_a: float = Field(0.46, ge=0.0, le=1.0, description="Cranial structure basis A")
+    basis_b: float = Field(0.36, ge=0.0, le=1.0, description="Cranial structure basis B")
+    basis_c: float = Field(0.18, ge=0.0, le=1.0, description="Cranial structure basis C")
 
 
 class FaceParams(BaseModel):
     face_width: float = Field(0.0, ge=-1.0, le=1.0)
+    face_height: float = Field(0.0, ge=-1.0, le=1.0)
     face_roundness: float = Field(0.0, ge=-1.0, le=1.0)
+    face_diamond: float = Field(0.0, ge=0.0, le=1.0)
     face_fat: float = Field(0.0, ge=-1.0, le=1.0)
     cheekbones: float = Field(0.0, ge=-1.0, le=1.0)
+    cheek_fullness: float = Field(0.0, ge=-1.0, le=1.0)
     chin_width: float = Field(0.0, ge=-1.0, le=1.0)
+    chin_height: float = Field(0.0, ge=-1.0, le=1.0)
     chin_prominence: float = Field(0.0, ge=-1.0, le=1.0)
     forehead_height: float = Field(0.0, ge=-1.0, le=1.0)
     nose_width: float = Field(0.0, ge=-1.0, le=1.0)
     nose_length: float = Field(0.0, ge=-1.0, le=1.0)
     nose_depth: float = Field(0.0, ge=-1.0, le=1.0)
     nose_bridge_curve: float = Field(0.0, ge=-1.0, le=1.0)
+    nose_hump: float = Field(0.0, ge=0.0, le=1.0)
     nose_tip_angle: float = Field(0.0, ge=-1.0, le=1.0)
     eye_size: float = Field(0.0, ge=-1.0, le=1.0)
     eye_epicanthus: float = Field(0.0, ge=0.0, le=1.0)
@@ -177,8 +184,8 @@ class FaceParams(BaseModel):
 
 
 class SkinParams(BaseModel):
-    melanin: float = Field(0.55, ge=0.0, le=1.0, description="0.0 = Fair, 0.55 = Wheatish/Brown, 1.0 = Deep Brown")
-    undertone: float = Field(0.25, ge=-1.0, le=1.0, description="-1 = Cool/Olive, 0 = Neutral, +1 = Warm Golden")
+    melanin: float = Field(0.55, ge=0.0, le=1.0)
+    undertone: float = Field(0.25, ge=-1.0, le=1.0)
     roughness: float = Field(0.62, ge=0.25, le=0.95)
     eye_color: str = "#2a1a10"
     bindi: BindiStyle = "none"
@@ -190,12 +197,13 @@ class SkinParams(BaseModel):
 class HairParams(BaseModel):
     render_mode: HairRenderMode = "stylized_solid"
     style: HairStyle = "side_part"
-    length: float = Field(0.4, ge=0.0, le=1.0)
-    volume: float = Field(0.5, ge=0.0, le=1.0)
+    length: float = Field(0.45, ge=0.0, le=1.0)
+    volume: float = Field(0.55, ge=0.0, le=1.0)
     color: str = "#161210"
     graying: float = Field(0.0, ge=0.0, le=1.0)
     facial_hair: FacialHairStyle = "none"
-    facial_hair_density: float = Field(0.7, ge=0.0, le=1.0)
+    facial_hair_density: float = Field(0.75, ge=0.0, le=1.0)
+    facial_hair_3d_volume: bool = False  # Default False: crisp natural texture shade on skin!
     headwear: HeadwearStyle = "none"
     headwear_color: str = "#d95b26"
     headwear_accent: str = "#f2c14e"
@@ -206,26 +214,38 @@ class GarmentTextile(BaseModel):
     accent_color: str = "#f2c94c"
     pattern: TextilePattern = "solid_cotton"
     pattern_scale: float = Field(1.0, ge=0.25, le=4.0)
-    wear: float = Field(0.1, ge=0.0, le=1.0)
+    border_width: float = Field(0.16, ge=0.02, le=0.40)
+    roughness_bias: float = Field(0.0, ge=-0.4, le=0.4)
+    wear: float = Field(0.08, ge=0.0, le=1.0)
 
 
 class ClothingParams(BaseModel):
     top: TopStyle = "kurta_long"
-    top_sleeve_length: float = Field(0.85, ge=0.0, le=1.0)
+    top_neckline: NecklineStyle = "mandarin_collar"
+    top_neck_depth: float = Field(0.35, ge=0.0, le=1.0)
+    top_hem_length: float = Field(0.68, ge=0.0, le=1.0, description="0=crop, 0.4=hip, 0.7=mid-thigh, 1.0=knee")
+    top_sleeve_length: float = Field(0.88, ge=0.0, le=1.0)
     top_ease: float = Field(0.45, ge=0.0, le=1.0)
+    top_flare: float = Field(0.35, ge=0.0, le=1.0)
     top_textile: GarmentTextile = Field(
         default_factory=lambda: GarmentTextile(
             primary_color="#d97724", accent_color="#f2c94c", pattern="zari_border"
         )
     )
     bottom: BottomStyle = "pajama"
+    bottom_waist_rise: float = Field(0.55, ge=0.0, le=1.0)
+    bottom_length: float = Field(0.95, ge=0.15, le=1.0)
     bottom_ease: float = Field(0.45, ge=0.0, le=1.0)
+    bottom_pleat_count: int = Field(7, ge=0, le=16)
+    bottom_pleat_depth: float = Field(0.55, ge=0.0, le=1.0)
     bottom_textile: GarmentTextile = Field(
         default_factory=lambda: GarmentTextile(
             primary_color="#ebe4d5", accent_color="#d4b483", pattern="solid_cotton"
         )
     )
     drape: DrapeStyle = "none"
+    drape_width: float = Field(0.55, ge=0.2, le=1.0)
+    drape_length: float = Field(0.65, ge=0.2, le=1.0)
     drape_textile: GarmentTextile = Field(
         default_factory=lambda: GarmentTextile(
             primary_color="#9e1b32", accent_color="#f2c94c", pattern="zari_border"
@@ -234,6 +254,27 @@ class ClothingParams(BaseModel):
     footwear: FootwearStyle = "chappal"
     footwear_color: str = "#4a2e1b"
     cull_hidden_body: bool = True
+
+
+class BoneKeyframe(BaseModel):
+    time: float = Field(0.0, ge=0.0)
+    rx: float = 0.0  # degrees Euler XYZ
+    ry: float = 0.0
+    rz: float = 0.0
+    tx: Optional[float] = None  # optional local translation delta (meters, e.g. Hips bob)
+    ty: Optional[float] = None
+    tz: Optional[float] = None
+
+
+class BoneTrack(BaseModel):
+    bone_name: str  # internal or Godot bone name (e.g. 'Hips', 'LeftUpperArm', 'upperarm_l')
+    keyframes: List[BoneKeyframe] = Field(default_factory=list)
+
+
+class CustomAnimationClip(BaseModel):
+    name: str = "Custom_Anim"
+    duration: float = Field(2.0, ge=0.1, le=30.0)
+    tracks: List[BoneTrack] = Field(default_factory=list)
 
 
 class ExportOptions(BaseModel):
@@ -245,10 +286,11 @@ class ExportOptions(BaseModel):
     animations: List[AnimationClipName] = Field(
         default_factory=lambda: ["idle", "walk", "run", "namaste", "head_wobble"]
     )
+    custom_animations: List[CustomAnimationClip] = Field(default_factory=list)
     animation_export_mode: AnimationExportMode = "embedded"
     generate_lods: bool = False
     texture_size: Literal[512, 1024, 2048] = 1024
-    target_tris: Optional[int] = Field(None, ge=1200, le=30000)
+    target_tris: Optional[int] = Field(None, ge=2400, le=35000)
 
 
 class CharacterSpec(BaseModel):
@@ -257,7 +299,7 @@ class CharacterSpec(BaseModel):
     style_mode: StyleMode = "semi_realistic_midpoly"
     shading_mode: ShadingMode = "smooth"
     body: BodyParams = Field(default_factory=BodyParams)
-    ethnicity: EthnicityParams = Field(default_factory=EthnicityParams)
+    structure: StructureParams = Field(default_factory=StructureParams)
     face: FaceParams = Field(default_factory=FaceParams)
     skin: SkinParams = Field(default_factory=SkinParams)
     hair: HairParams = Field(default_factory=HairParams)
@@ -273,16 +315,6 @@ class BatchSpec(BaseModel):
     gender_ratio_male: float = Field(0.5, ge=0.0, le=1.0)
     age_min: float = Field(0.2, ge=0.0, le=1.0)
     age_max: float = Field(0.85, ge=0.0, le=1.0)
-    wardrobe_theme: Literal["mixed_indian", "urban_modern", "traditional_everyday", "festive", "rural_village"] = "mixed_indian"
-    regions: List[RegionPreset] = Field(
-        default_factory=lambda: [
-            "north_indian",
-            "south_indian",
-            "east_indian",
-            "west_indian",
-            "northeast_indian",
-            "central_indian",
-        ]
-    )
+    wardrobe_theme: Literal["mixed", "urban_modern", "traditional_everyday", "festive", "casual_rural"] = "mixed"
     export: ExportOptions = Field(default_factory=ExportOptions)
     output_dir: Optional[str] = None

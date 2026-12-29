@@ -3,16 +3,111 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
-  Play,
-  Pause,
   RotateCw,
   Grid,
   Bone,
   Camera,
   Loader2,
   Layers,
+  Box,
+  Move3D,
 } from 'lucide-react';
-import type { CharacterStats, ShadingMode, StyleMode } from '../types';
+import type { BonePose, CharacterStats, CustomAnimationClip, ShadingMode, StyleMode } from '../types';
+
+export const POSEABLE_BONES: { id: string; label: string; group: string }[] = [
+  { id: 'Hips', label: 'Hips (Root Move)', group: 'Torso & Head' },
+  { id: 'Spine', label: 'Spine', group: 'Torso & Head' },
+  { id: 'Chest', label: 'Chest', group: 'Torso & Head' },
+  { id: 'UpperChest', label: 'Upper Chest', group: 'Torso & Head' },
+  { id: 'Neck', label: 'Neck', group: 'Torso & Head' },
+  { id: 'Head', label: 'Head', group: 'Torso & Head' },
+  { id: 'LeftShoulder', label: 'L Shoulder', group: 'Left Arm' },
+  { id: 'LeftUpperArm', label: 'L Upper Arm', group: 'Left Arm' },
+  { id: 'LeftLowerArm', label: 'L Forearm', group: 'Left Arm' },
+  { id: 'LeftHand', label: 'L Hand', group: 'Left Arm' },
+  { id: 'RightShoulder', label: 'R Shoulder', group: 'Right Arm' },
+  { id: 'RightUpperArm', label: 'R Upper Arm', group: 'Right Arm' },
+  { id: 'RightLowerArm', label: 'R Forearm', group: 'Right Arm' },
+  { id: 'RightHand', label: 'R Hand', group: 'Right Arm' },
+  { id: 'LeftUpperLeg', label: 'L Thigh', group: 'Left Leg' },
+  { id: 'LeftLowerLeg', label: 'L Shin / Knee', group: 'Left Leg' },
+  { id: 'LeftFoot', label: 'L Foot', group: 'Left Leg' },
+  { id: 'RightUpperLeg', label: 'R Thigh', group: 'Right Leg' },
+  { id: 'RightLowerLeg', label: 'R Shin / Knee', group: 'Right Leg' },
+  { id: 'RightFoot', label: 'R Foot', group: 'Right Leg' },
+];
+
+// Map Godot Humanoid names to alternative rig names (Mixamo / GameEngine) so Pose Mode works in ALL rig modes!
+const BONE_ALIASES: Record<string, string[]> = {
+  Hips: ['Hips', 'pelvis', 'mixamorig:Hips'],
+  Spine: ['Spine', 'spine_01', 'mixamorig:Spine'],
+  Chest: ['Chest', 'spine_02', 'mixamorig:Spine1'],
+  UpperChest: ['UpperChest', 'spine_03', 'mixamorig:Spine2'],
+  Neck: ['Neck', 'neck_01', 'mixamorig:Neck'],
+  Head: ['Head', 'head', 'mixamorig:Head'],
+  LeftShoulder: ['LeftShoulder', 'clavicle_l', 'mixamorig:LeftShoulder'],
+  LeftUpperArm: ['LeftUpperArm', 'upperarm_l', 'mixamorig:LeftArm'],
+  LeftLowerArm: ['LeftLowerArm', 'lowerarm_l', 'mixamorig:LeftForeArm'],
+  LeftHand: ['LeftHand', 'hand_l', 'mixamorig:LeftHand'],
+  RightShoulder: ['RightShoulder', 'clavicle_r', 'mixamorig:RightShoulder'],
+  RightUpperArm: ['RightUpperArm', 'upperarm_r', 'mixamorig:RightArm'],
+  RightLowerArm: ['RightLowerArm', 'lowerarm_r', 'mixamorig:RightForeArm'],
+  RightHand: ['RightHand', 'hand_r', 'mixamorig:RightHand'],
+  LeftUpperLeg: ['LeftUpperLeg', 'thigh_l', 'mixamorig:LeftUpLeg'],
+  LeftLowerLeg: ['LeftLowerLeg', 'calf_l', 'mixamorig:LeftLeg'],
+  LeftFoot: ['LeftFoot', 'foot_l', 'mixamorig:LeftFoot'],
+  RightUpperLeg: ['RightUpperLeg', 'thigh_r', 'mixamorig:RightUpLeg'],
+  RightLowerLeg: ['RightLowerLeg', 'calf_r', 'mixamorig:RightLeg'],
+  RightFoot: ['RightFoot', 'foot_r', 'mixamorig:RightFoot'],
+};
+
+const DEG2RAD = Math.PI / 180;
+const RAD2DEG = 180 / Math.PI;
+
+export function sampleCustomClipPose(clip: CustomAnimationClip, timeSec: number): Record<string, BonePose> {
+  const out: Record<string, BonePose> = {};
+  const t = Math.max(0, Math.min(clip.duration, timeSec));
+  const q0 = new THREE.Quaternion();
+  const q1 = new THREE.Quaternion();
+  const qm = new THREE.Quaternion();
+  const eul = new THREE.Euler(0, 0, 0, 'XYZ');
+
+  for (const track of clip.tracks) {
+    if (!track.keyframes.length) continue;
+    const kfs = [...track.keyframes].sort((a, b) => a.time - b.time);
+    if (t <= kfs[0].time || kfs.length === 1) {
+      const k = kfs[0];
+      out[track.bone_name] = { rx: k.rx, ry: k.ry, rz: k.rz, tx: k.tx ?? 0, ty: k.ty ?? 0, tz: k.tz ?? 0 };
+      continue;
+    }
+    if (t >= kfs[kfs.length - 1].time) {
+      const k = kfs[kfs.length - 1];
+      out[track.bone_name] = { rx: k.rx, ry: k.ry, rz: k.rz, tx: k.tx ?? 0, ty: k.ty ?? 0, tz: k.tz ?? 0 };
+      continue;
+    }
+    for (let i = 0; i < kfs.length - 1; i++) {
+      const a = kfs[i];
+      const b = kfs[i + 1];
+      if (t >= a.time && t <= b.time) {
+        const u = (t - a.time) / Math.max(b.time - a.time, 1e-5);
+        q0.setFromEuler(new THREE.Euler(a.rx * DEG2RAD, a.ry * DEG2RAD, a.rz * DEG2RAD, 'XYZ'));
+        q1.setFromEuler(new THREE.Euler(b.rx * DEG2RAD, b.ry * DEG2RAD, b.rz * DEG2RAD, 'XYZ'));
+        qm.copy(q0).slerp(q1, u);
+        eul.setFromQuaternion(qm, 'XYZ');
+        out[track.bone_name] = {
+          rx: eul.x * RAD2DEG,
+          ry: eul.y * RAD2DEG,
+          rz: eul.z * RAD2DEG,
+          tx: (a.tx ?? 0) + ((b.tx ?? 0) - (a.tx ?? 0)) * u,
+          ty: (a.ty ?? 0) + ((b.ty ?? 0) - (a.ty ?? 0)) * u,
+          tz: (a.tz ?? 0) + ((b.tz ?? 0) - (a.tz ?? 0)) * u,
+        };
+        break;
+      }
+    }
+  }
+  return out;
+}
 
 interface Viewport3DProps {
   glbBuffer: ArrayBuffer | null;
@@ -20,6 +115,17 @@ interface Viewport3DProps {
   loading: boolean;
   styleMode: StyleMode;
   shadingMode: ShadingMode;
+  poseMode: boolean;
+  onPoseModeChange: (v: boolean) => void;
+  bonePoses: Record<string, BonePose>;
+  activeClip: string;
+  customClips: CustomAnimationClip[];
+  playing: boolean;
+  animSpeed: number;
+  scrubTime: number | null;
+  onTimeUpdate: (t: number, duration: number) => void;
+  onBuiltInClipsLoaded: (names: string[]) => void;
+  captureRequestRef: React.MutableRefObject<(() => Record<string, BonePose>) | null>;
   onStyleModeChange: (m: StyleMode) => void;
   onShadingModeChange: (s: ShadingMode) => void;
 }
@@ -30,6 +136,17 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   loading,
   styleMode,
   shadingMode,
+  poseMode,
+  onPoseModeChange,
+  bonePoses,
+  activeClip,
+  customClips,
+  playing,
+  animSpeed,
+  scrubTime,
+  onTimeUpdate,
+  onBuiltInClipsLoaded,
+  captureRequestRef,
   onStyleModeChange,
   onShadingModeChange,
 }) => {
@@ -41,35 +158,94 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const skeletonHelperRef = useRef<THREE.SkeletonHelper | null>(null);
   const mixerRef = useRef<THREE.AnimationMixer | null>(null);
   const clipsRef = useRef<THREE.AnimationClip[]>([]);
-  const activeActionRef = useRef<THREE.AnimationAction | null>(null);
+  const bonesMapRef = useRef<Record<string, THREE.Object3D>>({});
+  const restPosMapRef = useRef<Record<string, THREE.Vector3>>({});
+  const customClockRef = useRef<number>(0);
 
   const [wireframe, setWireframe] = useState(false);
+  const [solidClay, setSolidClay] = useState(false);
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [autoRotate, setAutoRotate] = useState(false);
-  const [playing, setPlaying] = useState(true);
-  const [animSpeed, setAnimSpeed] = useState(1.0);
-  const [clipNames, setClipNames] = useState<string[]>([]);
-  const [activeClip, setActiveClip] = useState<string>('Idle');
 
-  const playingRef = useRef(playing);
-  const speedRef = useRef(animSpeed);
-  const autoRotateRef = useRef(autoRotate);
-  playingRef.current = playing;
-  speedRef.current = animSpeed;
-  autoRotateRef.current = autoRotate;
+  const stateRef = useRef({
+    poseMode,
+    bonePoses,
+    activeClip,
+    customClips,
+    playing,
+    animSpeed,
+    autoRotate,
+    scrubTime,
+  });
+  stateRef.current = {
+    poseMode,
+    bonePoses,
+    activeClip,
+    customClips,
+    playing,
+    animSpeed,
+    autoRotate,
+    scrubTime,
+  };
 
-  // Initialize Three.js Studio Scene once
+  const applyPoseToBones = (poses: Record<string, BonePose>) => {
+    const bmap = bonesMapRef.current;
+    const rpos = restPosMapRef.current;
+    for (const def of POSEABLE_BONES) {
+      const node = bmap[def.id];
+      if (!node) continue;
+      const p = poses[def.id];
+      if (p) {
+        node.rotation.set(p.rx * DEG2RAD, p.ry * DEG2RAD, p.rz * DEG2RAD, 'XYZ');
+        const rp = rpos[def.id];
+        if (rp) {
+          node.position.set(rp.x + (p.tx ?? 0), rp.y + (p.ty ?? 0), rp.z + (p.tz ?? 0));
+        }
+      } else {
+        node.rotation.set(0, 0, 0, 'XYZ');
+        const rp = rpos[def.id];
+        if (rp) node.position.copy(rp);
+      }
+    }
+  };
+
+  // Expose live pose capture (freeze current built-in animation frame into editable Pose Mode!)
+  useEffect(() => {
+    captureRequestRef.current = () => {
+      const captured: Record<string, BonePose> = {};
+      const bmap = bonesMapRef.current;
+      const rpos = restPosMapRef.current;
+      const eul = new THREE.Euler(0, 0, 0, 'XYZ');
+      for (const def of POSEABLE_BONES) {
+        const node = bmap[def.id];
+        if (!node) continue;
+        eul.setFromQuaternion(node.quaternion, 'XYZ');
+        const rp = rpos[def.id];
+        captured[def.id] = {
+          rx: Math.round(eul.x * RAD2DEG * 10) / 10,
+          ry: Math.round(eul.y * RAD2DEG * 10) / 10,
+          rz: Math.round(eul.z * RAD2DEG * 10) / 10,
+          tx: rp ? Math.round((node.position.x - rp.x) * 1000) / 1000 : 0,
+          ty: rp ? Math.round((node.position.y - rp.y) * 1000) / 1000 : 0,
+          tz: rp ? Math.round((node.position.z - rp.z) * 1000) / 1000 : 0,
+        };
+      }
+      return captured;
+    };
+  }, [captureRequestRef]);
+
+  // Initialize Blender-style 3D Viewport scene once
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#10141d');
-    scene.fog = new THREE.Fog('#10141d', 5.5, 14);
+    scene.background = new THREE.Color('#232528');
+    scene.fog = new THREE.Fog('#232528', 8.0, 20.0);
     sceneRef.current = scene;
 
-    const camera = new THREE.PerspectiveCamera(36, el.clientWidth / el.clientHeight, 0.05, 50);
-    camera.position.set(0.42, 1.08, 3.65);
+    const camera = new THREE.PerspectiveCamera(36, el.clientWidth / el.clientHeight, 0.05, 60);
+    camera.position.set(0.45, 1.05, 3.55);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -83,63 +259,96 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.07;
-    controls.target.set(0, 0.96, 0);
-    controls.minDistance = 0.45;
-    controls.maxDistance = 7.0;
-    controls.maxPolarAngle = Math.PI * 0.52;
+    controls.dampingFactor = 0.08;
+    controls.target.set(0, 0.94, 0);
+    controls.minDistance = 0.35;
+    controls.maxDistance = 8.0;
+    controls.maxPolarAngle = Math.PI * 0.54;
     controls.update();
     controlsRef.current = controls;
 
-    // 3-Point Warm Studio Lighting tailored to showcase Indian skin tones & zari textiles
-    const hemi = new THREE.HemisphereLight('#f5e9da', '#1e2538', 0.85);
-    scene.add(hemi);
+    // 3-Point Studio Lighting
+    scene.add(new THREE.HemisphereLight('#f5ece0', '#2a2f3a', 0.92));
 
-    const keyLight = new THREE.DirectionalLight('#fff2df', 2.2);
-    keyLight.position.set(2.2, 3.6, 2.8);
+    const keyLight = new THREE.DirectionalLight('#fff4e6', 2.15);
+    keyLight.position.set(2.4, 3.8, 2.8);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.camera.near = 0.5;
-    keyLight.shadow.camera.far = 10;
     keyLight.shadow.bias = -0.0005;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight('#a8c7f0', 0.85);
-    fillLight.position.set(-2.5, 1.8, 1.6);
+    const fillLight = new THREE.DirectionalLight('#b7d1f5', 0.85);
+    fillLight.position.set(-2.6, 1.9, 1.7);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight('#ffbe78', 1.15);
-    rimLight.position.set(-0.6, 2.5, -2.6);
+    const rimLight = new THREE.DirectionalLight('#ffd2a1', 1.05);
+    rimLight.position.set(-0.5, 2.4, -2.8);
     scene.add(rimLight);
 
-    // Turntable floor & subtle studio grid
-    const floorGeo = new THREE.CircleGeometry(2.6, 48);
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: '#171c28',
-      roughness: 0.88,
-      metalness: 0.05,
-    });
-    const floor = new THREE.Mesh(floorGeo, floorMat);
-    floor.rotation.x = -Math.PI / 2;
-    floor.receiveShadow = true;
-    scene.add(floor);
-
-    const grid = new THREE.PolarGridHelper(2.2, 12, 6, 48, '#2b3448', '#1d2433');
-    grid.position.y = 0.002;
+    // Classic Blender World Grid + X (Red) & Z (Blue/Green) axis lines
+    const grid = new THREE.GridHelper(10, 20, '#3e4249', '#2e3137');
     scene.add(grid);
+
+    const xAxisGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-5, 0.002, 0), new THREE.Vector3(5, 0.002, 0)]);
+    scene.add(new THREE.Line(xAxisGeo, new THREE.LineBasicMaterial({ color: '#993d3d' })));
+    const zAxisGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0.002, -5), new THREE.Vector3(0, 0.002, 5)]);
+    scene.add(new THREE.Line(zAxisGeo, new THREE.LineBasicMaterial({ color: '#3d7a3d' })));
+
+    const shadowFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(8, 8),
+      new THREE.ShadowMaterial({ opacity: 0.32 })
+    );
+    shadowFloor.rotation.x = -Math.PI / 2;
+    shadowFloor.receiveShadow = true;
+    scene.add(shadowFloor);
 
     const clock = new THREE.Clock();
     let rafId = 0;
+    let uiEmitAccum = 0;
 
     const animate = () => {
       rafId = requestAnimationFrame(animate);
       const dt = Math.min(clock.getDelta(), 0.05);
-      if (mixerRef.current && playingRef.current) {
-        mixerRef.current.update(dt * speedRef.current);
+      const st = stateRef.current;
+
+      const activeCustom = st.customClips.find((c) => c.name === st.activeClip);
+
+      if (st.poseMode) {
+        // Direct live Bone Pose manipulation (60 FPS!)
+        applyPoseToBones(st.bonePoses);
+      } else if (activeCustom) {
+        if (st.scrubTime !== null) {
+          customClockRef.current = st.scrubTime;
+        } else if (st.playing) {
+          customClockRef.current = (customClockRef.current + dt * st.animSpeed) % Math.max(activeCustom.duration, 0.1);
+        }
+        const sampled = sampleCustomClipPose(activeCustom, customClockRef.current);
+        applyPoseToBones(sampled);
+        uiEmitAccum += dt;
+        if (uiEmitAccum > 0.05 && st.scrubTime === null) {
+          uiEmitAccum = 0;
+          onTimeUpdate(customClockRef.current, activeCustom.duration);
+        }
+      } else if (st.activeClip === 'BindPose') {
+        applyPoseToBones({});
+      } else if (mixerRef.current) {
+        const clip = clipsRef.current.find((c) => c.name === st.activeClip);
+        if (st.scrubTime !== null && clip) {
+          mixerRef.current.setTime(st.scrubTime);
+        } else if (st.playing) {
+          mixerRef.current.update(dt * st.animSpeed);
+          uiEmitAccum += dt;
+          if (uiEmitAccum > 0.05 && clip) {
+            uiEmitAccum = 0;
+            onTimeUpdate(mixerRef.current.time % Math.max(clip.duration, 0.1), clip.duration);
+          }
+        }
       }
-      if (modelGroupRef.current && autoRotateRef.current) {
-        modelGroupRef.current.rotation.y += dt * 0.6;
+
+      if (modelGroupRef.current && st.autoRotate) {
+        modelGroupRef.current.rotation.y += dt * 0.55;
       }
+
       controls.update();
       renderer.render(scene, camera);
     };
@@ -158,13 +367,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       window.removeEventListener('resize', onResize);
       controls.dispose();
       renderer.dispose();
-      if (renderer.domElement.parentNode === el) {
-        el.removeChild(renderer.domElement);
-      }
+      if (renderer.domElement.parentNode === el) el.removeChild(renderer.domElement);
     };
   }, []);
 
-  // Load new GLB buffer whenever character updates
+  // Load new GLB buffer
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene || !glbBuffer) return;
@@ -174,7 +381,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       glbBuffer,
       '',
       (gltf) => {
-        // Dispose old character & skeleton helper
         if (modelGroupRef.current) {
           scene.remove(modelGroupRef.current);
           modelGroupRef.current.traverse((obj: any) => {
@@ -197,298 +403,263 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
         const group = new THREE.Group();
         group.add(gltf.scene);
+
+        // Index all rig bones for live Pose Mode & Custom Keyframes
+        const byRawName: Record<string, THREE.Object3D> = {};
         gltf.scene.traverse((obj: any) => {
+          if (obj.isBone || obj.type === 'Bone') {
+            byRawName[obj.name] = obj;
+          }
           if (obj.isMesh) {
             obj.castShadow = true;
             obj.receiveShadow = true;
             obj.frustumCulled = false;
             if (obj.material) {
+              obj.userData.origMaterial = obj.material;
               obj.material.wireframe = wireframe;
             }
           }
         });
+
+        const mapped: Record<string, THREE.Object3D> = {};
+        const restPos: Record<string, THREE.Vector3> = {};
+        for (const [canon, aliases] of Object.entries(BONE_ALIASES)) {
+          for (const al of aliases) {
+            if (byRawName[al]) {
+              mapped[canon] = byRawName[al];
+              restPos[canon] = byRawName[al].position.clone();
+              break;
+            }
+          }
+        }
+        bonesMapRef.current = mapped;
+        restPosMapRef.current = restPos;
+
         scene.add(group);
         modelGroupRef.current = group;
 
-        // Skeleton overlay helper
         const helper = new THREE.SkeletonHelper(gltf.scene);
-        helper.visible = showSkeleton;
+        helper.visible = showSkeleton || stateRef.current.poseMode;
         scene.add(helper);
         skeletonHelperRef.current = helper;
 
-        // Animations
         const mixer = new THREE.AnimationMixer(gltf.scene);
         mixerRef.current = mixer;
         clipsRef.current = gltf.animations || [];
-        const names = clipsRef.current.map((c) => c.name);
-        setClipNames(names);
+        onBuiltInClipsLoaded(clipsRef.current.map((c) => c.name));
 
-        const targetClip =
-          clipsRef.current.find((c) => c.name === activeClip) ||
-          clipsRef.current.find((c) => c.name === 'Idle') ||
-          clipsRef.current[0];
-
-        if (targetClip && activeClip !== 'BindPose') {
-          const action = mixer.clipAction(targetClip);
-          action.reset().play();
-          activeActionRef.current = action;
-          setActiveClip(targetClip.name);
-        } else {
-          activeActionRef.current = null;
+        const st = stateRef.current;
+        if (!st.poseMode && st.activeClip !== 'BindPose' && !st.customClips.some((c) => c.name === st.activeClip)) {
+          const target = clipsRef.current.find((c) => c.name === st.activeClip) || clipsRef.current[0];
+          if (target) {
+            mixer.clipAction(target).reset().play();
+          }
         }
       },
-      (err) => {
-        console.error('GLTFLoader parse failed:', err);
-      }
+      (err) => console.error('GLTFLoader error:', err)
     );
   }, [glbBuffer]);
 
-  // Toggle wireframe live
+  // Switch active built-in clip on mixer when activeClip changes
   useEffect(() => {
-    if (!modelGroupRef.current) return;
-    modelGroupRef.current.traverse((obj: any) => {
-      if (obj.isMesh && obj.material) {
-        obj.material.wireframe = wireframe;
-      }
-    });
-  }, [wireframe]);
-
-  // Toggle skeleton helper live
-  useEffect(() => {
-    if (skeletonHelperRef.current) {
-      skeletonHelperRef.current.visible = showSkeleton;
-    }
-  }, [showSkeleton]);
-
-  // Switch active animation clip live
-  const selectClip = (name: string) => {
-    setActiveClip(name);
     const mixer = mixerRef.current;
     if (!mixer) return;
     mixer.stopAllAction();
-    if (name === 'BindPose') {
-      activeActionRef.current = null;
+    if (poseMode || activeClip === 'BindPose' || customClips.some((c) => c.name === activeClip)) {
       return;
     }
-    const clip = clipsRef.current.find((c) => c.name === name);
+    const clip = clipsRef.current.find((c) => c.name === activeClip);
     if (clip) {
-      const action = mixer.clipAction(clip);
-      action.reset().fadeIn(0.15).play();
-      activeActionRef.current = action;
-      setPlaying(true);
+      mixer.clipAction(clip).reset().play();
     }
-  };
+  }, [activeClip, poseMode, customClips]);
 
-  const setCameraPreset = (preset: 'full' | 'face' | 'back') => {
+  // Live shading/wireframe/clay toggles
+  useEffect(() => {
+    if (!modelGroupRef.current) return;
+    const clayMat = new THREE.MeshStandardMaterial({ color: '#9e9b97', roughness: 0.68, metalness: 0.05, wireframe });
+    modelGroupRef.current.traverse((obj: any) => {
+      if (obj.isMesh) {
+        if (solidClay) {
+          obj.material = clayMat;
+        } else if (obj.userData.origMaterial) {
+          obj.material = obj.userData.origMaterial;
+          obj.material.wireframe = wireframe;
+        }
+      }
+    });
+  }, [wireframe, solidClay]);
+
+  useEffect(() => {
+    if (skeletonHelperRef.current) {
+      skeletonHelperRef.current.visible = showSkeleton || poseMode;
+    }
+  }, [showSkeleton, poseMode]);
+
+  const setCameraPreset = (preset: 'full' | 'front' | 'side' | 'back' | 'face' | 'hands') => {
     const cam = cameraRef.current;
     const ctrl = controlsRef.current;
     if (!cam || !ctrl) return;
-    const h = stats?.height_m ?? 1.75;
-    if (preset === 'full') {
-      cam.position.set(0.42, h * 0.60, h * 2.02);
-      ctrl.target.set(0, h * 0.52, 0);
+    const h = stats?.height_m ?? 1.72;
+    if (preset === 'full' || preset === 'front') {
+      cam.position.set(0.0, h * 0.56, h * 2.02);
+      ctrl.target.set(0, h * 0.50, 0);
+    } else if (preset === 'side') {
+      cam.position.set(h * 1.95, h * 0.56, 0.0);
+      ctrl.target.set(0, h * 0.50, 0);
+    } else if (preset === 'back') {
+      cam.position.set(0.0, h * 0.56, -h * 2.02);
+      ctrl.target.set(0, h * 0.50, 0);
     } else if (preset === 'face') {
-      cam.position.set(0.08, h * 0.90, 0.72);
+      cam.position.set(0.05, h * 0.90, 0.68);
       ctrl.target.set(0, h * 0.87, 0.05);
-    } else {
-      cam.position.set(-0.42, h * 0.60, -h * 2.02);
-      ctrl.target.set(0, h * 0.52, 0);
+    } else if (preset === 'hands') {
+      cam.position.set(0.42, h * 0.58, 0.72);
+      ctrl.target.set(0.32, h * 0.56, 0.14);
     }
     ctrl.update();
   };
 
   return (
-    <div className="relative flex-1 bg-[#10141d]">
-      <div ref={containerRef} className="h-full w-full" />
+    <div className="relative flex flex-1 flex-col bg-[#232528]">
+      {/* Blender-Style 3D Viewport Top Header Strip */}
+      <div className="flex h-8 shrink-0 items-center justify-between border-b border-[#383838] bg-[#2a2a2a] px-2 text-[11px]">
+        <div className="flex items-center gap-1.5">
+          {/* Object Mode vs Pose Mode Switcher (classic Blender top-left dropdown feel!) */}
+          <div className="flex overflow-hidden rounded border border-[#444] bg-[#1e1e1e]">
+            <button
+              onClick={() => onPoseModeChange(false)}
+              className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium ${
+                !poseMode ? 'bg-[#4772b3] text-white' : 'text-[#bbb] hover:text-white'
+              }`}
+            >
+              <Box className="h-3 w-3" /> Object Mode
+            </button>
+            <button
+              onClick={() => onPoseModeChange(true)}
+              className={`flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium ${
+                poseMode ? 'bg-[#e87a24] text-black' : 'text-[#bbb] hover:text-white'
+              }`}
+            >
+              <Move3D className="h-3 w-3" /> Pose Mode
+            </button>
+          </div>
 
-      {/* Top Left: Quick Style & Shading Switcher */}
-      <div className="pointer-events-auto absolute left-4 top-4 flex flex-wrap items-center gap-2">
-        <div className="flex items-center rounded-xl border border-slate-700/80 bg-[#121620]/90 p-1 backdrop-blur">
-          <button
-            onClick={() => onStyleModeChange('stylized_lowpoly')}
-            className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-              styleMode === 'stylized_lowpoly'
-                ? 'bg-amber-500 text-slate-950 shadow'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Stylized Low-Poly
-          </button>
-          <button
-            onClick={() => onStyleModeChange('semi_realistic_midpoly')}
-            className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-              styleMode === 'semi_realistic_midpoly'
-                ? 'bg-amber-500 text-slate-950 shadow'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            Semi-Realistic Mid-Poly
-          </button>
-          <button
-            onClick={() => onStyleModeChange('high_detail')}
-            className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-              styleMode === 'high_detail'
-                ? 'bg-amber-500 text-slate-950 shadow'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            High Detail
-          </button>
+          <div className="mx-1 h-4 w-px bg-[#444]" />
+
+          {/* Camera Numpad Presets */}
+          {(['front', 'side', 'back', 'face', 'hands'] as const).map((v) => (
+            <button
+              key={v}
+              onClick={() => setCameraPreset(v)}
+              className="rounded px-1.5 py-0.5 text-[10px] capitalize text-[#c8c8c8] hover:bg-[#3a3a3a] hover:text-white"
+            >
+              {v === 'front' ? 'Front [1]' : v === 'side' ? 'Side [3]' : v}
+            </button>
+          ))}
         </div>
 
-        <button
-          onClick={() =>
-            onShadingModeChange(shadingMode === 'flat_faceted' ? 'smooth' : 'flat_faceted')
-          }
-          title="Toggle Smooth vs Flat-Faceted Low-Poly Shading"
-          className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium backdrop-blur transition ${
-            shadingMode === 'flat_faceted'
-              ? 'border-amber-500 bg-amber-500/20 text-amber-200'
-              : 'border-slate-700/80 bg-[#121620]/90 text-slate-300 hover:text-white'
-          }`}
-        >
-          <Layers className="h-3.5 w-3.5" />
-          {shadingMode === 'flat_faceted' ? 'Flat Faceted' : 'Smooth'}
-        </button>
-      </div>
+        <div className="flex items-center gap-1.5">
+          {/* Style Detail Mode */}
+          <div className="flex overflow-hidden rounded border border-[#444] bg-[#1e1e1e]">
+            {([
+              ['stylized_lowpoly', 'Low-Poly'],
+              ['semi_realistic_midpoly', 'Mid-Poly'],
+              ['high_detail', 'High'],
+            ] as [StyleMode, string][]).map(([m, lbl]) => (
+              <button
+                key={m}
+                onClick={() => onStyleModeChange(m)}
+                className={`px-2 py-0.5 text-[10px] font-medium ${
+                  styleMode === m ? 'bg-[#4772b3] text-white' : 'text-[#aaa] hover:text-white'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
 
-      {/* Top Right: Viewport Inspection Tools & Live Godot Performance Stats */}
-      <div className="pointer-events-auto absolute right-4 top-4 flex flex-col items-end gap-2">
-        <div className="flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#121620]/90 p-1 backdrop-blur">
-          <button
-            onClick={() => setCameraPreset('full')}
-            className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 hover:text-white"
-            title="Full Body Camera"
-          >
-            <Camera className="h-3.5 w-3.5" /> Full
-          </button>
-          <button
-            onClick={() => setCameraPreset('face')}
-            className="rounded-lg px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 hover:text-white"
-          >
-            Face
-          </button>
-          <button
-            onClick={() => setCameraPreset('back')}
-            className="rounded-lg px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800 hover:text-white"
-          >
-            Back
-          </button>
-          <div className="mx-0.5 h-4 w-px bg-slate-700" />
+          <div className="mx-0.5 h-4 w-px bg-[#444]" />
+
+          {/* Blender Viewport Shading & Overlays */}
           <button
             onClick={() => setWireframe((w) => !w)}
-            className={`rounded-lg p-1.5 transition ${
-              wireframe ? 'bg-amber-500/25 text-amber-300' : 'text-slate-400 hover:text-white'
-            }`}
-            title="Toggle Wireframe"
+            title="Wireframe Overlay"
+            className={`rounded p-1 ${wireframe ? 'bg-[#4772b3] text-white' : 'text-[#bbb] hover:bg-[#3a3a3a]'}`}
           >
             <Grid className="h-3.5 w-3.5" />
           </button>
           <button
-            onClick={() => setShowSkeleton((s) => !s)}
-            className={`rounded-lg p-1.5 transition ${
-              showSkeleton ? 'bg-amber-500/25 text-amber-300' : 'text-slate-400 hover:text-white'
+            onClick={() => setSolidClay((s) => !s)}
+            title="Solid Clay Shading (Inspect Mesh & Topology)"
+            className={`rounded px-1.5 py-0.5 text-[10px] ${solidClay ? 'bg-[#4772b3] text-white' : 'text-[#bbb] hover:bg-[#3a3a3a]'}`}
+          >
+            Clay
+          </button>
+          <button
+            onClick={() => onShadingModeChange(shadingMode === 'flat_faceted' ? 'smooth' : 'flat_faceted')}
+            title="Toggle Flat Faceted vs Smooth Shading"
+            className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
+              shadingMode === 'flat_faceted' ? 'bg-[#e87a24] text-black font-medium' : 'text-[#bbb] hover:bg-[#3a3a3a]'
             }`}
-            title="Toggle Skeleton Overlay"
+          >
+            <Layers className="h-3 w-3" /> {shadingMode === 'flat_faceted' ? 'Flat' : 'Smooth'}
+          </button>
+          <button
+            onClick={() => setShowSkeleton((s) => !s)}
+            title="Toggle Armature Bones Overlay"
+            className={`rounded p-1 ${showSkeleton || poseMode ? 'bg-[#4772b3] text-white' : 'text-[#bbb] hover:bg-[#3a3a3a]'}`}
           >
             <Bone className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={() => setAutoRotate((r) => !r)}
-            className={`rounded-lg p-1.5 transition ${
-              autoRotate ? 'bg-amber-500/25 text-amber-300' : 'text-slate-400 hover:text-white'
-            }`}
             title="Turntable Rotate"
+            className={`rounded p-1 ${autoRotate ? 'bg-[#4772b3] text-white' : 'text-[#bbb] hover:bg-[#3a3a3a]'}`}
           >
             <RotateCw className="h-3.5 w-3.5" />
           </button>
         </div>
-
-        {stats && (
-          <div className="flex flex-wrap justify-end gap-2 rounded-xl border border-slate-800/90 bg-[#0f131b]/85 px-3 py-1.5 text-[11px] text-slate-300 backdrop-blur">
-            <span>
-              <strong className="font-mono text-amber-400">{stats.triangles.toLocaleString()}</strong> tris
-            </span>
-            <span className="text-slate-600">•</span>
-            <span>
-              <strong className="font-mono text-emerald-400">{stats.bones}</strong> bones
-              {stats.spring_bones > 0 && (
-                <span className="text-emerald-300/80"> (+{stats.spring_bones} spring)</span>
-              )}
-            </span>
-            <span className="text-slate-600">•</span>
-            <span>
-              <strong className="font-mono text-sky-400">{stats.height_m.toFixed(2)}m</strong>
-            </span>
-            {stats.hidden_body_tris_culled > 0 && (
-              <>
-                <span className="text-slate-600">•</span>
-                <span className="text-slate-400">
-                  {stats.hidden_body_tris_culled.toLocaleString()} culled
-                </span>
-              </>
-            )}
-          </div>
-        )}
       </div>
 
-      {/* Loading Indicator */}
-      {loading && (
-        <div className="pointer-events-none absolute left-1/2 top-16 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-500/40 bg-[#141821]/90 px-3.5 py-1.5 text-xs text-amber-200 shadow-lg backdrop-blur">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
-          Rebuilding mesh & rig...
-        </div>
-      )}
+      {/* Main 3D Canvas Area */}
+      <div className="relative min-h-0 flex-1">
+        <div ref={containerRef} className="h-full w-full" />
 
-      {/* Bottom Floating Animation Dock */}
-      <div className="pointer-events-auto absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-2xl border border-slate-700/90 bg-[#0b0e16]/95 px-3 py-1.5 shadow-2xl backdrop-blur-md">
+        {/* Classic Blender Top-Left Viewport Statistics Overlay */}
+        {stats && (
+          <div className="pointer-events-none absolute left-3 top-2.5 space-y-0.5 font-mono text-[10px] text-[#d0d4dc] drop-shadow">
+            <div>
+              {poseMode ? (
+                <span className="font-semibold text-[#f3a847]">Pose Mode (Live 60 FPS Rig Edit)</span>
+              ) : (
+                <span>User Perspective • {activeClip}</span>
+              )}
+            </div>
+            <div>Triangles: {stats.triangles.toLocaleString()}</div>
+            <div>Vertices: {stats.vertices.toLocaleString()}</div>
+            <div>
+              Bones: {stats.bones}
+              {stats.spring_bones > 0 ? ` (+${stats.spring_bones} spring)` : ''}
+            </div>
+            <div>Height: {stats.height_m.toFixed(2)} m</div>
+          </div>
+        )}
+
+        {/* Quick Camera Reset Badge */}
         <button
-          onClick={() => setPlaying((p) => !p)}
-          className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-500 text-slate-950 transition hover:bg-amber-400"
-          title={playing ? 'Pause Animation' : 'Play Animation'}
+          onClick={() => setCameraPreset('full')}
+          className="absolute bottom-2.5 right-3 flex items-center gap-1 rounded border border-[#444] bg-[#2a2a2a]/90 px-2 py-1 text-[10px] text-[#ccc] hover:bg-[#3a3a3a] hover:text-white"
         >
-          {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+          <Camera className="h-3 w-3" /> Reset View
         </button>
 
-        <div className="flex max-w-[480px] items-center gap-1 overflow-x-auto px-1">
-          <button
-            onClick={() => selectClip('BindPose')}
-            className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-              activeClip === 'BindPose'
-                ? 'bg-slate-700 text-white'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            Bind Pose
-          </button>
-          {clipNames.map((name) => (
-            <button
-              key={name}
-              onClick={() => selectClip(name)}
-              className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                activeClip === name
-                  ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-500/60'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              {name}
-            </button>
-          ))}
-        </div>
-
-        <div className="hidden items-center gap-1.5 border-l border-slate-700 pl-2.5 sm:flex">
-          <span className="text-[10px] text-slate-400">Speed</span>
-          <input
-            type="range"
-            min={0.2}
-            max={2.0}
-            step={0.1}
-            value={animSpeed}
-            onChange={(e) => setAnimSpeed(parseFloat(e.target.value))}
-            className="w-16"
-          />
-          <span className="w-7 font-mono text-[10px] text-slate-300">{animSpeed.toFixed(1)}x</span>
-        </div>
+        {loading && (
+          <div className="pointer-events-none absolute right-3 top-2.5 flex items-center gap-1.5 rounded border border-[#4772b3] bg-[#22252b]/90 px-2.5 py-1 text-[11px] text-[#c7dcf7]">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#4772b3]" />
+            Updating mesh...
+          </div>
+        )}
       </div>
     </div>
   );
