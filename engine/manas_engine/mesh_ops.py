@@ -132,6 +132,249 @@ def subdivide_mesh_part(part: MeshPart, smooth_alpha: float = 0.25) -> MeshPart:
     )
 
 
+def clip_mesh_by_scalar_field(
+    part: MeshPart,
+    vertex_scalars: np.ndarray,
+    threshold: float = 0.0,
+    keep_ge: bool = True,
+) -> MeshPart:
+    """
+    Exact triangle-plane clipping along an arbitrary per-vertex scalar field `s(v)`.
+    Keeps the region where `s(v) >= threshold` (if keep_ge=True) or `s(v) <= threshold`.
+    Every triangle straddling the boundary is cleanly split right ON `s == threshold`,
+    eliminating jagged sawtooth triangle edges at sleeves, necklines, and garment hems!
+    """
+    if len(part.indices) == 0 or len(part.positions) == 0:
+        return part
+
+    # Normalize so we always keep `val >= 0.0`
+    vals = (vertex_scalars - threshold) if keep_ge else (threshold - vertex_scalars)
+    vals = vals.astype(np.float64)
+
+    pos = part.positions
+    uvs = part.uvs
+    jnt = part.joints
+    wgt = part.weights
+    tris = part.indices
+
+    # Fast path: classify all triangles vectorized
+    s0 = vals[tris[:, 0]]
+    s1 = vals[tris[:, 1]]
+    s2 = vals[tris[:, 2]]
+    in0 = s0 >= -1e-7
+    in1 = s1 >= -1e-7
+    in2 = s2 >= -1e-7
+    cnt = in0.astype(np.int32) + in1.astype(np.int32) + in2.astype(np.int32)
+
+    if np.all(cnt == 3):
+        return part
+    if np.all(cnt == 0):
+        return MeshPart(
+            name=part.name,
+            material_name=part.material_name,
+            positions=np.zeros((0, 3), dtype=np.float32),
+            normals=np.zeros((0, 3), dtype=np.float32),
+            uvs=np.zeros((0, 2), dtype=np.float32),
+            indices=np.zeros((0, 3), dtype=np.uint32),
+            joints=np.zeros((0, 4), dtype=np.uint8),
+            weights=np.zeros((0, 4), dtype=np.float32),
+            morph_deltas={k: np.zeros((0, 3), dtype=np.float32) for k in part.morph_deltas},
+            double_sided=part.double_sided,
+        )
+
+    new_pos = list(pos)
+    new_uvs = list(uvs)
+    new_jnt = list(jnt)
+    new_wgt = list(wgt)
+    new_morphs: Dict[str, List[np.ndarray]] = {k: list(v) for k, v in part.morph_deltas.items()}
+    edge_cache: Dict[Tuple[int, int], int] = {}
+
+    def split_edge(a: int, b: int) -> int:
+        key = (a, b) if a < b else (b, a)
+        hit = edge_cache.get(key)
+        if hit is not None:
+            return hit
+        va, vb = vals[a], vals[b]
+        denom = vb - va
+        t = float(np.clip(-va / denom, 0.0, 1.0)) if abs(denom) > 1e-12 else 0.5
+        idx = len(new_pos)
+        edge_cache[key] = idx
+        new_pos.append(((1.0 - t) * pos[a] + t * pos[b]).astype(np.float32))
+        if abs(float(uvs[a][0] - uvs[b][0])) > 0.45:
+            new_uvs.append(uvs[a].copy() if t < 0.5 else uvs[b].copy())
+        else:
+            new_uvs.append(((1.0 - t) * uvs[a] + t * uvs[b]).astype(np.float32))
+        src = a if t < 0.5 else b
+        new_jnt.append(jnt[src].copy())
+        new_wgt.append(wgt[src].copy())
+        for mk, mv in part.morph_deltas.items():
+            new_morphs[mk].append(((1.0 - t) * mv[a] + t * mv[b]).astype(np.float32))
+        return idx
+
+    out_tris: List[List[int]] = []
+    # Keep all fully-inside triangles directly
+    keep_all = tris[cnt == 3]
+    if len(keep_all) > 0:
+        out_tris.extend(keep_all.tolist())
+
+    # Process straddling triangles (cnt == 1 or cnt == 2)
+    straddle_idx = np.where((cnt == 1) | (cnt == 2))[0]
+    for ti in straddle_idx:
+        v = [int(tris[ti, 0]), int(tris[ti, 1]), int(tris[ti, 2])]
+        ins = [bool(in0[ti]), bool(in1[ti]), bool(in2[ti])]
+        if cnt[ti] == 1:
+            # Rotate so v[0] is the single inside vertex (preserves winding!)
+            if ins[1]:
+                v = [v[1], v[2], v[0]]
+            elif ins[2]:
+                v = [v[2], v[0], v[1]]
+            p01 = split_edge(v[0], v[1])
+            p02 = split_edge(v[0], v[2])
+            if p01 != p02 and v[0] != p01 and v[0] != p02:
+                out_tris.append([v[0], p01, p02])
+        else:
+            # cnt == 2: rotate so v[2] is the single outside vertex (preserves winding!)
+            if not ins[0]:
+                v = [v[1], v[2], v[0]]
+            elif not ins[1]:
+                v = [v[2], v[0], v[1]]
+            p02 = split_edge(v[0], v[2])
+            p12 = split_edge(v[1], v[2])
+            if v[0] != v[1] and v[1] != p12 and v[0] != p12:
+                out_tris.append([v[0], v[1], p12])
+            if v[0] != p12 and p12 != p02 and v[0] != p02:
+                out_tris.append([v[0], p12, p02])
+
+    if not out_tris:
+        return MeshPart(
+            name=part.name,
+            material_name=part.material_name,
+            positions=np.zeros((0, 3), dtype=np.float32),
+            normals=np.zeros((0, 3), dtype=np.float32),
+            uvs=np.zeros((0, 2), dtype=np.float32),
+            indices=np.zeros((0, 3), dtype=np.uint32),
+            joints=np.zeros((0, 4), dtype=np.uint8),
+            weights=np.zeros((0, 4), dtype=np.float32),
+            morph_deltas={k: np.zeros((0, 3), dtype=np.float32) for k in part.morph_deltas},
+            double_sided=part.double_sided,
+        )
+
+    p_all = np.asarray(new_pos, dtype=np.float32)
+    uv_all = np.asarray(new_uvs, dtype=np.float32)
+    j_all = np.asarray(new_jnt, dtype=np.uint8)
+    w_all = np.asarray(new_wgt, dtype=np.float32)
+    t_raw = np.asarray(out_tris, dtype=np.uint32)
+
+    # Compact to only referenced vertices
+    uniq, inv = np.unique(t_raw.reshape(-1), return_inverse=True)
+    p_c = p_all[uniq]
+    t_c = inv.reshape(-1, 3).astype(np.uint32)
+    morph_c = {mk: np.asarray(mv, dtype=np.float32)[uniq] for mk, mv in new_morphs.items()}
+
+    return MeshPart(
+        name=part.name,
+        material_name=part.material_name,
+        positions=p_c,
+        normals=compute_smooth_normals(p_c, t_c),
+        uvs=uv_all[uniq],
+        indices=t_c,
+        joints=j_all[uniq],
+        weights=w_all[uniq],
+        morph_deltas=morph_c,
+        double_sided=part.double_sided,
+    )
+
+
+def add_hem_thickness(part: MeshPart, thickness_m: float = 0.0045) -> MeshPart:
+    """
+    Extrude a crisp inward-turned tailored hem/cuff/collar rim along every open boundary edge
+    so garments have real sewn fabric thickness instead of razor-thin paper edges!
+    """
+    if len(part.indices) == 0 or len(part.positions) == 0 or thickness_m <= 1e-5:
+        return part
+
+    pos = part.positions
+    tris = part.indices
+    nrm = compute_smooth_normals(pos, tris)
+
+    # Weld geometrically close vertices (2mm) for accurate boundary edge detection across UV/center seams
+    qpos = np.round(pos * 500.0).astype(np.int64)
+    _, _, weld_inv = np.unique(qpos, axis=0, return_index=True, return_inverse=True)
+
+    # Count undirected welded edges: boundary edges occur exactly once!
+    e0 = np.stack([tris[:, 0], tris[:, 1]], axis=1)
+    e1 = np.stack([tris[:, 1], tris[:, 2]], axis=1)
+    e2 = np.stack([tris[:, 2], tris[:, 0]], axis=1)
+    all_dir_edges = np.vstack([e0, e1, e2])
+    w_edges = weld_inv[all_dir_edges]
+    w_min = np.minimum(w_edges[:, 0], w_edges[:, 1])
+    w_max = np.maximum(w_edges[:, 0], w_edges[:, 1])
+    edge_keys = w_min.astype(np.int64) * 1000000 + w_max.astype(np.int64)
+
+    uniq_k, counts = np.unique(edge_keys, return_counts=True)
+    bnd_key_set = set(uniq_k[counts == 1].tolist())
+    if not bnd_key_set:
+        return part
+
+    bnd_mask = np.array([k in bnd_key_set for k in edge_keys.tolist()], dtype=bool)
+    bnd_edges = all_dir_edges[bnd_mask]
+    if len(bnd_edges) == 0:
+        return part
+
+    # Create inward-offset rim vertices for every boundary vertex
+    bnd_verts = np.unique(bnd_edges.reshape(-1))
+    n_orig = len(pos)
+    vert_to_inner: Dict[int, int] = {}
+
+    in_pos = []
+    in_uvs = []
+    in_jnt = []
+    in_wgt = []
+    in_morphs: Dict[str, List[np.ndarray]] = {k: [] for k in part.morph_deltas}
+
+    for i, vi in enumerate(bnd_verts):
+        v_idx = int(vi)
+        vert_to_inner[v_idx] = n_orig + i
+        in_pos.append(pos[v_idx] - nrm[v_idx] * float(thickness_m))
+        in_uvs.append(part.uvs[v_idx].copy())
+        in_jnt.append(part.joints[v_idx].copy())
+        in_wgt.append(part.weights[v_idx].copy())
+        for mk, mv in part.morph_deltas.items():
+            in_morphs[mk].append(mv[v_idx].copy())
+
+    rim_tris = []
+    for u, v in bnd_edges:
+        u_i, v_i = int(u), int(v)
+        ui = vert_to_inner[u_i]
+        vi_in = vert_to_inner[v_i]
+        # Outward-facing rim quad bridging outer edge (u->v) to inner lip (ui->vi_in)
+        rim_tris.append([u_i, vi_in, v_i])
+        rim_tris.append([u_i, ui, vi_in])
+
+    p_out = np.vstack([pos, np.asarray(in_pos, dtype=np.float32)]).astype(np.float32)
+    uv_out = np.vstack([part.uvs, np.asarray(in_uvs, dtype=np.float32)]).astype(np.float32)
+    j_out = np.vstack([part.joints, np.asarray(in_jnt, dtype=np.uint8)]).astype(np.uint8)
+    w_out = np.vstack([part.weights, np.asarray(in_wgt, dtype=np.float32)]).astype(np.float32)
+    t_out = np.vstack([tris, np.asarray(rim_tris, dtype=np.uint32)]).astype(np.uint32)
+    m_out = {
+        mk: np.vstack([mv, np.asarray(in_morphs[mk], dtype=np.float32)]).astype(np.float32)
+        for mk, mv in part.morph_deltas.items()
+    }
+
+    return MeshPart(
+        name=part.name,
+        material_name=part.material_name,
+        positions=p_out,
+        normals=compute_smooth_normals(p_out, t_out),
+        uvs=uv_out,
+        indices=t_out,
+        joints=j_out,
+        weights=w_out,
+        morph_deltas=m_out,
+        double_sided=part.double_sided,
+    )
+
+
 def convert_to_flat_faceted(part: MeshPart) -> MeshPart:
     """Split vertices per triangle with crisp flat-faceted normals (classic low-poly stylized look)."""
     tris = part.indices.reshape(-1)

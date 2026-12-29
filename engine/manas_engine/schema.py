@@ -1,4 +1,4 @@
-"""Pydantic schemas for Manas v2: neutral diversity, deep clothing/saree controls, shaded beards, and custom keyframe animations."""
+"""Pydantic schemas for Manas v3: CC0 MakeHuman .mhclo clothes/shoes, custom textures & clip art decals, Rigify IK helpers, and reusable animation clips."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ RigType = Literal["godot_humanoid", "mixamo", "game_engine"]
 ExportMode = Literal["baked_single", "modular_parts", "both"]
 MaterialMode = Literal["orm_atlas", "multi_material"]
 AnimationExportMode = Literal["embedded", "separate_library", "both"]
+KeyframeInterpolation = Literal["smooth", "linear", "step"]
 
 BindiStyle = Literal[
     "none",
@@ -64,6 +65,10 @@ TopStyle = Literal[
     "kurta_long",
     "kurta_short",
     "tshirt",
+    "mh_tshirt",
+    "mh_polo",
+    "mh_sweater",
+    "mh_bodice",
     "collared_shirt",
     "nehru_jacket",
     "choli_blouse",
@@ -84,6 +89,8 @@ BottomStyle = Literal[
     "none",
     "jeans",
     "trousers",
+    "mh_trousers",
+    "mh_long_skirt",
     "pajama",
     "salwar",
     "churidar",
@@ -104,7 +111,16 @@ DrapeStyle = Literal[
     "shawl",
 ]
 
-FootwearStyle = Literal["barefoot", "chappal", "mojari", "sneakers", "formal_shoes"]
+FootwearStyle = Literal[
+    "barefoot",
+    "chappal",
+    "mojari",
+    "sneakers",
+    "formal_shoes",
+    "boots",
+    "sandals",
+    "cloth_shoes",
+]
 
 TextilePattern = Literal[
     "solid_cotton",
@@ -203,10 +219,25 @@ class HairParams(BaseModel):
     graying: float = Field(0.0, ge=0.0, le=1.0)
     facial_hair: FacialHairStyle = "none"
     facial_hair_density: float = Field(0.75, ge=0.0, le=1.0)
-    facial_hair_3d_volume: bool = False  # Default False: crisp natural texture shade on skin!
+    facial_hair_3d_volume: bool = False
     headwear: HeadwearStyle = "none"
     headwear_color: str = "#d95b26"
     headwear_accent: str = "#f2c14e"
+
+
+class GarmentDecal(BaseModel):
+    """Clip art stamp, emblem, or uploaded PNG sticker placed on a garment's UV texture."""
+
+    id: str = "decal_1"
+    clipart: str = "mandala"  # built-in clip art id OR "custom"
+    custom_image_b64: Optional[str] = None
+    x: float = Field(0.5, ge=0.0, le=1.0)
+    y: float = Field(0.36, ge=0.0, le=1.0)
+    scale: float = Field(0.24, ge=0.05, le=1.0)
+    rotation_deg: float = Field(0.0, ge=-180.0, le=180.0)
+    opacity: float = Field(0.92, ge=0.05, le=1.0)
+    tint_color: str = "#f2c94c"
+    tile: bool = False
 
 
 class GarmentTextile(BaseModel):
@@ -217,6 +248,10 @@ class GarmentTextile(BaseModel):
     border_width: float = Field(0.16, ge=0.02, le=0.40)
     roughness_bias: float = Field(0.0, ge=-0.4, le=0.4)
     wear: float = Field(0.08, ge=0.0, le=1.0)
+    custom_texture_b64: Optional[str] = None
+    custom_texture_scale: float = Field(1.0, ge=0.25, le=6.0)
+    custom_texture_blend: float = Field(1.0, ge=0.0, le=1.0)
+    decals: List[GarmentDecal] = Field(default_factory=list)
 
 
 class ClothingParams(BaseModel):
@@ -227,6 +262,7 @@ class ClothingParams(BaseModel):
     top_sleeve_length: float = Field(0.88, ge=0.0, le=1.0)
     top_ease: float = Field(0.45, ge=0.0, le=1.0)
     top_flare: float = Field(0.35, ge=0.0, le=1.0)
+    top_custom_mhclo: Optional[str] = None
     top_textile: GarmentTextile = Field(
         default_factory=lambda: GarmentTextile(
             primary_color="#d97724", accent_color="#f2c94c", pattern="zari_border"
@@ -238,6 +274,7 @@ class ClothingParams(BaseModel):
     bottom_ease: float = Field(0.45, ge=0.0, le=1.0)
     bottom_pleat_count: int = Field(7, ge=0, le=16)
     bottom_pleat_depth: float = Field(0.55, ge=0.0, le=1.0)
+    bottom_custom_mhclo: Optional[str] = None
     bottom_textile: GarmentTextile = Field(
         default_factory=lambda: GarmentTextile(
             primary_color="#ebe4d5", accent_color="#d4b483", pattern="solid_cotton"
@@ -251,8 +288,10 @@ class ClothingParams(BaseModel):
             primary_color="#9e1b32", accent_color="#f2c94c", pattern="zari_border"
         )
     )
-    footwear: FootwearStyle = "chappal"
-    footwear_color: str = "#4a2e1b"
+    footwear: FootwearStyle = "sneakers"
+    footwear_color: str = "#383430"
+    footwear_accent: str = "#e8e4dc"
+    footwear_custom_mhclo: Optional[str] = None
     cull_hidden_body: bool = True
 
 
@@ -261,25 +300,28 @@ class BoneKeyframe(BaseModel):
     rx: float = 0.0  # degrees Euler XYZ
     ry: float = 0.0
     rz: float = 0.0
-    tx: Optional[float] = None  # optional local translation delta (meters, e.g. Hips bob)
+    tx: Optional[float] = None
     ty: Optional[float] = None
     tz: Optional[float] = None
+    interpolation: KeyframeInterpolation = "smooth"
 
 
 class BoneTrack(BaseModel):
-    bone_name: str  # internal or Godot bone name (e.g. 'Hips', 'LeftUpperArm', 'upperarm_l')
+    bone_name: str
     keyframes: List[BoneKeyframe] = Field(default_factory=list)
 
 
 class CustomAnimationClip(BaseModel):
     name: str = "Custom_Anim"
     duration: float = Field(2.0, ge=0.1, le=30.0)
+    description: str = ""
     tracks: List[BoneTrack] = Field(default_factory=list)
 
 
 class ExportOptions(BaseModel):
     rig_type: RigType = "godot_humanoid"
     include_spring_bones: bool = True
+    include_ik_helpers: bool = True  # Rigify-style IK target & pole helper bones!
     export_mode: ExportMode = "baked_single"
     material_mode: MaterialMode = "orm_atlas"
     include_blendshapes: bool = True

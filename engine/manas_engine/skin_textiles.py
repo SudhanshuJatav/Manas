@@ -2,13 +2,265 @@
 
 from __future__ import annotations
 
+import base64
+import io
+import math
 from dataclasses import dataclass
-from typing import Dict, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-from .schema import CharacterSpec, GarmentTextile
+from .schema import CharacterSpec, GarmentDecal, GarmentTextile
+
+CLIPART_CATALOG: List[Dict[str, str]] = [
+    {"id": "mandala", "label": "Mandala Medallion"},
+    {"id": "lotus", "label": "Lotus (Padma)"},
+    {"id": "paisley", "label": "Paisley (Kairi)"},
+    {"id": "peacock", "label": "Peacock Feather"},
+    {"id": "sunburst", "label": "Surya Sunburst"},
+    {"id": "diamond_motif", "label": "Ikat Diamond"},
+    {"id": "floral_crest", "label": "Floral Rosette"},
+    {"id": "temple_border", "label": "Temple Trim Band"},
+    {"id": "pocket_emblem", "label": "Pocket Shield"},
+    {"id": "abstract_waves", "label": "Graphic Waves"},
+    {"id": "star_compass", "label": "8-Point Star"},
+    {"id": "lightning_bolt", "label": "Streetwear Bolt"},
+]
+
+
+def _decode_b64_image(b64_str: Optional[str]) -> Optional[Image.Image]:
+    if not b64_str:
+        return None
+    try:
+        raw = b64_str.split(",", 1)[1] if "," in b64_str else b64_str
+        data = base64.b64decode(raw)
+        return Image.open(io.BytesIO(data)).convert("RGBA")
+    except Exception:
+        return None
+
+
+def render_clipart_stamp(
+    clipart_id: str, tint_rgb: Tuple[int, int, int], stamp_size: int = 256
+) -> Image.Image:
+    """Render crisp vector-style RGBA clip art stamp for garments & decals."""
+    s = stamp_size
+    cx, cy = s * 0.5, s * 0.5
+    r = s * 0.40
+    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img, "RGBA")
+    col = (*tint_rgb, 255)
+    soft = (*tint_rgb, 175)
+    dark = (max(0, tint_rgb[0] - 55), max(0, tint_rgb[1] - 55), max(0, tint_rgb[2] - 55), 235)
+    light = (min(255, tint_rgb[0] + 65), min(255, tint_rgb[1] + 65), min(255, tint_rgb[2] + 65), 255)
+    w = max(2, s // 48)
+
+    if clipart_id == "mandala":
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=col, width=w * 2)
+        d.ellipse([cx - r * 0.72, cy - r * 0.72, cx + r * 0.72, cy + r * 0.72], outline=col, width=w)
+        for k in range(12):
+            a = k * (2 * math.pi / 12)
+            a1, a2 = a - 0.16, a + 0.16
+            pts = [
+                (cx + math.cos(a) * r * 0.25, cy + math.sin(a) * r * 0.25),
+                (cx + math.cos(a1) * r * 0.65, cy + math.sin(a1) * r * 0.65),
+                (cx + math.cos(a) * r * 0.96, cy + math.sin(a) * r * 0.96),
+                (cx + math.cos(a2) * r * 0.65, cy + math.sin(a2) * r * 0.65),
+            ]
+            d.polygon(pts, fill=soft, outline=col)
+            dx, dy = cx + math.cos(a + math.pi / 12) * r * 0.82, cy + math.sin(a + math.pi / 12) * r * 0.82
+            d.ellipse([dx - w * 1.5, dy - w * 1.5, dx + w * 1.5, dy + w * 1.5], fill=light)
+        d.ellipse([cx - r * 0.24, cy - r * 0.24, cx + r * 0.24, cy + r * 0.24], fill=col, outline=light, width=w)
+
+    elif clipart_id == "lotus":
+        # Symmetrical blooming lotus petals
+        for ang_deg, scale_len, spread in [(-52, 0.78, 0.24), (52, 0.78, 0.24), (-26, 0.92, 0.22), (26, 0.92, 0.22), (0, 1.0, 0.25)]:
+            rad = math.radians(ang_deg - 90)
+            base_y = cy + r * 0.45
+            tip_x = cx + math.cos(rad) * r * 1.15 * scale_len
+            tip_y = base_y + math.sin(rad) * r * 1.15 * scale_len
+            perp = rad + math.pi * 0.5
+            mid_x = 0.5 * (cx + tip_x)
+            mid_y = 0.5 * (base_y + tip_y)
+            pts = [
+                (cx, base_y),
+                (mid_x + math.cos(perp) * r * spread, mid_y + math.sin(perp) * r * spread),
+                (tip_x, tip_y),
+                (mid_x - math.cos(perp) * r * spread, mid_y - math.sin(perp) * r * spread),
+            ]
+            d.polygon(pts, fill=col if ang_deg == 0 else soft, outline=light)
+        d.arc([cx - r * 0.75, cy + r * 0.35, cx + r * 0.75, cy + r * 0.75], 0, 180, fill=col, width=w * 2)
+
+    elif clipart_id == "paisley":
+        # Teardrop Kairi paisley body + inner curl & dots
+        pts = []
+        for i in range(48):
+            t = i / 48.0 * 2 * math.pi
+            px = cx + r * (0.58 * math.sin(t) + 0.24 * math.sin(2 * t) * (1 - math.cos(t)))
+            py = cy + r * (0.78 * math.cos(t) - 0.12 * math.sin(t))
+            pts.append((px, py))
+        d.polygon(pts, fill=soft, outline=col)
+        d.line(pts + [pts[0]], fill=col, width=w * 2)
+        d.ellipse([cx - r * 0.28, cy + r * 0.08, cx + r * 0.28, cy + r * 0.64], fill=dark, outline=light, width=w)
+        d.ellipse([cx - r * 0.12, cy + r * 0.24, cx + r * 0.12, cy + r * 0.48], fill=light)
+
+    elif clipart_id == "peacock":
+        # Stylized peacock feather plume
+        d.ellipse([cx - r * 0.52, cy - r * 0.82, cx + r * 0.52, cy + r * 0.42], fill=soft, outline=col, width=w * 2)
+        d.ellipse([cx - r * 0.34, cy - r * 0.55, cx + r * 0.34, cy + r * 0.18], fill=light, outline=col, width=w)
+        d.ellipse([cx - r * 0.18, cy - r * 0.34, cx + r * 0.18, cy + r * 0.04], fill=dark)
+        d.line([(cx, cy + r * 0.15), (cx, cy + r * 0.96)], fill=col, width=w * 2)
+        for k in range(-5, 6):
+            if k == 0:
+                continue
+            y0 = cy + r * (0.20 + abs(k) * 0.12)
+            d.line([(cx, y0), (cx + math.copysign(r * 0.38, k), y0 - r * 0.18)], fill=col, width=w)
+
+    elif clipart_id == "sunburst":
+        for k in range(16):
+            a = k * (2 * math.pi / 16)
+            r_out = r * (1.0 if k % 2 == 0 else 0.74)
+            pts = [
+                (cx + math.cos(a - 0.11) * r * 0.36, cy + math.sin(a - 0.11) * r * 0.36),
+                (cx + math.cos(a) * r_out, cy + math.sin(a) * r_out),
+                (cx + math.cos(a + 0.11) * r * 0.36, cy + math.sin(a + 0.11) * r * 0.36),
+            ]
+            d.polygon(pts, fill=col)
+        d.ellipse([cx - r * 0.40, cy - r * 0.40, cx + r * 0.40, cy + r * 0.40], fill=light, outline=dark, width=w * 2)
+
+    elif clipart_id == "diamond_motif":
+        for sc, fcol in [(1.0, col), (0.72, dark), (0.48, light), (0.24, col)]:
+            pts = [(cx, cy - r * sc), (cx + r * sc * 0.85, cy), (cx, cy + r * sc), (cx - r * sc * 0.85, cy)]
+            d.polygon(pts, fill=fcol)
+
+    elif clipart_id == "floral_crest":
+        for k in range(8):
+            a = k * (2 * math.pi / 8)
+            px = cx + math.cos(a) * r * 0.52
+            py = cy + math.sin(a) * r * 0.52
+            pr = r * 0.32
+            d.ellipse([px - pr, py - pr, px + pr, py + pr], fill=soft, outline=col, width=w)
+        d.ellipse([cx - r * 0.28, cy - r * 0.28, cx + r * 0.28, cy + r * 0.28], fill=light, outline=dark, width=w)
+
+    elif clipart_id == "temple_border":
+        # Horizontal repeating temple spire trim band
+        y_base = cy + r * 0.30
+        d.rectangle([0, y_base, s, y_base + r * 0.26], fill=col)
+        d.rectangle([0, y_base - r * 0.08, s, y_base - r * 0.02], fill=light)
+        n_spires = 6
+        step = s / n_spires
+        for i in range(n_spires):
+            x0 = i * step
+            d.polygon([(x0, y_base), (x0 + step * 0.5, cy - r * 0.42), (x0 + step, y_base)], fill=col, outline=light)
+            d.ellipse([x0 + step * 0.42, cy - r * 0.52, x0 + step * 0.58, cy - r * 0.36], fill=light)
+
+    elif clipart_id == "pocket_emblem":
+        pts = [
+            (cx - r * 0.65, cy - r * 0.72),
+            (cx + r * 0.65, cy - r * 0.72),
+            (cx + r * 0.65, cy + r * 0.10),
+            (cx, cy + r * 0.88),
+            (cx - r * 0.65, cy + r * 0.10),
+        ]
+        d.polygon(pts, fill=soft, outline=col)
+        d.line(pts + [pts[0]], fill=light, width=w * 2)
+        d.line([(cx - r * 0.52, cy - r * 0.20), (cx + r * 0.52, cy - r * 0.20)], fill=light, width=w * 2)
+        d.ellipse([cx - r * 0.20, cy - r * 0.05, cx + r * 0.20, cy + r * 0.35], fill=col)
+
+    elif clipart_id == "abstract_waves":
+        for row in (-1, 0, 1):
+            pts = []
+            for i in range(36):
+                u = i / 35.0
+                px = s * 0.10 + u * s * 0.80
+                py = cy + row * r * 0.42 + math.sin(u * math.pi * 4.0) * r * 0.18
+                pts.append((px, py))
+            d.line(pts, fill=col if row == 0 else light, width=w * 3, joint="curve")
+
+    elif clipart_id == "star_compass":
+        pts = []
+        for k in range(16):
+            a = k * (math.pi / 8) - math.pi / 2
+            rad = r * (1.0 if k % 2 == 0 else 0.36)
+            pts.append((cx + math.cos(a) * rad, cy + math.sin(a) * rad))
+        d.polygon(pts, fill=col, outline=light)
+        d.ellipse([cx - r * 0.16, cy - r * 0.16, cx + r * 0.16, cy + r * 0.16], fill=dark)
+
+    else:  # lightning_bolt
+        pts = [
+            (cx + r * 0.12, cy - r * 0.90),
+            (cx - r * 0.48, cy + r * 0.06),
+            (cx - r * 0.04, cy + r * 0.06),
+            (cx - r * 0.20, cy + r * 0.92),
+            (cx + r * 0.50, cy - r * 0.10),
+            (cx + r * 0.04, cy - r * 0.10),
+        ]
+        d.polygon(pts, fill=col, outline=light)
+
+    return img
+
+
+def _apply_custom_texture_and_decals(
+    albedo_img: Image.Image,
+    textile: GarmentTextile,
+    size: int,
+) -> Image.Image:
+    """Composite user-uploaded custom fabric texture + built-in/custom clip art decals onto garment albedo."""
+    out = albedo_img.convert("RGBA")
+
+    # 1. Optional custom uploaded fabric texture (tiled by custom_texture_scale & blended by custom_texture_blend)
+    custom_tex = _decode_b64_image(textile.custom_texture_b64)
+    if custom_tex is not None and textile.custom_texture_blend > 0.01:
+        tile_scale = float(np.clip(textile.custom_texture_scale, 0.25, 6.0))
+        tile_px = max(16, int(round(size / tile_scale)))
+        resized = custom_tex.resize((tile_px, tile_px), Image.Resampling.BILINEAR)
+        tiled = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        for ty in range(0, size, tile_px):
+            for tx in range(0, size, tile_px):
+                tiled.paste(resized, (tx, ty))
+        blend = float(np.clip(textile.custom_texture_blend, 0.0, 1.0))
+        # Blend preserving subtle underlying weave shading
+        base_arr = np.asarray(out, dtype=np.float32)
+        tex_arr = np.asarray(tiled, dtype=np.float32)
+        alpha = (tex_arr[:, :, 3:4] / 255.0) * blend
+        blended_rgb = base_arr[:, :, :3] * (1.0 - alpha) + tex_arr[:, :, :3] * alpha
+        out = Image.fromarray(np.clip(blended_rgb, 0, 255).astype(np.uint8), mode="RGB").convert("RGBA")
+
+    # 2. Layer clip art stamps / uploaded PNG stickers
+    for decal in textile.decals:
+        if decal.clipart == "custom" and decal.custom_image_b64:
+            stamp = _decode_b64_image(decal.custom_image_b64)
+            if stamp is None:
+                continue
+        else:
+            stamp = render_clipart_stamp(decal.clipart, hex_to_rgb(decal.tint_color), stamp_size=256)
+
+        target_px = max(12, int(round(size * float(np.clip(decal.scale, 0.05, 1.0)))))
+        stamp = stamp.resize((target_px, target_px), Image.Resampling.LANCZOS)
+        if abs(decal.rotation_deg) > 0.5:
+            stamp = stamp.rotate(-float(decal.rotation_deg), resample=Image.Resampling.BICUBIC, expand=True)
+
+        op = float(np.clip(decal.opacity, 0.05, 1.0))
+        if op < 0.99:
+            s_arr = np.asarray(stamp, dtype=np.float32)
+            s_arr[:, :, 3] *= op
+            stamp = Image.fromarray(np.clip(s_arr, 0, 255).astype(np.uint8), mode="RGBA")
+
+        sw, sh = stamp.size
+        if decal.tile:
+            step = max(sw + 8, int(size / max(2, round(1.0 / max(decal.scale, 0.12)))))
+            for ty in range(0, size + step, step):
+                for tx in range(0, size + step, step):
+                    out.alpha_composite(stamp, (tx - sw // 2, ty - sh // 2))
+        else:
+            cx = int(round(float(decal.x) * size)) - sw // 2
+            cy = int(round(float(decal.y) * size)) - sh // 2
+            # Safe paste allowing partial clipping at canvas borders
+            layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            layer.paste(stamp, (cx, cy), stamp)
+            out = Image.alpha_composite(out, layer)
+
+    return out.convert("RGB")
 
 
 @dataclass
@@ -465,6 +717,9 @@ def generate_textile_textures(
         ao -= np.abs(fold) * 1.2
 
     albedo_img = Image.fromarray(np.clip(albedo, 10, 250).astype(np.uint8), mode="RGB")
+    if textile.custom_texture_b64 or textile.decals:
+        albedo_img = _apply_custom_texture_and_decals(albedo_img, textile, size=size)
+
     orm_arr = np.stack(
         [
             np.clip(ao, 100, 255).astype(np.uint8),
@@ -478,6 +733,48 @@ def generate_textile_textures(
         albedo=albedo_img,
         orm=Image.fromarray(orm_arr, mode="RGB"),
         double_sided=double_sided,
+    )
+
+
+def generate_footwear_textures(
+    footwear_style: str,
+    primary_hex: str,
+    accent_hex: str = "#e8e4dc",
+    seed: int = 77,
+    size: int = 256,
+) -> PBRMaterialTextures:
+    """Realistic leather/canvas/suede footwear PBR texture with grain & sole trim."""
+    rng = np.random.default_rng(seed)
+    c1 = np.array(hex_to_rgb(primary_hex), dtype=np.float32)
+    c2 = np.array(hex_to_rgb(accent_hex), dtype=np.float32)
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32) / float(size)
+
+    grain = rng.normal(0.0, 5.5, (size, size, 1)).astype(np.float32)
+    albedo = np.broadcast_to(c1[None, None, :], (size, size, 3)).copy() + grain
+    rough = 128.0 if footwear_style in ("formal_shoes", "boots") else 185.0
+    roughness = np.full((size, size), rough, dtype=np.float32)
+    metallic = np.zeros((size, size), dtype=np.float32)
+
+    if footwear_style == "mojari":
+        # Subtle embroidered metallic trim along upper border
+        trim = (yy > 0.72) & (yy < 0.86)
+        motif = ((xx * 16.0) % 1.0 - 0.5) ** 2 + ((yy - 0.79) * 12.0) ** 2 < 0.14
+        albedo[trim & motif] = c2
+        roughness[trim & motif] = 75.0
+        metallic[trim & motif] = 175.0
+    elif footwear_style == "sneakers":
+        # Crisp sporty sole / accent stripe near bottom UV band
+        sole_band = yy > 0.82
+        albedo[sole_band] = c2 + grain[sole_band] * 0.4
+        roughness[sole_band] = 165.0
+
+    ao = np.full((size, size), 240.0, dtype=np.float32)
+    orm = np.stack([ao, roughness, metallic], axis=2).astype(np.uint8)
+    return PBRMaterialTextures(
+        name="Footwear",
+        albedo=Image.fromarray(np.clip(albedo, 10, 250).astype(np.uint8), mode="RGB"),
+        orm=Image.fromarray(orm, mode="RGB"),
+        double_sided=True,
     )
 
 

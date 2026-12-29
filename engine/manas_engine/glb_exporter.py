@@ -37,6 +37,7 @@ from .schema import CharacterSpec
 from .skin_textiles import (
     PBRMaterialTextures,
     generate_eye_textures,
+    generate_footwear_textures,
     generate_hair_textures,
     generate_skin_textures,
     generate_solid_material,
@@ -205,7 +206,13 @@ def assemble_character(
             "Drape", spec.clothing.drape_textile, seed=spec.seed + 33, size=tex_size, double_sided=True
         )
     if "Footwear" in used_mats:
-        materials["Footwear"] = generate_solid_material("Footwear", spec.clothing.footwear_color, roughness=0.68)
+        materials["Footwear"] = generate_footwear_textures(
+            spec.clothing.footwear,
+            spec.clothing.footwear_color,
+            spec.clothing.footwear_accent,
+            seed=spec.seed + 77,
+            size=256,
+        )
     if "Headwear" in used_mats:
         from .schema import GarmentTextile
         hw_tex = GarmentTextile(
@@ -244,20 +251,28 @@ def assemble_character(
                 for mname, plist in by_mat.items()
             ]
 
-    # 8. Build Skeleton & Synthesize Animations (+ user custom keyframe clips!)
-    bones = build_rig_from_morphed_verts(assets, verts_m, spec.export.rig_type, all_spring_chains)
+    # 8. Build Skeleton (+ Spring Chains + Rigify-Style IK Helper Bones) & Synthesize Animations
+    bones = build_rig_from_morphed_verts(
+        assets,
+        verts_m,
+        spec.export.rig_type,
+        all_spring_chains,
+        include_ik_helpers=spec.export.include_ik_helpers,
+    )
     animations = generate_animations(bones, spec.export.animations, spec, assets=assets)
 
     total_tris = int(sum(len(p.indices) for p in final_parts))
     total_verts = int(sum(len(p.positions) for p in final_parts))
     body_h = float(verts_m[assets.groups["body"]["verts"], 1].max())
+    ik_count = sum(1 for b in bones if b.internal_name.startswith(("IK_", "Pole_", "CTRL_")))
     stats = {
         "triangles": total_tris,
         "vertices": total_verts,
         "draw_calls": len(final_parts),
         "materials": len(final_materials),
         "bones": len(bones),
-        "spring_bones": len(bones) - len(assets.rig_bones),
+        "spring_bones": sb_count,
+        "ik_helper_bones": ik_count,
         "animations": [a.name for a in animations],
         "height_m": round(body_h, 3),
         "hidden_body_tris_culled": int(cloth_res.hidden_body_face_mask.sum()),

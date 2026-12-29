@@ -2,33 +2,25 @@
 
 **Manas** is a standalone desktop 3D character generator built specifically for **indie game developers** and **Godot 4**.
 
-It ingests MakeHuman's CC0 base mesh, 137 anatomical morph targets, and 53-bone game-engine skinning data—and reworks the entire pipeline into a fast, standalone studio with:
+It ingests MakeHuman's CC0 base mesh, 137 anatomical morph targets, 53-bone game-engine skinning data, and curated **CC0 MakeHuman `.mhclo` artist-modeled clothes & shoes**—reworked into a fast, standalone studio with:
 
-- **Both Polygon & Shading Styles:**
-  - **Stylized Low-Poly** (~3.5k–4.5k tris) with optional **Flat-Faceted** or **Smooth** normals and stylized head-scale controls.
-  - **Semi-Realistic Mid-Poly** (~9k–10.5k tris) with smooth anatomical shading.
-  - **High Detail** (~20k+ tris) full-resolution mesh option.
-- **Indian Demographic & Phenotypic Diversity:**
-  - Regional baselines spanning **North, South, East, West, Central, and Northeast India** (plus full custom phenotype blending).
-  - Physically inspired **Indian skin melanin + warm/cool undertone shader**, authentic eyebrows, lip tint, aging, stubble, eyewear, and cultural decals (**Round/Long Bindi, Saffron Tilak, Vibhuti**).
-  - 9 curated presets (*Arjun Kurta, Meera Saree, Sharma Uncle, Harpreet Sardar, Ananya Salwar, Karthik Lungi, Tashi Northeast, Devika Dadi, Vikram Rajasthani*) + deterministic **Indian NPC Randomizer**.
-- **Reworked Game-Ready Hair, Facial Hair & Headwear (Zero Alpha-Sorting Bugs):**
-  - Supports **both** **Stylized Solid Sculpted Volumes** and **Layered Tapered Hair Strands**.
-  - 11 hairstyles including **Indian Braid/Plait** (with auto spring-bones), **Juda Bun**, **Juda + Jasmine Gajra**, **Receding Uncle**, **Oiled Slick**, **Curly/Wavy**, **Side Part**, etc.
-  - Jaw-conformed mustaches & beards (**Chevron, Handlebar/Rajasthani, Trimmed, Full, Sikh Beard, Stubble**).
-  - **Sikh Pagdi/Dastar, Rajasthani Safa/Pagdi, Gandhi Topi, Baseball Cap**, and **Glasses**.
-- **Parametric Indian & Everyday Clothing + Procedural Textile Baker:**
-  - Auto-fits every body shape (skinny, muscular, pear-shaped, pot-bellied, elder) using morphed MakeHuman clothing shells + automatic **hidden-body face culling** (zero clipping, 30–55% fewer triangles!).
-  - **Tops:** Long/Short Kurta, Sherwani, Nehru Jacket, Saree/Choli Blouse, Collared Shirt, T-Shirt (adjustable sleeve length & fit/ease).
-  - **Bottoms:** Pajama, Salwar, Churidar, Dhoti, Lungi, Saree Pleated Skirt, Jeans, Trousers, Shorts.
-  - **Drapes (with Spring Bones):** Saree Pallu, Dupatta (Shoulder & Neck), Gamcha, Shawl.
-  - **Footwear:** Kolhapuri Chappals, Mojari/Jutti, Sneakers, Formal Shoes, Barefoot.
-  - **8 Procedural Indian Textiles baked into Godot-native ORM PBR textures:** *Khadi Cotton, Silk Sheen, Metallic Zari Hem Borders, Madras Checks, Handloom Stripes, Jaipuri Block Print, Bandhani Dots, Denim Twill*.
-- **Godot 4 First-Class Rigging, Animations & Export:**
-  - **3 Rig Naming Modes:** **Godot 4 `SkeletonProfileHumanoid`** (zero-config auto-retargeting!), **Mixamo (`mixamorig:*`)**, and **MakeHuman Game Engine**.
-  - **11 Synthesized Looping Animations** previewable live in the 3D viewport: *Idle, Walk, Run, Namaste, Indian Head Wobble, Floor Cross-Legged Sit, Resting Squat, Chair Sit, Talk Gesture, Wave, Celebrate*.
-  - **Flexible Packaging ("Give Both"):** Baked Single-Mesh (1 draw call ORM atlas) **and/or** Modular Parts; Embedded Animations **and/or** Separate Shared `AnimationLibrary.glb`; Runtime **BlendShapes** (`Smile`, `Frown`, `Heavier`, `Muscular`, `Older`); optional **LOD0 / LOD1 / LOD2**.
-  - **Batch Indian NPC Crowd Factory:** Generate 1–200 unique Godot-ready `.glb` characters + one shared `Manas_Shared_AnimationLibrary.glb` + JSON manifest + drop-in Godot 4 GDScript controller (`godot_addon/manas_character_controller.gd`).
+- **Separated Design Studio & Animation Studio Workspaces:**
+  - **Design Studio:** Clean character creation workspace (Starter Archetypes, Body & Face sculpting, Hair/Shaded Facial Hair/Headwear, Wardrobe/Textures/Clip Art, and Godot Export) with zero timeline clutter.
+  - **Animation Studio:** Dedicated Blender-style rigging & keyframing studio with interactive 3D **`TransformControls` gizmos**, clickable **Rigify-style 2-Bone IK Handles** (`IK_Hand_L/R`, `IK_Foot_L/R`, `CTRL_COG`) + **FK Rotate Rings**, Quick Pose Presets, **Mirror Full Pose (L↔R)**, Copy/Paste Pose, Auto-Keyframe, Smooth/Linear/Step curves, and a **Persistent Saved Animation Library** reusable across any character!
+- **Both Polygon & Shading Styles (Extremity-Protected):**
+  - **Stylized Low-Poly**, **Semi-Realistic Mid-Poly**, and **High-Detail** modes with **Smooth** or **Flat-Faceted** shading — preserving crisp 5-finger hands, feet, and facial topology.
+- **Neutral Diversity & Deep Facial/Skin Customization:**
+  - Continuous melanin & warm/cool undertone skin shader, neutral cranial structure basis sliders (zero regional stereotypes), expressive eyes, aging, eyewear, cultural forehead marks (Bindi, Tilak, Vibhuti), and natural UV-painted shaded facial hair (stubble, mustaches, goatee, trimmed & full beards).
+- **Real Artist-Modeled MakeHuman CC0 Clothes & Shoes + Straight-Hem Indian Attire:**
+  - **16 bundled CC0 MakeHuman `.mhclo` assets** (Sneakers, Formal Oxfords, Ankle Boots, Slip-On Flats/Mojari, T-Bar Sandals, Strap Cloth Shoes, Relaxed & Fitted T-Shirts, Collared Polo, Pullover Sweater, Fitted Bodice, Tailored Trousers, Billowing Salwar, Tailored Shorts, Full Pleated Skirt) **plus runtime `.mhclo` + `.obj` import**!
+  - **Exact plane-clipped + hem-solidified parametric Indian garments** (Long/Short Kurta, Sherwani, Nehru Jacket, Saree Blouse, Choli, Saree Pleated Skirt, Dhoti, Lungi, Pajama, Churidar, plus 3 Saree Pallu styles, Dupatta, Gamcha & Shawl) with razor-straight sleeves/hems and real folded cloth thickness.
+  - **Anatomical Kolhapuri Chappal** contoured cleanly to the morphed foot silhouette.
+- **Custom Textures & Clip Art Decal Studio:**
+  - 8 procedural Indian textiles baked into Godot-native ORM PBR textures (*Cotton/Khadi, Silk Sheen, Metallic Zari Borders, Madras Checks, Stripes, Block Print, Bandhani Dots, Denim*).
+  - **Upload any custom fabric texture** (with tile scale & blend) AND layer **12 built-in clip art emblems** (*Mandala, Lotus, Paisley, Peacock Feather, Sunburst, Ikat Diamond, Floral Rosette, Temple Trim, Pocket Shield, Waves, Star, Bolt*) or **custom PNG stickers/logos** with X/Y/Size/Rotation/Opacity/Tint/Tiling!
+- **Godot 4 First-Class Rigging, Rigify IK Helpers & Export:**
+  - **3 Rig Profiles:** Godot 4 `SkeletonProfileHumanoid`, Mixamo, and MakeHuman Game Engine — plus **Rigify-style IK helper bones** (`CTRL_COG`, `IK_Hand_L/R`, `Pole_Elbow_L/R`, `IK_Foot_L/R`, `Pole_Knee_L/R`) auto-wired by `godot_addon/manas_character_controller.gd`!
+  - **11 Built-In Looping Animations + Reusable Custom Animation Library:** Export embedded in `.glb` and/or as a shared Godot `AnimationLibrary.glb`, plus LOD0–2, BlendShapes, and Batch Crowd Factory (1–200 NPCs).
 
 ---
 

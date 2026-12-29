@@ -4,6 +4,7 @@ export type RigType = 'godot_humanoid' | 'mixamo' | 'game_engine';
 export type ExportMode = 'baked_single' | 'modular_parts' | 'both';
 export type MaterialMode = 'orm_atlas' | 'multi_material';
 export type AnimationExportMode = 'embedded' | 'separate_library' | 'both';
+export type KeyframeInterpolation = 'smooth' | 'linear' | 'step';
 
 export type BindiStyle =
   | 'none'
@@ -52,6 +53,10 @@ export type TopStyle =
   | 'kurta_long'
   | 'kurta_short'
   | 'tshirt'
+  | 'mh_tshirt'
+  | 'mh_polo'
+  | 'mh_sweater'
+  | 'mh_bodice'
   | 'collared_shirt'
   | 'nehru_jacket'
   | 'choli_blouse'
@@ -70,6 +75,8 @@ export type BottomStyle =
   | 'none'
   | 'jeans'
   | 'trousers'
+  | 'mh_trousers'
+  | 'mh_long_skirt'
   | 'pajama'
   | 'salwar'
   | 'churidar'
@@ -88,7 +95,15 @@ export type DrapeStyle =
   | 'gamcha_shoulder'
   | 'shawl';
 
-export type FootwearStyle = 'barefoot' | 'chappal' | 'mojari' | 'sneakers' | 'formal_shoes';
+export type FootwearStyle =
+  | 'barefoot'
+  | 'chappal'
+  | 'mojari'
+  | 'sneakers'
+  | 'formal_shoes'
+  | 'boots'
+  | 'sandals'
+  | 'cloth_shoes';
 
 export type TextilePattern =
   | 'solid_cotton'
@@ -113,6 +128,19 @@ export type AnimationClipName =
   | 'wave'
   | 'celebrate';
 
+export interface GarmentDecal {
+  id: string;
+  clipart: string;
+  custom_image_b64?: string | null;
+  x: number;
+  y: number;
+  scale: number;
+  rotation_deg: number;
+  opacity: number;
+  tint_color: string;
+  tile: boolean;
+}
+
 export interface GarmentTextile {
   primary_color: string;
   accent_color: string;
@@ -121,16 +149,21 @@ export interface GarmentTextile {
   border_width: number;
   roughness_bias: number;
   wear: number;
+  custom_texture_b64?: string | null;
+  custom_texture_scale?: number;
+  custom_texture_blend?: number;
+  decals?: GarmentDecal[];
 }
 
 export interface BoneKeyframe {
   time: number;
-  rx: number; // degrees
+  rx: number;
   ry: number;
   rz: number;
   tx?: number | null;
   ty?: number | null;
   tz?: number | null;
+  interpolation?: KeyframeInterpolation;
 }
 
 export interface BoneTrack {
@@ -141,6 +174,7 @@ export interface BoneTrack {
 export interface CustomAnimationClip {
   name: string;
   duration: number;
+  description?: string;
   tracks: BoneTrack[];
 }
 
@@ -151,6 +185,11 @@ export interface BonePose {
   tx?: number;
   ty?: number;
   tz?: number;
+}
+
+export interface AssetsCatalog {
+  cliparts: { id: string; label: string }[];
+  mhclo_assets: { asset_id: string; category: string; label: string; verts: number; tris: number }[];
 }
 
 export interface CharacterSpec {
@@ -236,6 +275,7 @@ export interface CharacterSpec {
     top_sleeve_length: number;
     top_ease: number;
     top_flare: number;
+    top_custom_mhclo?: string | null;
     top_textile: GarmentTextile;
     bottom: BottomStyle;
     bottom_waist_rise: number;
@@ -243,6 +283,7 @@ export interface CharacterSpec {
     bottom_ease: number;
     bottom_pleat_count: number;
     bottom_pleat_depth: number;
+    bottom_custom_mhclo?: string | null;
     bottom_textile: GarmentTextile;
     drape: DrapeStyle;
     drape_width: number;
@@ -250,11 +291,14 @@ export interface CharacterSpec {
     drape_textile: GarmentTextile;
     footwear: FootwearStyle;
     footwear_color: string;
+    footwear_accent?: string;
+    footwear_custom_mhclo?: string | null;
     cull_hidden_body: boolean;
   };
   export: {
     rig_type: RigType;
     include_spring_bones: boolean;
+    include_ik_helpers?: boolean;
     export_mode: ExportMode;
     material_mode: MaterialMode;
     include_blendshapes: boolean;
@@ -274,6 +318,7 @@ export interface CharacterStats {
   materials: number;
   bones: number;
   spring_bones: number;
+  ik_helper_bones?: number;
   animations: string[];
   height_m: number;
   hidden_body_tris_culled: number;

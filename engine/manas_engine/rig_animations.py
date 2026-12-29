@@ -101,6 +101,7 @@ def build_rig_from_morphed_verts(
     verts: np.ndarray,
     rig_type: RigType,
     spring_chains: Dict[str, List[Tuple[str, np.ndarray]]],
+    include_ik_helpers: bool = True,
 ) -> List[RigBone]:
     bones: List[RigBone] = []
     name_key = {
@@ -153,6 +154,45 @@ def build_rig_from_morphed_verts(
             )
             parent_idx = idx
 
+    # Rigify-style non-deforming IK control targets & pole vectors (parented to Root = index 0!)
+    if include_ik_helpers:
+        bidx = assets.bone_name_to_idx
+        root_pos = bones[0].world_pos
+        pelvis_wp = world_positions[bidx["pelvis"]]
+        hand_l_wp = world_positions[bidx["hand_l"]]
+        hand_r_wp = world_positions[bidx["hand_r"]]
+        elbow_l_wp = world_positions[bidx["lowerarm_l"]]
+        elbow_r_wp = world_positions[bidx["lowerarm_r"]]
+        foot_l_wp = world_positions[bidx["foot_l"]]
+        foot_r_wp = world_positions[bidx["foot_r"]]
+        knee_l_wp = world_positions[bidx["calf_l"]]
+        knee_r_wp = world_positions[bidx["calf_r"]]
+
+        ik_defs = [
+            ("CTRL_COG", pelvis_wp),
+            ("IK_Hand_L", hand_l_wp),
+            ("IK_Hand_R", hand_r_wp),
+            ("Pole_Elbow_L", elbow_l_wp + np.array([0.0, 0.0, -0.35], dtype=np.float32)),
+            ("Pole_Elbow_R", elbow_r_wp + np.array([0.0, 0.0, -0.35], dtype=np.float32)),
+            ("IK_Foot_L", foot_l_wp),
+            ("IK_Foot_R", foot_r_wp),
+            ("Pole_Knee_L", knee_l_wp + np.array([0.0, 0.0, 0.40], dtype=np.float32)),
+            ("Pole_Knee_R", knee_r_wp + np.array([0.0, 0.0, 0.40], dtype=np.float32)),
+        ]
+        for ik_name, wp in ik_defs:
+            idx = len(bones)
+            wp_arr = np.asarray(wp, dtype=np.float32)
+            bones.append(
+                RigBone(
+                    index=idx,
+                    internal_name=ik_name,
+                    export_name=ik_name,
+                    parent_index=0,  # Root space (standard Rigify IK target/pole convention!)
+                    world_pos=wp_arr,
+                    local_pos=(wp_arr - root_pos).astype(np.float32),
+                )
+            )
+
     return bones
 
 
@@ -174,17 +214,29 @@ def _make_trans_channel(bone_idx: int, base_local: np.ndarray, times: np.ndarray
 def _cyclic_interp(phase_01: float, keys: List[Tuple[float, float]]) -> float:
     """Periodic cosine-eased keyframe interpolation on [0, 1) for crisp gait cycles."""
     u = phase_01 % 1.0
-    # Ensure keys cover [0, 1]
     pts = list(keys) + [(1.0, keys[0][1])]
     for i in range(len(pts) - 1):
         t0, v0 = pts[i]
         t1, v1 = pts[i + 1]
         if t0 <= u <= t1:
             local = (u - t0) / max(t1 - t0, 1e-6)
-            # Smooth Hermite ease
             s = local * local * (3.0 - 2.0 * local)
             return v0 + (v1 - v0) * s
     return keys[0][1]
+
+
+def _slerp(q0: np.ndarray, q1: np.ndarray, t: float) -> np.ndarray:
+    dot = float(np.dot(q0, q1))
+    q1_use = -q1 if dot < 0.0 else q1
+    dot = abs(dot)
+    if dot > 0.9995:
+        res = q0 + t * (q1_use - q0)
+        return (res / max(float(np.linalg.norm(res)), 1e-8)).astype(np.float32)
+    theta0 = np.arccos(np.clip(dot, -1.0, 1.0))
+    sin0 = np.sin(theta0)
+    w0 = np.sin((1.0 - t) * theta0) / sin0
+    w1 = np.sin(t * theta0) / sin0
+    return (w0 * q0 + w1 * q1_use).astype(np.float32)
 
 
 def compile_custom_animations(
@@ -192,7 +244,10 @@ def compile_custom_animations(
     custom_clips: List[CustomAnimationClip],
     assets: ManasAssets,
 ) -> List[AnimationClipData]:
-    """Compile user-authored keyframed bone tracks from the Blender-style Animation Editor into glTF AnimationClipData."""
+    """
+    Compile user-authored keyframed bone tracks from Manas Animation Studio into glTF AnimationClipData.
+    Honors per-keyframe interpolation (`smooth` Hermite easing baked at 24fps, `linear`, or `step`).
+    """
     lookup: Dict[str, RigBone] = {}
     for b in bones:
         lookup[b.internal_name] = b
@@ -211,39 +266,69 @@ def compile_custom_animations(
             if bone is None or not track.keyframes:
                 continue
             kfs = sorted(track.keyframes, key=lambda k: k.time)
-            # Ensure at least 2 keyframes for valid glTF linear interpolation
             if len(kfs) == 1:
                 k0 = kfs[0]
                 kfs = [k0, k0.model_copy(update={"time": max(clip.duration, k0.time + 0.1)})]
 
-            times = np.array([float(k.time) for k in kfs], dtype=np.float32)
-            quats = np.array(
-                [euler_xyz_to_quat(np.deg2rad(k.rx), np.deg2rad(k.ry), np.deg2rad(k.rz)) for k in kfs],
-                dtype=np.float32,
-            )
+            has_trans = any(k.tx is not None or k.ty is not None or k.tz is not None for k in kfs)
+            kf_quats = [euler_xyz_to_quat(np.deg2rad(k.rx), np.deg2rad(k.ry), np.deg2rad(k.rz)) for k in kfs]
+            kf_trans = [bone.local_pos + np.array([k.tx or 0.0, k.ty or 0.0, k.tz or 0.0], dtype=np.float32) for k in kfs]
+
+            out_times: List[float] = []
+            out_quats: List[np.ndarray] = []
+            out_trans: List[np.ndarray] = []
+
+            for i in range(len(kfs) - 1):
+                ka, kb = kfs[i], kfs[i + 1]
+                dt = max(float(kb.time - ka.time), 1e-4)
+                interp = getattr(ka, "interpolation", "smooth")
+                if interp == "smooth":
+                    steps = max(2, int(round(dt * 24.0)))
+                    for s in range(steps):
+                        u = s / float(steps)
+                        su = u * u * (3.0 - 2.0 * u)
+                        out_times.append(float(ka.time + u * dt))
+                        out_quats.append(_slerp(kf_quats[i], kf_quats[i + 1], su))
+                        if has_trans:
+                            out_trans.append((1.0 - su) * kf_trans[i] + su * kf_trans[i + 1])
+                elif interp == "step":
+                    out_times.append(float(ka.time))
+                    out_quats.append(kf_quats[i])
+                    if has_trans:
+                        out_trans.append(kf_trans[i])
+                    if dt > 0.01:
+                        out_times.append(float(kb.time - 0.005))
+                        out_quats.append(kf_quats[i])
+                        if has_trans:
+                            out_trans.append(kf_trans[i])
+                else:  # linear
+                    out_times.append(float(ka.time))
+                    out_quats.append(kf_quats[i])
+                    if has_trans:
+                        out_trans.append(kf_trans[i])
+
+            # Final keyframe
+            out_times.append(float(kfs[-1].time))
+            out_quats.append(kf_quats[-1])
+            if has_trans:
+                out_trans.append(kf_trans[-1])
+
+            times_arr = np.asarray(out_times, dtype=np.float32)
             channels.append(
                 AnimationChannelData(
                     bone_index=bone.index,
                     path="rotation",
-                    times=times,
-                    values=_ensure_quat_continuity(quats),
+                    times=times_arr,
+                    values=_ensure_quat_continuity(np.asarray(out_quats, dtype=np.float32)),
                 )
             )
-            if any(k.tx is not None or k.ty is not None or k.tz is not None for k in kfs):
-                trans = np.array(
-                    [
-                        bone.local_pos
-                        + np.array([k.tx or 0.0, k.ty or 0.0, k.tz or 0.0], dtype=np.float32)
-                        for k in kfs
-                    ],
-                    dtype=np.float32,
-                )
+            if has_trans:
                 channels.append(
                     AnimationChannelData(
                         bone_index=bone.index,
                         path="translation",
-                        times=times,
-                        values=trans,
+                        times=times_arr,
+                        values=np.asarray(out_trans, dtype=np.float32),
                     )
                 )
         if channels:

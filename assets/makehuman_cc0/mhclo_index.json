@@ -1,0 +1,386 @@
+[
+  {
+    "asset_id": "mh_sneakers",
+    "category": "footwear",
+    "label": "Sneakers (MakeHuman CC0)",
+    "x_scale": [
+      12839,
+      12860,
+      0.7045
+    ],
+    "y_scale": [
+      12828,
+      12888,
+      0.5875
+    ],
+    "z_scale": [
+      11609,
+      12442,
+      2.539
+    ],
+    "z_depth": 5.0,
+    "verts": 1436,
+    "tris": 2560,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_formal_oxford",
+    "category": "footwear",
+    "label": "Formal Oxfords (MakeHuman CC0)",
+    "x_scale": [
+      12839,
+      12860,
+      0.7045
+    ],
+    "y_scale": [
+      12828,
+      12888,
+      0.5875
+    ],
+    "z_scale": [
+      11609,
+      12442,
+      2.539
+    ],
+    "z_depth": 5.0,
+    "verts": 1596,
+    "tris": 2816,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_boots",
+    "category": "footwear",
+    "label": "Ankle Boots (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.434
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.4098
+    ],
+    "z_scale": [
+      962,
+      5320,
+      2.0001
+    ],
+    "z_depth": 50.0,
+    "verts": 2530,
+    "tris": 4120,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_flats",
+    "category": "footwear",
+    "label": "Slip-On Flats / Jutti (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.398
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.2028
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8441
+    ],
+    "z_depth": 50.0,
+    "verts": 5694,
+    "tris": 8960,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_cloth_shoes",
+    "category": "footwear",
+    "label": "Strap Cloth Shoes (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.398
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.2028
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8441
+    ],
+    "z_depth": 50.0,
+    "verts": 822,
+    "tris": 1004,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_sandals",
+    "category": "footwear",
+    "label": "T-Bar Sandals (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.398
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.2028
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8441
+    ],
+    "z_depth": 50.0,
+    "verts": 566,
+    "tris": 704,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_tshirt",
+    "category": "top",
+    "label": "Tailored T-Shirt (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.434
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.4098
+    ],
+    "z_scale": [
+      962,
+      5320,
+      2.0001
+    ],
+    "z_depth": 50.0,
+    "verts": 1644,
+    "tris": 2700,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_relaxed_tee",
+    "category": "top",
+    "label": "Relaxed Untucked T-Shirt (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.434
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.4098
+    ],
+    "z_scale": [
+      962,
+      5320,
+      2.0001
+    ],
+    "z_depth": 50.0,
+    "verts": 1150,
+    "tris": 2068,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_polo",
+    "category": "top",
+    "label": "Collared Polo Shirt (MakeHuman CC0)",
+    "x_scale": [
+      3924,
+      10589,
+      3.1474
+    ],
+    "y_scale": [
+      1524,
+      4370,
+      5.7236
+    ],
+    "z_scale": [
+      1892,
+      3946,
+      1.9557
+    ],
+    "z_depth": 50.0,
+    "verts": 2574,
+    "tris": 4106,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_sweater",
+    "category": "top",
+    "label": "Long-Sleeve Pullover (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.434
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.4098
+    ],
+    "z_scale": [
+      962,
+      5320,
+      2.0001
+    ],
+    "z_depth": 50.0,
+    "verts": 2511,
+    "tris": 4164,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_bodice",
+    "category": "top",
+    "label": "Fitted Blouse / Bodice (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.398
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.2028
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8441
+    ],
+    "z_depth": 50.0,
+    "verts": 1152,
+    "tris": 1944,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_trousers",
+    "category": "bottom",
+    "label": "Tailored Trousers (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.434
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.4098
+    ],
+    "z_scale": [
+      962,
+      5320,
+      2.0001
+    ],
+    "z_depth": 50.0,
+    "verts": 1593,
+    "tris": 2674,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_jeans",
+    "category": "bottom",
+    "label": "Straight Jeans / Cargo (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.398
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.2028
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8441
+    ],
+    "z_depth": 50.0,
+    "verts": 255,
+    "tris": 392,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_salwar",
+    "category": "bottom",
+    "label": "Billowing Harem / Salwar (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.398
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.2028
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8441
+    ],
+    "z_depth": 50.0,
+    "verts": 7030,
+    "tris": 10912,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_shorts",
+    "category": "bottom",
+    "label": "Tailored Shorts (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.398
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.2028
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8441
+    ],
+    "z_depth": 50.0,
+    "verts": 342,
+    "tris": 500,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_long_skirt",
+    "category": "bottom",
+    "label": "Full Pleated Skirt / Lehenga (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.398
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.2028
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8441
+    ],
+    "z_depth": 50.0,
+    "verts": 3136,
+    "tris": 5848,
+    "license": "CC0"
+  }
+]

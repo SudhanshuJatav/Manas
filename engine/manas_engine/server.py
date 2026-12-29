@@ -1,4 +1,4 @@
-"""FastAPI backend server powering the Manas Desktop Studio & live 3D preview."""
+"""FastAPI backend server powering Manas v3 Desktop Studio, Live 3D Preview, Asset Catalog, and Reusable Animation Library."""
 
 from __future__ import annotations
 
@@ -8,30 +8,56 @@ import os
 import pathlib
 import tempfile
 import zipfile
-from typing import Optional
+from contextlib import asynccontextmanager
+from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .assets import load_assets
 from .batch import generate_batch_crowd
 from .glb_exporter import assemble_character, export_character_package, export_glb_bytes
+from .mhclo_loader import load_mhclo_library, register_user_mhclo
 from .presets import get_presets, randomize_indian_character
-from .schema import BatchSpec, CharacterSpec
+from .schema import BatchSpec, CharacterSpec, CustomAnimationClip
+from .skin_textiles import CLIPART_CATALOG
 
-from contextlib import asynccontextmanager
-from fastapi.staticfiles import StaticFiles
+
+def _resolve_anim_library_dir() -> pathlib.Path:
+    env_dir = os.environ.get("MANAS_ANIM_LIB_DIR")
+    if env_dir:
+        p = pathlib.Path(env_dir)
+    else:
+        p = pathlib.Path(__file__).resolve().parents[2] / "saved_animations"
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        # Test write access (e.g. Cloud Run or read-only bundle falls back to /tmp)
+        probe = p / ".write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return p
+    except Exception:
+        fallback = pathlib.Path(tempfile.gettempdir()) / "manas_saved_animations"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+def _safe_slug(name: str) -> str:
+    clean = "".join(c if (c.isalnum() or c in "_-") else "_" for c in name.strip())
+    return clean or "Manas_Clip"
 
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     load_assets()
+    load_mhclo_library()
     yield
 
 
-app = FastAPI(title="Manas Character Studio Engine", version="1.0.0", lifespan=_lifespan)
+app = FastAPI(title="Manas Character Studio Engine", version="3.0.0", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -46,12 +72,59 @@ app.add_middleware(
 @app.get("/api/health")
 def health():
     assets = load_assets()
+    mh_lib = load_mhclo_library()
     return {
         "status": "ok",
         "app": "Manas",
-        "version": "1.0.0",
+        "version": "3.0.0",
         "targets_loaded": len(assets.targets),
         "bones": len(assets.rig_bones),
+        "mhclo_assets": len(mh_lib),
+    }
+
+
+@app.get("/api/assets/catalog")
+def get_assets_catalog():
+    """Return built-in clip art stamps + bundled/user CC0 MakeHuman `.mhclo` garments & shoes."""
+    mh_lib = load_mhclo_library()
+    mh_items = [
+        {
+            "asset_id": a.asset_id,
+            "category": a.category,
+            "label": a.label,
+            "verts": int(len(a.v_indices)),
+            "tris": int(len(a.indices)),
+        }
+        for a in mh_lib.values()
+    ]
+    return {
+        "cliparts": CLIPART_CATALOG,
+        "mhclo_assets": mh_items,
+    }
+
+
+class MHCloUploadRequest(BaseModel):
+    asset_id: str
+    category: str = "top"
+    label: str = "Custom MakeHuman Garment"
+    mhclo_text: str
+    obj_text: str
+
+
+@app.post("/api/mhclo/upload")
+def upload_mhclo_asset(req: MHCloUploadRequest):
+    """Register any user-provided MakeHuman `.mhclo` + `.obj` garment at runtime."""
+    aid = "user_" + _safe_slug(req.asset_id)
+    try:
+        asset = register_user_mhclo(aid, req.category, req.label, req.mhclo_text, req.obj_text)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid .mhclo/.obj file: {exc}") from exc
+    return {
+        "asset_id": asset.asset_id,
+        "category": asset.category,
+        "label": asset.label,
+        "verts": int(len(asset.v_indices)),
+        "tris": int(len(asset.indices)),
     }
 
 
@@ -81,6 +154,68 @@ def randomize(req: RandomizeRequest):
     return spec.model_dump()
 
 
+# --- Persistent Reusable Animation Library (works across ANY character!) ---
+
+
+@app.get("/api/animations/library")
+def list_saved_animations():
+    lib_dir = _resolve_anim_library_dir()
+    clips: List[dict] = []
+    for p in sorted(lib_dir.glob("*.manas_anim.json")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            clip = CustomAnimationClip.model_validate(data)
+            clips.append(clip.model_dump())
+        except Exception:
+            continue
+    return {"clips": clips}
+
+
+@app.post("/api/animations/library")
+def save_animation_to_library(clip: CustomAnimationClip):
+    lib_dir = _resolve_anim_library_dir()
+    slug = _safe_slug(clip.name)
+    out_path = lib_dir / f"{slug}.manas_anim.json"
+    out_path.write_text(clip.model_dump_json(indent=2), encoding="utf-8")
+    return {"saved": True, "name": clip.name, "file": out_path.name}
+
+
+@app.delete("/api/animations/library/{clip_name}")
+def delete_animation_from_library(clip_name: str):
+    lib_dir = _resolve_anim_library_dir()
+    slug = _safe_slug(clip_name)
+    target = lib_dir / f"{slug}.manas_anim.json"
+    if target.exists():
+        target.unlink()
+        return {"deleted": True, "name": clip_name}
+    # Fallback search by clip.name inside files
+    for p in lib_dir.glob("*.manas_anim.json"):
+        try:
+            if json.loads(p.read_text(encoding="utf-8")).get("name") == clip_name:
+                p.unlink()
+                return {"deleted": True, "name": clip_name}
+        except Exception:
+            continue
+    raise HTTPException(status_code=404, detail=f"Animation '{clip_name}' not found")
+
+
+@app.post("/api/animations/export_library_glb")
+def export_animation_library_glb(spec: CharacterSpec):
+    """Export ONLY skeleton + selected built-in & custom animations as a reusable Godot 4 AnimationLibrary.glb."""
+    assets = load_assets()
+    assembled = assemble_character(spec, assets=assets, for_preview=True)
+    glb = export_glb_bytes(assembled, include_meshes=False, include_animations=True)
+    safe_name = _safe_slug(spec.name)
+    return Response(
+        content=glb,
+        media_type="model/gltf-binary",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_name}_AnimationLibrary.glb"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )
+
+
 @app.post("/api/preview")
 def preview_glb(spec: CharacterSpec):
     """Build live 3D GLB for Three.js viewport with X-Manas-Stats header."""
@@ -104,7 +239,6 @@ class ExportDiskRequest(BaseModel):
 
 @app.post("/api/export/disk")
 def export_to_disk(req: ExportDiskRequest):
-    """Export full Godot-ready package (GLB(s), AnimationLibrary, LODs, JSON spec) directly to a folder."""
     assets = load_assets()
     out_dir = pathlib.Path(req.output_dir).expanduser().resolve()
     res = export_character_package(req.spec, out_dir, assets=assets)
@@ -113,7 +247,6 @@ def export_to_disk(req: ExportDiskRequest):
 
 @app.post("/api/export/download")
 def export_download(spec: CharacterSpec):
-    """Export character package as single .glb (simple) or .zip (if multiple files: LODs / modular / AnimationLibrary)."""
     assets = load_assets()
     with tempfile.TemporaryDirectory(prefix="manas_exp_") as tmp:
         out_dir = pathlib.Path(tmp)
@@ -132,7 +265,6 @@ def export_download(spec: CharacterSpec):
                 },
             )
 
-        # Bundle multiple GLBs + spec.json + Godot helper into a clean ZIP
         bio = io.BytesIO()
         with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for fpath in res["files"]:
@@ -141,7 +273,7 @@ def export_download(spec: CharacterSpec):
             godot_gd = pathlib.Path(__file__).resolve().parents[2] / "godot_addon" / "manas_character_controller.gd"
             if godot_gd.exists():
                 zf.write(godot_gd, arcname="manas_character_controller.gd")
-        safe_name = "".join(c if (c.isalnum() or c in "_-") else "_" for c in spec.name) or "Manas_Character"
+        safe_name = _safe_slug(spec.name)
         return Response(
             content=bio.getvalue(),
             media_type="application/zip",

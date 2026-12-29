@@ -1,6 +1,7 @@
-import type { BatchSpec, CharacterSpec, CharacterStats } from './types';
+import type { AssetsCatalog, BatchSpec, CharacterSpec, CharacterStats, CustomAnimationClip } from './types';
 
 let cachedBaseUrl: string | null = null;
+const LOCAL_ANIM_KEY = 'manas_saved_animations_v3';
 
 export async function getEngineBaseUrl(): Promise<string> {
   if (cachedBaseUrl !== null) return cachedBaseUrl;
@@ -8,13 +9,39 @@ export async function getEngineBaseUrl(): Promise<string> {
     cachedBaseUrl = await window.manasDesktop.getEngineUrl();
     return cachedBaseUrl;
   }
-  // Same-origin when served directly from FastAPI / Cloud Run / localhost:18420
   if (window.location.protocol.startsWith('http') && window.location.port !== '5173') {
     cachedBaseUrl = '';
     return cachedBaseUrl;
   }
   cachedBaseUrl = (import.meta.env.VITE_ENGINE_URL as string) || 'http://127.0.0.1:18420';
   return cachedBaseUrl;
+}
+
+export async function fetchAssetsCatalog(): Promise<AssetsCatalog> {
+  const base = await getEngineBaseUrl();
+  const res = await fetch(`${base}/api/assets/catalog`);
+  if (!res.ok) throw new Error('Failed to load assets catalog');
+  return res.json();
+}
+
+export async function uploadMhcloAsset(payload: {
+  asset_id: string;
+  category: string;
+  label: string;
+  mhclo_text: string;
+  obj_text: string;
+}) {
+  const base = await getEngineBaseUrl();
+  const res = await fetch(`${base}/api/mhclo/upload`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const msg = await res.text();
+    throw new Error(`Upload failed: ${msg}`);
+  }
+  return res.json();
 }
 
 export async function fetchPresets(): Promise<Record<string, CharacterSpec>> {
@@ -59,6 +86,100 @@ export async function fetchPreviewGlb(
   const stats: CharacterStats | null = statsHeader ? JSON.parse(statsHeader) : null;
   const buffer = await res.arrayBuffer();
   return { buffer, stats };
+}
+
+// --- Persistent Reusable Animation Library (Disk API + Browser localStorage Sync) ---
+
+function readLocalSavedAnims(): CustomAnimationClip[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_ANIM_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalSavedAnims(clips: CustomAnimationClip[]) {
+  try {
+    localStorage.setItem(LOCAL_ANIM_KEY, JSON.stringify(clips));
+  } catch {
+    // ignore quota issues
+  }
+}
+
+export async function fetchSavedAnimationLibrary(): Promise<CustomAnimationClip[]> {
+  const local = readLocalSavedAnims();
+  try {
+    const base = await getEngineBaseUrl();
+    const res = await fetch(`${base}/api/animations/library`);
+    if (res.ok) {
+      const data = await res.json();
+      const serverClips: CustomAnimationClip[] = data.clips || [];
+      const merged = new Map<string, CustomAnimationClip>();
+      for (const c of local) merged.set(c.name, c);
+      for (const c of serverClips) merged.set(c.name, c);
+      const list = Array.from(merged.values());
+      writeLocalSavedAnims(list);
+      return list;
+    }
+  } catch {
+    // offline / fallback to localStorage
+  }
+  return local;
+}
+
+export async function saveAnimationToLibrary(clip: CustomAnimationClip): Promise<CustomAnimationClip[]> {
+  const local = readLocalSavedAnims().filter((c) => c.name !== clip.name);
+  const next = [...local, clip];
+  writeLocalSavedAnims(next);
+  try {
+    const base = await getEngineBaseUrl();
+    await fetch(`${base}/api/animations/library`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(clip),
+    });
+  } catch {
+    // already persisted locally
+  }
+  return next;
+}
+
+export async function deleteAnimationFromLibrary(clipName: string): Promise<CustomAnimationClip[]> {
+  const next = readLocalSavedAnims().filter((c) => c.name !== clipName);
+  writeLocalSavedAnims(next);
+  try {
+    const base = await getEngineBaseUrl();
+    await fetch(`${base}/api/animations/library/${encodeURIComponent(clipName)}`, {
+      method: 'DELETE',
+    });
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export async function downloadSharedAnimationLibraryGlb(spec: CharacterSpec): Promise<string> {
+  const base = await getEngineBaseUrl();
+  const res = await fetch(`${base}/api/animations/export_library_glb`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(spec),
+  });
+  if (!res.ok) throw new Error(`AnimationLibrary export failed (${res.status})`);
+  const filename = `${spec.name || 'Manas'}_AnimationLibrary.glb`;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return filename;
 }
 
 export async function exportToDisk(spec: CharacterSpec, output_dir: string) {

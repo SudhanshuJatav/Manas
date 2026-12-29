@@ -1,13 +1,12 @@
 """
-High-resolution, anti-clipping parametric clothing & Saree engine for Manas v2.
-
-Key upgrades:
-- Automatic body-surface clearance enforcement (`_enforce_body_clearance`) via KDTree so
-  clothes & saree drapes NEVER clip through skin on any body shape/weight/belly!
-- Smooth subdivision on Saree skirts, Dhotis, Lungis, and long Kurta flares (no more jagged low-poly!).
-- Deep geometry customization beyond colors: neckline shapes, neck depth, hem length, sleeve length,
-  fit/ease, A-line flare, waist rise, pleat count & depth, and 3 Saree pallu styles
-  (`saree_pallu_pleated`, `saree_pallu_flowing`, `saree_pallu_front`) + width & drop length!
+Manas v3 Hybrid Clothing & Footwear Engine:
+1. Official MakeHuman CC0 artist-modeled `.mhclo` garments & shoes (sneakers, formal oxfords,
+   ankle boots, flats/mojari, T-bar sandals, cloth shoes, T-shirts, polo shirts, sweaters,
+   bodices, tailored trousers, salwar/harem pants, shorts, full pleated skirts) + user-uploaded `.mhclo`!
+2. Razor-straight geometric plane-clipped (`clip_mesh_by_scalar_field`) + hem-solidified
+   (`add_hem_thickness`) parametric Indian garments (Kurta, Sherwani, Nehru Jacket, Saree Blouse,
+   Saree Skirt, Dhoti, Lungi, Pajama, Churidar, Jeans) — ZERO jagged sawtooth edges!
+3. Anatomically contoured Kolhapuri Chappal fitted strictly beneath the morphed foot sole.
 """
 
 from __future__ import annotations
@@ -21,12 +20,14 @@ from scipy.spatial import cKDTree
 from .assets import ManasAssets
 from .mesh_ops import (
     MeshPart,
-    build_parametric_tube,
+    add_hem_thickness,
+    clip_mesh_by_scalar_field,
     compute_smooth_normals,
     extract_submesh_from_makehuman,
     merge_mesh_parts,
     subdivide_mesh_part,
 )
+from .mhclo_loader import fit_mhclo_to_body, load_mhclo_library
 from .schema import CharacterSpec
 
 
@@ -47,7 +48,6 @@ def _body_surface_tree(assets: ManasAssets, verts: np.ndarray):
     body_grp = assets.groups["body"]
     b_idx = body_grp["verts"]
     b_pos = verts[b_idx].astype(np.float32)
-    # Welded body normals
     b_tris = body_grp["tris_v"]
     v_map = np.searchsorted(b_idx, b_tris)
     b_nrm = compute_smooth_normals(b_pos, v_map.astype(np.uint32))
@@ -61,7 +61,7 @@ def _enforce_body_clearance(
     body_nrm: np.ndarray,
     min_clearance: float = 0.011,
 ) -> MeshPart:
-    """Guarantee every garment vertex sits at least `min_clearance` meters outside the actual morphed body skin!"""
+    """Guarantee every garment vertex sits outside the actual morphed body skin."""
     if len(part.positions) == 0:
         return part
     pos = part.positions.copy()
@@ -70,7 +70,6 @@ def _enforce_body_clearance(
     n_b = body_nrm[nn]
     delta = pos - p_b
     signed_d = np.sum(delta * n_b, axis=1)
-    # Push out any vertex inside or too close to the skin surface
     too_close = (signed_d < min_clearance) & (dists < 0.065)
     if np.any(too_close):
         push = (min_clearance - signed_d[too_close])[:, None] * n_b[too_close]
@@ -120,47 +119,43 @@ def _inflate_along_normals(
     )
 
 
-def _cylindrical_uv(positions: np.ndarray, y_min: float, y_max: float) -> np.ndarray:
+def _front_centered_uv(positions: np.ndarray, y_min: float, y_max: float) -> np.ndarray:
+    """
+    Cylindrical UV unwrap where `u = 0.5` is ALWAYS dead-center front (+Z)!
+    This ensures custom clip art & decals placed at `x=0.5, y=0.35` land squarely on the front chest/garment!
+    """
     if len(positions) == 0:
         return np.zeros((0, 2), dtype=np.float32)
     cz = float(np.median(positions[:, 2]))
+    # atan2(x, z - cz): 0 at front (+Z), +pi/2 at left (+X), -pi/2 at right (-X), ±pi at back (-Z)
     angles = np.arctan2(positions[:, 0], positions[:, 2] - cz)
-    u = (angles / (2.0 * np.pi) + 0.5) % 1.0
+    u = np.clip(0.5 + angles / (2.0 * np.pi), 0.0, 1.0)
     v = np.clip((y_max - positions[:, 1]) / max(y_max - y_min, 1e-4), 0.0, 1.0)
     return np.stack([u, v], axis=1).astype(np.float32)
 
 
-def _classify_tights_faces(assets: ManasAssets, verts: np.ndarray):
-    grp = assets.groups["helper_tights"]
-    tris_v = grp["tris_v"]
-    centroids = verts[tris_v].mean(axis=1)
-
+def _classify_tights_info(assets: ManasAssets, verts: np.ndarray):
     neck = _bone_pos(assets, verts, "neck_01", "head")
     pelvis = _bone_pos(assets, verts, "pelvis", "head")
     spine1 = _bone_pos(assets, verts, "spine_01", "head")
     spine2 = _bone_pos(assets, verts, "spine_02", "head")
     spine3 = _bone_pos(assets, verts, "spine_03", "head")
     sh_l = _bone_pos(assets, verts, "upperarm_l", "head")
+    sh_r = _bone_pos(assets, verts, "upperarm_r", "head")
     hand_l = _bone_pos(assets, verts, "hand_l", "head")
+    hand_r = _bone_pos(assets, verts, "hand_r", "head")
     knee_l = _bone_pos(assets, verts, "calf_l", "head")
     ankle_l = _bone_pos(assets, verts, "foot_l", "head")
 
-    b_idx = assets.bone_name_to_idx
-    arm_bones = {
-        b_idx["upperarm_l"], b_idx["upperarm_r"],
-        b_idx["lowerarm_l"], b_idx["lowerarm_r"],
-        b_idx["hand_l"], b_idx["hand_r"],
-    }
-    dom_bone = assets.joints[tris_v[:, 0], 0]
-    is_arm = np.isin(dom_bone, list(arm_bones))
+    dir_l = hand_l - sh_l
+    len_l = max(float(np.linalg.norm(dir_l)), 0.15)
+    dir_l = dir_l / len_l
 
-    arm_dist = np.abs(centroids[:, 0]) - abs(float(sh_l[0]))
-    arm_t = np.clip(arm_dist / max(float(abs(hand_l[0]) - abs(sh_l[0])), 0.12), 0.0, 1.0)
+    dir_r = hand_r - sh_r
+    len_r = max(float(np.linalg.norm(dir_r)), 0.15)
+    dir_r = dir_r / len_r
 
     return {
-        "centroids": centroids,
-        "is_arm": is_arm,
-        "arm_t": arm_t,
         "y_neck": float(neck[1]),
         "y_chest": float(spine3[1]),
         "y_underbust": float(spine2[1]),
@@ -168,8 +163,42 @@ def _classify_tights_faces(assets: ManasAssets, verts: np.ndarray):
         "y_pelvis": float(pelvis[1]),
         "y_knee": float(knee_l[1]),
         "y_ankle": float(ankle_l[1]),
+        "sh_l": sh_l,
+        "sh_r": sh_r,
+        "dir_l": dir_l,
+        "len_l": len_l,
+        "dir_r": dir_r,
+        "len_r": len_r,
         "sh_x": abs(float(sh_l[0])),
     }
+
+
+def _compute_arm_progress(positions: np.ndarray, tinfo: dict) -> np.ndarray:
+    """
+    Smooth per-vertex scalar along the true shoulder -> wrist axis!
+    0.0 at shoulder joint, 1.0 at wrist. Negative on the torso (< 0).
+    Using this as a clipping field cuts sleeves along a razor-clean perpendicular cuff plane!
+    """
+    pos = positions
+    left_side = pos[:, 0] >= 0.0
+    t_arm = np.full(len(pos), -1.0, dtype=np.float32)
+
+    if np.any(left_side):
+        rel_l = pos[left_side] - tinfo["sh_l"]
+        proj_l = np.sum(rel_l * tinfo["dir_l"], axis=1) / tinfo["len_l"]
+        # Only treat vertices above armpit height / outside torso core as arm
+        radial_l = np.linalg.norm(rel_l - (proj_l * tinfo["len_l"])[:, None] * tinfo["dir_l"], axis=1)
+        is_arm_v = (proj_l > -0.04) & (radial_l < 0.14) & (pos[left_side, 1] > tinfo["y_waist"] + 0.02)
+        t_arm[left_side] = np.where(is_arm_v, proj_l, -1.0)
+
+    if np.any(~left_side):
+        rel_r = pos[~left_side] - tinfo["sh_r"]
+        proj_r = np.sum(rel_r * tinfo["dir_r"], axis=1) / tinfo["len_r"]
+        radial_r = np.linalg.norm(rel_r - (proj_r * tinfo["len_r"])[:, None] * tinfo["dir_r"], axis=1)
+        is_arm_v = (proj_r > -0.04) & (radial_r < 0.14) & (pos[~left_side, 1] > tinfo["y_waist"] + 0.02)
+        t_arm[~left_side] = np.where(is_arm_v, proj_r, -1.0)
+
+    return t_arm
 
 
 def _build_top(
@@ -181,17 +210,49 @@ def _build_top(
     body_pos,
     body_nrm,
     morph_deltas_full: Optional[Dict[str, np.ndarray]],
-) -> Tuple[Optional[MeshPart], float, float]:
-    """Build deeply customizable Top (neckline, hem length, sleeves, ease, flare, mandarin collar)."""
+) -> Tuple[Optional[MeshPart], float, float, np.ndarray]:
+    """
+    Build Top garment:
+    - MakeHuman CC0 artist-modeled tops (`tshirt`, `mh_tshirt`, `mh_polo`, `collared_shirt`, `mh_sweater`, `mh_bodice`, or user `.mhclo`)
+    - OR razor-straight plane-clipped + hem-solidified parametric Indian tops (`kurta_long`, `kurta_short`, `sherwani`, `nehru_jacket`, `saree_blouse`, `choli_blouse`).
+    """
     top = spec.clothing.top
+    empty_del = np.zeros((0,), dtype=np.int32)
     if top == "none":
-        return None, 99.0, -1.0
+        return None, 99.0, -1.0, empty_del
 
-    c = tinfo["centroids"]
-    y = c[:, 1]
-    is_arm = tinfo["is_arm"]
-    arm_t = tinfo["arm_t"]
+    mh_lib = load_mhclo_library()
+    mh_map = {
+        "tshirt": "mh_relaxed_tee",
+        "mh_tshirt": "mh_tshirt",
+        "mh_polo": "mh_polo",
+        "collared_shirt": "mh_polo",
+        "mh_sweater": "mh_sweater",
+        "mh_bodice": "mh_bodice",
+    }
+    chosen_mh = spec.clothing.top_custom_mhclo or mh_map.get(top)
+    if chosen_mh and chosen_mh in mh_lib:
+        ease_m = (float(spec.clothing.top_ease) - 0.45) * 0.010
+        part, del_v = fit_mhclo_to_body(
+            mh_lib[chosen_mh],
+            assets,
+            verts,
+            name="Top",
+            material_name="Top",
+            ease_offset_m=ease_m,
+            double_sided=True,
+        )
+        part = _enforce_body_clearance(part, body_tree, body_pos, body_nrm, min_clearance=0.008 + max(0.0, ease_m))
+        # Give clean front-centered UV so clip art decals & Indian textiles map predictably!
+        if len(part.positions) > 0:
+            y_lo = float(part.positions[:, 1].min())
+            y_hi = float(part.positions[:, 1].max())
+            part.uvs = _front_centered_uv(part.positions, y_min=y_lo, y_max=y_hi)
+            sleeve_est = 0.85 if chosen_mh == "mh_sweater" else (0.0 if chosen_mh == "mh_bodice" else 0.38)
+            return part, y_lo, sleeve_est, del_v
+        return part, tinfo["y_pelvis"], 0.35, del_v
 
+    # --- Plane-Clipped, Hem-Solidified Parametric Indian Tops ---
     y_neck = tinfo["y_neck"]
     y_waist = tinfo["y_waist"]
     y_pelvis = tinfo["y_pelvis"]
@@ -200,12 +261,11 @@ def _build_top(
 
     sleeve_len = float(spec.clothing.top_sleeve_length)
     ease = float(spec.clothing.top_ease)
-    hem_t = float(spec.clothing.top_hem_length)  # 0=crop(underbust), 0.4=hip, 0.7=mid-thigh, 1.0=knee
+    hem_t = float(spec.clothing.top_hem_length)
     flare_param = float(spec.clothing.top_flare)
     neck_style = spec.clothing.top_neckline
     neck_depth = float(spec.clothing.top_neck_depth)
 
-    # Map hem_length continuously from crop blouse (y_underbust) down to below knee!
     if top in ("saree_blouse", "choli_blouse"):
         y_hem = y_underbust + 0.03 - hem_t * 0.14
         use_skirt_extension = False
@@ -214,43 +274,23 @@ def _build_top(
     elif top == "nehru_jacket":
         y_hem = y_pelvis - 0.02 - hem_t * 0.10
         use_skirt_extension = False
-        offset = 0.018 + 0.008 * ease
+        offset = 0.017 + 0.008 * ease
         flare = 0.06 * flare_param
         sleeve_len = 0.0
     else:
-        # Full continuous hem slider: 0 -> waist/crop, 0.45 -> hip, 0.75 -> mid-thigh, 1.0 -> knee!
         y_hem = y_waist - hem_t * (y_waist - (y_knee - 0.02))
         use_skirt_extension = y_hem < (y_pelvis - 0.03)
-        offset = (0.015 if top == "sherwani" else 0.011) + 0.011 * ease
+        offset = (0.014 if top == "sherwani" else 0.010) + 0.010 * ease
         flare = (0.05 + 0.22 * flare_param) if use_skirt_extension else 0.04 * flare_param
 
-    # Neckline shaping
-    collar_h = 0.028 if neck_style == "mandarin_collar" else (0.022 if neck_style == "collared_open" else 0.004)
+    collar_h = 0.030 if neck_style == "mandarin_collar" else (0.022 if neck_style == "collared_open" else 0.004)
     y_top_max = y_neck + collar_h
     y_tights_bottom = y_pelvis if use_skirt_extension else y_hem
 
-    # Parametric neckline cutout in front (+Z)
-    abs_x = np.abs(c[:, 0])
-    is_front = c[:, 2] > 0.025
-    d_depth = 0.020 + 0.095 * neck_depth
-    if neck_style == "v_neck":
-        neck_cut = is_front & (y > (y_neck - d_depth * np.clip(1.0 - abs_x / 0.085, 0.0, 1.0))) & (abs_x < 0.085)
-    elif neck_style == "boat_neck":
-        neck_cut = is_front & (y > (y_neck - 0.028 - 0.025 * neck_depth)) & (abs_x < 0.105)
-    elif neck_style == "scoop":
-        neck_cut = is_front & (y > (y_neck - d_depth * np.sqrt(np.clip(1.0 - (abs_x / 0.092) ** 2, 0.0, 1.0)))) & (abs_x < 0.092)
-    elif neck_style == "collared_open":
-        neck_cut = is_front & (y > (y_neck - (0.055 + 0.05 * neck_depth) * np.clip(1.0 - abs_x / 0.055, 0.0, 1.0))) & (abs_x < 0.055)
-    elif neck_style == "mandarin_collar":
-        # Crisp narrow front placket slit
-        neck_cut = is_front & (y > y_neck - 0.02) & (abs_x < 0.022)
-    else:  # round
-        neck_cut = is_front & (y > (y_neck - (0.025 + 0.05 * neck_depth) * np.sqrt(np.clip(1.0 - (abs_x / 0.078) ** 2, 0.0, 1.0)))) & (abs_x < 0.078)
-
-    torso_mask = (~is_arm) & (y >= y_tights_bottom) & (y <= y_top_max) & (~neck_cut)
-    arm_mask = is_arm & (arm_t <= sleeve_len) & (y <= y_top_max) if sleeve_len > 0.03 else np.zeros_like(torso_mask)
-
+    # Extract padded upper region from helper_tights (generous margin so plane-clipping does ALL exact cuts!)
     grp_t = assets.groups["helper_tights"]
+    tc = verts[grp_t["tris_v"]].mean(axis=1)
+    padded_mask = (tc[:, 1] >= y_tights_bottom - 0.12) & (tc[:, 1] <= y_top_max + 0.08)
     upper_part = extract_submesh_from_makehuman(
         name="Top_Upper",
         material_name="Top",
@@ -260,17 +300,53 @@ def _build_top(
         all_weights=assets.weights,
         tris_v=grp_t["tris_v"],
         tris_vt=grp_t["tris_vt"],
-        face_mask=torso_mask | arm_mask,
+        face_mask=padded_mask,
         morph_deltas_full=morph_deltas_full,
         double_sided=True,
     )
-    upper_part = _inflate_along_normals(upper_part, offset_m=offset, radial_flare=flare * 0.35, flare_y_start=y_waist, flare_y_end=y_tights_bottom)
+
+    if len(upper_part.positions) > 0:
+        # 1. Exact razor-straight horizontal bottom hem cut!
+        upper_part = clip_mesh_by_scalar_field(upper_part, upper_part.positions[:, 1], threshold=y_tights_bottom, keep_ge=True)
+        # 2. Exact razor-straight horizontal top collar cut!
+        upper_part = clip_mesh_by_scalar_field(upper_part, upper_part.positions[:, 1], threshold=y_top_max, keep_ge=False)
+        # 3. Exact perpendicular sleeve cuff cut along shoulder -> wrist axis!
+        if len(upper_part.positions) > 0:
+            arm_prog = _compute_arm_progress(upper_part.positions, tinfo)
+            eff_sleeve = max(0.02, sleeve_len) if sleeve_len > 0.03 else -0.01
+            upper_part = clip_mesh_by_scalar_field(upper_part, arm_prog, threshold=eff_sleeve, keep_ge=False)
+        # 4. Exact smooth curved/V neckline cutout!
+        if len(upper_part.positions) > 0:
+            p = upper_part.positions
+            abs_x = np.abs(p[:, 0])
+            front_w = np.clip((p[:, 2] - 0.015) / 0.04, 0.0, 1.0)
+            d_depth = 0.022 + 0.095 * neck_depth
+            if neck_style == "v_neck":
+                y_cut = y_neck - d_depth * np.clip(1.0 - abs_x / 0.085, 0.0, 1.0) * front_w
+            elif neck_style == "boat_neck":
+                y_cut = y_neck - (0.028 + 0.025 * neck_depth) * np.clip(1.0 - (abs_x / 0.115) ** 4, 0.0, 1.0) * front_w
+            elif neck_style == "scoop":
+                y_cut = y_neck - d_depth * np.sqrt(np.clip(1.0 - (abs_x / 0.092) ** 2, 0.0, 1.0)) * front_w
+            elif neck_style == "collared_open":
+                y_cut = y_neck - (0.055 + 0.050 * neck_depth) * np.clip(1.0 - abs_x / 0.055, 0.0, 1.0) * front_w
+            elif neck_style == "mandarin_collar":
+                y_cut = y_neck + collar_h - (collar_h + 0.032) * np.clip(1.0 - abs_x / 0.024, 0.0, 1.0) * front_w
+            else:
+                y_cut = y_neck - (0.026 + 0.048 * neck_depth) * np.sqrt(np.clip(1.0 - (abs_x / 0.080) ** 2, 0.0, 1.0)) * front_w
+            # Keep vertices where y <= y_cut + (1 - front_w)*0.5 (never cut back!)
+            neck_keep_scalar = (y_cut + (1.0 - front_w) * 0.25) - p[:, 1]
+            upper_part = clip_mesh_by_scalar_field(upper_part, neck_keep_scalar, threshold=0.0, keep_ge=True)
+
+        upper_part = _inflate_along_normals(
+            upper_part, offset_m=offset, radial_flare=flare * 0.35, flare_y_start=y_waist, flare_y_end=y_tights_bottom
+        )
+
     parts_to_combine = [upper_part]
 
     if use_skirt_extension:
         grp_s = assets.groups["helper_skirt"]
         sc = verts[grp_s["tris_v"]].mean(axis=1)
-        s_mask = (sc[:, 1] >= y_hem) & (sc[:, 1] <= y_waist + 0.065)
+        s_pad = (sc[:, 1] >= y_hem - 0.14) & (sc[:, 1] <= y_waist + 0.14)
         lower_part = extract_submesh_from_makehuman(
             name="Top_Lower",
             material_name="Top",
@@ -280,26 +356,29 @@ def _build_top(
             all_weights=assets.weights,
             tris_v=grp_s["tris_v"],
             tris_vt=grp_s["tris_vt"],
-            face_mask=s_mask,
+            face_mask=s_pad,
             morph_deltas_full=morph_deltas_full,
             double_sided=True,
         )
-        # Subdivide coarse helper_skirt in mid-poly/high-detail for smooth flowing Kurta/Sherwani hem!
         if spec.style_mode != "stylized_lowpoly" and len(lower_part.indices) > 0:
             lower_part = subdivide_mesh_part(lower_part, smooth_alpha=0.22)
-        lower_part = _inflate_along_normals(lower_part, offset_m=offset + 0.011, radial_flare=flare, flare_y_start=y_waist + 0.05, flare_y_end=y_hem)
         if len(lower_part.positions) > 0:
-            near_hem = lower_part.positions[:, 1] < (y_hem + 0.025)
-            lower_part.positions[near_hem, 1] = np.maximum(lower_part.positions[near_hem, 1], y_hem)
-        parts_to_combine.append(lower_part)
+            # Exact straight horizontal plane-clip at kurta hem and waist join!
+            lower_part = clip_mesh_by_scalar_field(lower_part, lower_part.positions[:, 1], threshold=y_hem, keep_ge=True)
+            lower_part = clip_mesh_by_scalar_field(lower_part, lower_part.positions[:, 1], threshold=y_waist + 0.055, keep_ge=False)
+            lower_part = _inflate_along_normals(
+                lower_part, offset_m=offset + 0.011, radial_flare=flare, flare_y_start=y_waist + 0.05, flare_y_end=y_hem
+            )
+            parts_to_combine.append(lower_part)
 
     merged = merge_mesh_parts(parts_to_combine, name="Top", material_name="Top")
     if len(merged.positions) > 0:
-        # Enforce zero skin clipping!
-        merged = _enforce_body_clearance(merged, body_tree, body_pos, body_nrm, min_clearance=0.010 + 0.008 * ease)
-        merged.uvs = _cylindrical_uv(merged.positions, y_min=y_hem, y_max=y_top_max)
+        merged = _enforce_body_clearance(merged, body_tree, body_pos, body_nrm, min_clearance=0.010 + 0.007 * ease)
+        # Add real 4.5mm folded cloth hem/cuff/collar thickness!
+        merged = add_hem_thickness(merged, thickness_m=0.0045)
+        merged.uvs = _front_centered_uv(merged.positions, y_min=y_hem, y_max=y_top_max)
         merged.double_sided = True
-    return merged, y_hem, sleeve_len
+    return merged, y_hem, sleeve_len, empty_del
 
 
 def _build_bottom(
@@ -311,24 +390,53 @@ def _build_bottom(
     body_pos,
     body_nrm,
     morph_deltas_full: Optional[Dict[str, np.ndarray]],
-) -> Tuple[Optional[MeshPart], float, float]:
+) -> Tuple[Optional[MeshPart], float, float, np.ndarray]:
     """
-    Build smooth, high-res, non-clipping bottoms:
-    Saree Skirt (subdivided with customizable pleat count & depth!), Dhoti, Lungi,
-    Salwar, Churidar, Pajama, Trousers, Jeans, Shorts.
+    Build Bottom garment:
+    - MakeHuman CC0 artist-modeled bottoms (`trousers`, `mh_trousers`, `salwar`, `shorts`, `mh_long_skirt`, or user `.mhclo`)
+    - OR razor-straight plane-clipped + hem-solidified parametric Indian bottoms (`saree_skirt`, `dhoti`, `lungi`, `pajama`, `churidar`, `jeans`).
     """
     bot = spec.clothing.bottom
+    empty_del = np.zeros((0,), dtype=np.int32)
     if bot == "none":
-        return None, -1.0, 99.0
+        return None, -1.0, 99.0, empty_del
 
+    mh_lib = load_mhclo_library()
+    mh_map = {
+        "trousers": "mh_trousers",
+        "mh_trousers": "mh_trousers",
+        "salwar": "mh_salwar",
+        "shorts": "mh_shorts",
+        "mh_long_skirt": "mh_long_skirt",
+    }
+    chosen_mh = spec.clothing.bottom_custom_mhclo or mh_map.get(bot)
+    if chosen_mh and chosen_mh in mh_lib:
+        ease_m = (float(spec.clothing.bottom_ease) - 0.45) * 0.010
+        part, del_v = fit_mhclo_to_body(
+            mh_lib[chosen_mh],
+            assets,
+            verts,
+            name="Bottom",
+            material_name="Bottom",
+            ease_offset_m=ease_m,
+            double_sided=True,
+        )
+        part = _enforce_body_clearance(part, body_tree, body_pos, body_nrm, min_clearance=0.007 + max(0.0, ease_m))
+        if len(part.positions) > 0:
+            y_lo = float(part.positions[:, 1].min())
+            y_hi = float(part.positions[:, 1].max())
+            part.uvs = _front_centered_uv(part.positions, y_min=y_lo, y_max=y_hi)
+            return part, y_hi, y_lo, del_v
+        return part, tinfo["y_waist"], tinfo["y_ankle"], del_v
+
+    # --- Plane-Clipped, Hem-Solidified Parametric Bottoms ---
     y_waist = tinfo["y_waist"]
     y_pelvis = tinfo["y_pelvis"]
-    y_knee = tinfo["y_knee"]
     y_ankle = tinfo["y_ankle"]
 
     ease = float(spec.clothing.bottom_ease)
-    rise = float(spec.clothing.bottom_waist_rise)  # 0=low, 0.55=natural waist, 1=high waist
-    length_t = float(spec.clothing.bottom_length)  # 0.15=shorts -> 1.0=floor/ankle
+    rise = float(spec.clothing.bottom_waist_rise)
+    length_t = float(spec.clothing.bottom_length)
     pleat_n = int(spec.clothing.bottom_pleat_count)
     pleat_d = float(spec.clothing.bottom_pleat_depth)
 
@@ -337,8 +445,8 @@ def _build_bottom(
     if bot in ("dhoti", "lungi", "saree_skirt"):
         grp_s = assets.groups["helper_skirt"]
         sc = verts[grp_s["tris_v"]].mean(axis=1)
-        y_bot = y_waist - length_t * (y_waist - (y_ankle + 0.005))
-        s_mask = (sc[:, 1] >= y_bot) & (sc[:, 1] <= y_top)
+        y_bot = y_waist - length_t * (y_waist - (y_ankle + 0.008))
+        s_pad = (sc[:, 1] >= y_bot - 0.14) & (sc[:, 1] <= y_top + 0.14)
         part = extract_submesh_from_makehuman(
             name="Bottom",
             material_name="Bottom",
@@ -348,62 +456,64 @@ def _build_bottom(
             all_weights=assets.weights,
             tris_v=grp_s["tris_v"],
             tris_vt=grp_s["tris_vt"],
-            face_mask=s_mask,
+            face_mask=s_pad,
             morph_deltas_full=morph_deltas_full,
             double_sided=True,
         )
-        # ALWAYS subdivide Saree/Dhoti/Lungi once (in Mid-Poly & High Detail) so pleats look lush & silky!
         if len(part.indices) > 0:
             if spec.style_mode != "stylized_lowpoly":
                 part = subdivide_mesh_part(part, smooth_alpha=0.25)
+            # Razor-straight horizontal waist and bottom hem cuts!
+            part = clip_mesh_by_scalar_field(part, part.positions[:, 1], threshold=y_bot, keep_ge=True)
+            part = clip_mesh_by_scalar_field(part, part.positions[:, 1], threshold=y_top, keep_ge=False)
 
-            pos = part.positions.copy()
-            cz = float(np.median(pos[:, 2]))
-            angles = np.arctan2(pos[:, 0], pos[:, 2] - cz)
-            t_down = np.clip((y_top - pos[:, 1]) / max(y_top - y_bot, 0.1), 0.0, 1.0)
-            nrm = compute_smooth_normals(pos, part.indices)
+            if len(part.positions) > 0:
+                pos = part.positions.copy()
+                cz = float(np.median(pos[:, 2]))
+                angles = np.arctan2(pos[:, 0], pos[:, 2] - cz)
+                t_down = np.clip((y_top - pos[:, 1]) / max(y_top - y_bot, 0.1), 0.0, 1.0)
+                nrm = compute_smooth_normals(pos, part.indices)
 
-            if bot == "saree_skirt":
-                # Smooth front pleated panel (controllable pleat count & depth!) + graceful floor flare
-                front_weight = np.exp(-((angles / 0.48) ** 2))
-                pleat_freq = max(1, pleat_n) * 4.5
-                pleat_wave = np.sin(angles * pleat_freq) * (0.014 * pleat_d) * front_weight * (0.25 + 0.75 * t_down)
-                pos += nrm * (0.014 + 0.008 * ease + pleat_wave)[:, None]
-                pos[:, 0] *= 1.0 + (0.06 + 0.08 * ease) * t_down
-                pos[:, 2] += (pos[:, 2] - cz) * (0.05 + 0.06 * ease) * t_down
-            elif bot == "dhoti":
-                front_fold = np.exp(-((angles / 0.40) ** 2)) * np.cos(angles * max(1, pleat_n) * 3.5) * (0.014 * pleat_d) * t_down
-                side_billow = np.sin(t_down * np.pi) * (0.018 + 0.014 * ease)
-                pos += nrm * (0.014 + side_billow + front_fold)[:, None]
-            elif bot == "lungi":
-                overlap = np.exp(-(((angles - 0.25) / 0.14) ** 2)) * 0.009
-                pos += nrm * (0.014 + 0.009 * ease + overlap)[:, None]
+                if bot == "saree_skirt":
+                    front_weight = np.exp(-((angles / 0.48) ** 2))
+                    pleat_freq = max(1, pleat_n) * 4.5
+                    pleat_wave = np.sin(angles * pleat_freq) * (0.014 * pleat_d) * front_weight * (0.25 + 0.75 * t_down)
+                    pos += nrm * (0.014 + 0.008 * ease + pleat_wave)[:, None]
+                    pos[:, 0] *= 1.0 + (0.06 + 0.08 * ease) * t_down
+                    pos[:, 2] += (pos[:, 2] - cz) * (0.05 + 0.06 * ease) * t_down
+                elif bot == "dhoti":
+                    front_fold = np.exp(-((angles / 0.40) ** 2)) * np.cos(angles * max(1, pleat_n) * 3.5) * (0.014 * pleat_d) * t_down
+                    side_billow = np.sin(t_down * np.pi) * (0.018 + 0.014 * ease)
+                    pos += nrm * (0.014 + side_billow + front_fold)[:, None]
+                elif bot == "lungi":
+                    overlap = np.exp(-(((angles - 0.25) / 0.14) ** 2)) * 0.009
+                    pos += nrm * (0.014 + 0.009 * ease + overlap)[:, None]
 
-            near_bot = pos[:, 1] < (y_bot + 0.020)
-            pos[near_bot, 1] = np.maximum(pos[near_bot, 1], y_bot)
+                part.positions = pos.astype(np.float32)
+                part = _enforce_body_clearance(part, body_tree, body_pos, body_nrm, min_clearance=0.012)
+                part = add_hem_thickness(part, thickness_m=0.0045)
+                part.uvs = _front_centered_uv(part.positions, y_min=y_bot, y_max=y_top)
+                part.double_sided = True
+        return part, y_top, y_bot, empty_del
 
-            part.positions = pos.astype(np.float32)
-            part = _enforce_body_clearance(part, body_tree, body_pos, body_nrm, min_clearance=0.012)
-            part.uvs = _cylindrical_uv(part.positions, y_min=y_bot, y_max=y_top)
-            part.double_sided = True
-        return part, y_top, y_bot
-
-    # Fitted / tailored trousers from helper_tights
-    c = tinfo["centroids"]
-    y = c[:, 1]
-    is_arm = tinfo["is_arm"]
-    tuck_under = 0.028 if spec.clothing.top in ("kurta_long", "sherwani", "kurta_short") else 0.0
+    # Fitted / tailored parametric trousers (jeans, pajama, churidar) with exact plane-clipped cuffs!
+    tuck_under = 0.025 if spec.clothing.top in ("kurta_long", "sherwani", "kurta_short") else 0.0
     y_top_eff = y_top - tuck_under
+    y_bot = y_waist - length_t * (y_waist - (y_ankle + 0.012))
+    offset = (0.008 if bot in ("jeans", "churidar") else 0.011) + 0.009 * ease
 
-    if bot == "shorts":
-        y_bot = y_knee + 0.06
-        offset = 0.009 + 0.008 * ease
-    else:
-        y_bot = y_waist - length_t * (y_waist - (y_ankle + 0.008))
-        offset = (0.008 if bot in ("jeans", "churidar") else 0.011) + 0.009 * ease
-
-    b_mask = (~is_arm) & (y >= y_bot) & (y <= y_top_eff)
     grp_t = assets.groups["helper_tights"]
+    tc = verts[grp_t["tris_v"]].mean(axis=1)
+    # Exclude arms cleanly via dominant bone
+    b_idx = assets.bone_name_to_idx
+    arm_bones = {
+        b_idx["upperarm_l"], b_idx["upperarm_r"],
+        b_idx["lowerarm_l"], b_idx["lowerarm_r"],
+        b_idx["hand_l"], b_idx["hand_r"],
+    }
+    is_arm = np.isin(assets.joints[grp_t["tris_v"][:, 0], 0], list(arm_bones))
+    b_pad = (~is_arm) & (tc[:, 1] >= y_bot - 0.12) & (tc[:, 1] <= y_top_eff + 0.12)
+
     part = extract_submesh_from_makehuman(
         name="Bottom",
         material_name="Bottom",
@@ -413,41 +523,37 @@ def _build_bottom(
         all_weights=assets.weights,
         tris_v=grp_t["tris_v"],
         tris_vt=grp_t["tris_vt"],
-        face_mask=b_mask,
+        face_mask=b_pad,
         morph_deltas_full=morph_deltas_full,
         double_sided=True,
     )
     if len(part.positions) > 0:
-        pos = part.positions.copy()
-        nrm = compute_smooth_normals(pos, part.indices)
-        t_leg = np.clip((y_pelvis - pos[:, 1]) / max(y_pelvis - y_bot, 0.1), 0.0, 1.0)
+        # Exact razor-straight waistband and ankle cuff cuts!
+        part = clip_mesh_by_scalar_field(part, part.positions[:, 1], threshold=y_bot, keep_ge=True)
+        part = clip_mesh_by_scalar_field(part, part.positions[:, 1], threshold=y_top_eff, keep_ge=False)
 
-        if bot == "salwar":
-            billow = np.sin(t_leg * np.pi) * (0.024 + 0.018 * ease)
-            pos += nrm * (offset + billow)[:, None]
-        elif bot == "churidar":
-            gather = np.where(t_leg > 0.70, np.sin(t_leg * 65.0) * 0.0045 + 0.003, 0.0)
-            pos += nrm * (offset + gather)[:, None]
-        else:
-            pos += nrm * float(offset)
+        if len(part.positions) > 0:
+            pos = part.positions.copy()
+            nrm = compute_smooth_normals(pos, part.indices)
+            t_leg = np.clip((y_pelvis - pos[:, 1]) / max(y_pelvis - y_bot, 0.1), 0.0, 1.0)
+            if bot == "churidar":
+                gather = np.where(t_leg > 0.70, np.sin(t_leg * 65.0) * 0.0045 + 0.003, 0.0)
+                pos += nrm * (offset + gather)[:, None]
+            else:
+                pos += nrm * float(offset)
+            part.positions = pos.astype(np.float32)
+            part = _enforce_body_clearance(part, body_tree, body_pos, body_nrm, min_clearance=0.009)
+            part = add_hem_thickness(part, thickness_m=0.0045)
+            part.uvs = _front_centered_uv(part.positions, y_min=y_bot, y_max=y_top_eff)
+            part.double_sided = True
 
-        near_bot = pos[:, 1] < (y_bot + 0.020)
-        pos[near_bot, 1] = np.maximum(pos[near_bot, 1], y_bot)
-
-        part.positions = pos.astype(np.float32)
-        part = _enforce_body_clearance(part, body_tree, body_pos, body_nrm, min_clearance=0.009)
-        part.uvs = _cylindrical_uv(part.positions, y_min=y_bot, y_max=y_top_eff)
-        part.double_sided = True
-
-    return part, y_top_eff, y_bot
+    return part, y_top_eff, y_bot, empty_del
 
 
 def _catmull_rom_resample(pts: np.ndarray, n_samples: int) -> np.ndarray:
-    """Smooth Catmull-Rom spline resampling for silky cloth drape curves."""
     n = len(pts)
     if n < 2:
         return pts
-    # Pad endpoints
     p = np.vstack([pts[0] * 2 - pts[1], pts, pts[-1] * 2 - pts[-2]])
     out = []
     segs = n - 1
@@ -482,7 +588,6 @@ def _build_smooth_drape_ribbon(
     body_pos: np.ndarray,
     body_nrm: np.ndarray,
 ) -> MeshPart:
-    """Build a silky-smooth Catmull-Rom cloth drape projected cleanly outside the body mesh (ZERO clipping!)."""
     spine = _catmull_rom_resample(ctrl_pts, n_len_samples)
     t_ctrl = np.linspace(0.0, 1.0, len(ctrl_pts))
     t_samp = np.linspace(0.0, 1.0, n_len_samples)
@@ -492,7 +597,6 @@ def _build_smooth_drape_ribbon(
     nh_len = np.linalg.norm(nhints, axis=1, keepdims=True)
     nhints /= np.where(nh_len < 1e-6, 1.0, nh_len)
 
-    # Map bone weights smoothly along length
     j_arr = np.zeros((n_len_samples, 4), dtype=np.uint8)
     w_arr = np.zeros((n_len_samples, 4), dtype=np.float32)
     for i, ts in enumerate(t_samp):
@@ -554,7 +658,6 @@ def _build_smooth_drape_ribbon(
         weights=np.asarray(weights, dtype=np.float32),
         double_sided=True,
     )
-    # Guarantee ZERO chest/shoulder/back clipping!
     return _enforce_body_clearance(part, body_tree, body_pos, body_nrm, min_clearance=0.022)
 
 
@@ -567,7 +670,6 @@ def _build_drape(
     body_nrm,
     next_spring_bone_idx: int,
 ) -> Tuple[Optional[MeshPart], Dict[str, List[Tuple[str, np.ndarray]]]]:
-    """Build customizable Saree Pallu (3 styles!), Dupatta, Gamcha, or Shawl with spring bones."""
     drape = spec.clothing.drape
     if drape == "none":
         return None, {}
@@ -645,7 +747,6 @@ def _build_drape(
         return part, spring_chains
 
     elif drape == "saree_pallu_front":
-        # Classic Seedha / Gujarati Front Pallu: sweeps up the back -> over RIGHT shoulder -> fans across front!
         ctrl = np.array(
             [
                 [x_sh_l * 0.90, pelvis[1] + 0.01, z_back * 0.72],
@@ -767,12 +868,12 @@ def _build_drape(
         return part, spring_chains
 
 
-def _build_footwear(assets: ManasAssets, verts: np.ndarray, spec: CharacterSpec) -> Optional[MeshPart]:
-    """Build cleanly proportioned, non-squashing footwear fitted accurately around the real morphed feet!"""
-    fw = spec.clothing.footwear
-    if fw == "barefoot":
-        return None
-
+def _build_kolhapuri_chappal(assets: ManasAssets, verts: np.ndarray) -> Optional[MeshPart]:
+    """
+    Anatomical Kolhapuri Chappal sculpted directly from the morphed foot bottom contour!
+    Flat beveled leather sole sits strictly UNDER the foot (`y_sole - 0.009` to `y_sole + 0.001`),
+    with a crisp contoured forefoot leather band arching cleanly over the instep — NEVER covers or crushes toes!
+    """
     b_idx = assets.bone_name_to_idx
     body_v = verts[assets.groups["body"]["verts"]]
     parts: List[MeshPart] = []
@@ -782,77 +883,195 @@ def _build_footwear(assets: ManasAssets, verts: np.ndarray, spec: CharacterSpec)
         ball_h = _bone_pos(assets, verts, f"ball_{side}", "head")
         sign = 1.0 if side == "l" else -1.0
         foot_pts = body_v[(body_v[:, 1] < foot_h[1] + 0.015) & (body_v[:, 0] * sign > 0.01)]
-        if len(foot_pts) == 0:
+        if len(foot_pts) < 20:
             continue
 
-        x_center = float(np.mean(foot_pts[:, 0]))
-        half_w = max(0.040, float((foot_pts[:, 0].max() - foot_pts[:, 0].min()) * 0.54))
-        z_heel = float(foot_pts[:, 2].min()) - 0.010
-        z_toe = float(foot_pts[:, 2].max()) + (0.024 if fw == "mojari" else 0.014)
         y_sole = float(foot_pts[:, 1].min())
-        foot_h_max = float(np.percentile(foot_pts[:, 1], 95))
-
+        z_heel = float(foot_pts[:, 2].min()) - 0.006
+        z_toe = float(foot_pts[:, 2].max()) + 0.008
         fb = b_idx[f"foot_{side}"]
         bb = b_idx[f"ball_{side}"]
 
-        if fw == "chappal":
-            # Flat anatomical sole sitting cleanly UNDER the foot + leather instep band
-            centers = np.array(
-                [
-                    [x_center, y_sole + 0.004, z_heel],
-                    [x_center, y_sole + 0.004, (z_heel + ball_h[2]) * 0.5],
-                    [x_center, y_sole + 0.004, ball_h[2]],
-                    [x_center, y_sole + 0.005, z_toe],
-                ],
-                dtype=np.float32,
-            )
-            rx = np.array([half_w * 0.80, half_w * 0.90, half_w * 1.04, half_w * 0.78], dtype=np.float32)
-            rz = np.array([0.006, 0.006, 0.006, 0.005], dtype=np.float32)
-            jb = np.array([[fb, 0, 0, 0], [fb, 0, 0, 0], [fb, bb, 0, 0], [bb, 0, 0, 0]], dtype=np.uint8)
-            wb = np.array([[1, 0, 0, 0], [1, 0, 0, 0], [0.5, 0.5, 0, 0], [1, 0, 0, 0]], dtype=np.float32)
-            parts.append(build_parametric_tube(f"Chappal_Sole_{side}", "Footwear", centers, rx, rz, 10, jb, wb, cap_start=True, cap_end=True))
+        # Sample exact foot silhouette width along Z slices from heel to toe!
+        n_slices = 14
+        z_slices = np.linspace(z_heel, z_toe, n_slices)
+        left_x, right_x, mid_x = [], [], []
+        for zs in z_slices:
+            band = foot_pts[np.abs(foot_pts[:, 2] - zs) < 0.022]
+            if len(band) >= 3:
+                x_min = float(np.percentile(band[:, 0], 3)) - 0.004
+                x_max = float(np.percentile(band[:, 0], 97)) + 0.004
+            else:
+                xc = float(np.mean(foot_pts[:, 0]))
+                x_min, x_max = xc - 0.026, xc + 0.026
+            left_x.append(x_min)
+            right_x.append(x_max)
+            mid_x.append(0.5 * (x_min + x_max))
 
-            strap_y = max(y_sole + 0.044, foot_h_max * 0.82)
-            strap_c = np.array(
-                [
-                    [x_center - half_w * 0.96, y_sole + 0.010, ball_h[2] - 0.022],
-                    [x_center, strap_y + 0.006, ball_h[2] - 0.006],
-                    [x_center + half_w * 0.96, y_sole + 0.010, ball_h[2] - 0.022],
-                ],
-                dtype=np.float32,
+        # Build crisp beveled footbed slab (top surface at y_sole, bottom at y_sole - 0.009)
+        sole_thick = 0.009
+        n_ring = 2 * n_slices - 2  # perimeter around sole
+        perim_xz: List[Tuple[float, float]] = []
+        # Heel -> toe along outer edge, then toe -> heel along inner edge
+        for i in range(n_slices):
+            perim_xz.append((right_x[i], float(z_slices[i])))
+        for i in range(n_slices - 2, 0, -1):
+            perim_xz.append((left_x[i], float(z_slices[i])))
+
+        m = len(perim_xz)
+        positions, uvs, joints, weights, tris = [], [], [], [], []
+        # Top perimeter (0..m-1), Bottom perimeter (m..2m-1), Top center (2m), Bottom center (2m+1)
+        for ring_i, y_val in enumerate([y_sole + 0.001, y_sole - sole_thick]):
+            for px, pz in perim_xz:
+                positions.append([px, y_val, pz])
+                u = (pz - z_heel) / max(z_toe - z_heel, 0.05)
+                uvs.append([u, 0.25 if ring_i == 0 else 0.75])
+                if pz > ball_h[2] - 0.01:
+                    joints.append([bb, fb, 0, 0])
+                    weights.append([0.75, 0.25, 0.0, 0.0])
+                else:
+                    joints.append([fb, 0, 0, 0])
+                    weights.append([1.0, 0.0, 0.0, 0.0])
+
+        cx_m = float(np.mean(mid_x))
+        cz_m = 0.5 * (z_heel + z_toe)
+        top_c = len(positions)
+        positions.append([cx_m, y_sole + 0.001, cz_m])
+        uvs.append([0.5, 0.25])
+        joints.append([fb, bb, 0, 0])
+        weights.append([0.6, 0.4, 0.0, 0.0])
+
+        bot_c = len(positions)
+        positions.append([cx_m, y_sole - sole_thick, cz_m])
+        uvs.append([0.5, 0.75])
+        joints.append([fb, bb, 0, 0])
+        weights.append([0.6, 0.4, 0.0, 0.0])
+
+        for i in range(m):
+            j = (i + 1) % m
+            # Side wall
+            tris.append([i, j, m + j])
+            tris.append([i, m + j, m + i])
+            # Top cap
+            tris.append([top_c, j, i])
+            # Bottom cap
+            tris.append([bot_c, m + i, m + j])
+
+        p_arr = np.asarray(positions, dtype=np.float32)
+        t_arr = np.asarray(tris, dtype=np.uint32)
+        parts.append(
+            MeshPart(
+                name=f"Chappal_Sole_{side}",
+                material_name="Footwear",
+                positions=p_arr,
+                normals=compute_smooth_normals(p_arr, t_arr),
+                uvs=np.asarray(uvs, dtype=np.float32),
+                indices=t_arr,
+                joints=np.asarray(joints, dtype=np.uint8),
+                weights=np.asarray(weights, dtype=np.float32),
+                double_sided=True,
             )
-            parts.append(
-                build_parametric_tube(
-                    f"Chappal_Strap_{side}", "Footwear", strap_c,
-                    np.array([0.009, 0.012, 0.009], dtype=np.float32),
-                    np.array([0.005, 0.005, 0.005], dtype=np.float32),
-                    6, np.array([fb, fb, fb], dtype=np.uint8), cap_start=True, cap_end=True,
-                )
+        )
+
+        # Crisp arched leather forefoot strap sitting cleanly OVER the instep!
+        z_strap_c = float(ball_h[2]) - 0.018
+        strap_band = foot_pts[(foot_pts[:, 2] > z_strap_c - 0.026) & (foot_pts[:, 2] < z_strap_c + 0.026)]
+        if len(strap_band) >= 6:
+            sx_min = float(np.percentile(strap_band[:, 0], 2)) - 0.004
+            sx_max = float(np.percentile(strap_band[:, 0], 98)) + 0.004
+            sy_top = float(np.percentile(strap_band[:, 1], 99)) + 0.006
+            n_u = 12
+            n_v = 4
+            s_pos, s_uv, s_j, s_w, s_tri = [], [], [], [], []
+            for iv in range(n_v):
+                vz = z_strap_c + ((iv / (n_v - 1)) - 0.5) * 0.044
+                for iu in range(n_u):
+                    u = iu / (n_u - 1)
+                    ang = u * np.pi
+                    x_s = 0.5 * (sx_min + sx_max) - 0.5 * (sx_max - sx_min) * np.cos(ang)
+                    y_s = y_sole + (sy_top - y_sole) * (np.sin(ang) ** 0.72)
+                    s_pos.append([x_s, y_s, vz])
+                    s_uv.append([u, iv / (n_v - 1)])
+                    s_j.append([fb, bb, 0, 0])
+                    s_w.append([0.65, 0.35, 0.0, 0.0])
+            for iv in range(n_v - 1):
+                for iu in range(n_u - 1):
+                    a = iv * n_u + iu
+                    b = a + 1
+                    c = (iv + 1) * n_u + iu
+                    d = c + 1
+                    s_tri.append([a, b, c])
+                    s_tri.append([b, d, c])
+            sp = np.asarray(s_pos, dtype=np.float32)
+            st = np.asarray(s_tri, dtype=np.uint32)
+            strap_part = MeshPart(
+                name=f"Chappal_Strap_{side}",
+                material_name="Footwear",
+                positions=sp,
+                normals=compute_smooth_normals(sp, st),
+                uvs=np.asarray(s_uv, dtype=np.float32),
+                indices=st,
+                joints=np.asarray(s_j, dtype=np.uint8),
+                weights=np.asarray(s_w, dtype=np.float32),
+                double_sided=True,
             )
-        else:
-            # Roomy sculpted shoe wrapping cleanly OUTSIDE the full foot height (never squashed!)
-            shoe_h = max(0.044, (foot_h_max - y_sole) * 0.62)
-            toe_lift = 0.024 if fw == "mojari" else 0.006
-            toe_w = half_w * (0.45 if fw == "mojari" else (0.90 if fw == "sneakers" else 0.72))
-            centers = np.array(
-                [
-                    [x_center, y_sole + shoe_h * 0.95, z_heel],
-                    [x_center, y_sole + shoe_h * 0.98, (z_heel + ball_h[2]) * 0.5],
-                    [x_center, y_sole + shoe_h * 0.78, ball_h[2]],
-                    [x_center, y_sole + shoe_h * 0.52, (ball_h[2] + z_toe) * 0.5],
-                    [x_center, y_sole + shoe_h * 0.36 + toe_lift, z_toe],
-                ],
-                dtype=np.float32,
-            )
-            rx = np.array([half_w * 0.92, half_w * 1.04, half_w * 1.12, half_w * 0.96, toe_w], dtype=np.float32)
-            rz = np.array([shoe_h * 0.95, shoe_h * 0.98, shoe_h * 0.78, shoe_h * 0.54, shoe_h * 0.34], dtype=np.float32)
-            jb = np.array([[fb, 0, 0, 0], [fb, 0, 0, 0], [fb, bb, 0, 0], [bb, fb, 0, 0], [bb, 0, 0, 0]], dtype=np.uint8)
-            wb = np.array([[1, 0, 0, 0], [1, 0, 0, 0], [0.55, 0.45, 0, 0], [0.75, 0.25, 0, 0], [1, 0, 0, 0]], dtype=np.float32)
-            parts.append(build_parametric_tube(f"Shoe_{side}", "Footwear", centers, rx, rz, 12, jb, wb, cap_start=True, cap_end=True))
+            parts.append(add_hem_thickness(strap_part, thickness_m=0.003))
 
     if not parts:
         return None
     return merge_mesh_parts(parts, name="Footwear", material_name="Footwear")
+
+
+def _build_footwear(
+    assets: ManasAssets, verts: np.ndarray, spec: CharacterSpec
+) -> Tuple[Optional[MeshPart], np.ndarray]:
+    """
+    Build real artist-modeled MakeHuman CC0 shoes (sneakers, formal oxfords, boots,
+    slip-on flats/mojari, strap cloth shoes, T-bar sandals) OR contoured Kolhapuri chappal!
+    """
+    fw = spec.clothing.footwear
+    empty_del = np.zeros((0,), dtype=np.int32)
+    if fw == "barefoot":
+        return None, empty_del
+
+    mh_lib = load_mhclo_library()
+    fw_mh_map = {
+        "sneakers": "mh_sneakers",
+        "formal_shoes": "mh_formal_oxford",
+        "boots": "mh_boots",
+        "mojari": "mh_flats",
+        "cloth_shoes": "mh_cloth_shoes",
+        "sandals": "mh_sandals",
+    }
+    chosen_mh = spec.clothing.footwear_custom_mhclo or fw_mh_map.get(fw)
+    if chosen_mh and chosen_mh in mh_lib:
+        part, del_v = fit_mhclo_to_body(
+            mh_lib[chosen_mh],
+            assets,
+            verts,
+            name="Footwear",
+            material_name="Footwear",
+            ease_offset_m=0.001,
+            double_sided=True,
+        )
+        # Keep footwear resting cleanly on ground (y >= 0.0) without clipping floor!
+        if len(part.positions) > 0:
+            min_y = float(part.positions[:, 1].min())
+            if min_y < -0.001:
+                part.positions[:, 1] -= min_y
+                part.normals = compute_smooth_normals(part.positions, part.indices)
+            if fw == "sneakers":
+                # Map V cleanly from true 3D height so the rubber sole accent sits strictly on the bottom 18mm sole!
+                y0 = float(part.positions[:, 1].min())
+                y1 = float(part.positions[:, 1].max())
+                v_h = 1.0 - np.clip((part.positions[:, 1] - y0) / max(y1 - y0, 0.05), 0.0, 1.0)
+                part.uvs[:, 1] = v_h.astype(np.float32)
+        return part, del_v
+
+    if fw == "chappal":
+        return _build_kolhapuri_chappal(assets, verts), empty_del
+
+    return None, empty_del
 
 
 def build_clothing(
@@ -862,31 +1081,44 @@ def build_clothing(
     morph_deltas_full: Optional[Dict[str, np.ndarray]] = None,
     next_spring_bone_idx: int = 53,
 ) -> ClothingBuildResult:
-    """Build all enabled clothing, saree/drapes, and footwear with anti-clipping body clearance."""
-    tinfo = _classify_tights_faces(assets, verts)
+    """Build all enabled clothing, saree/drapes, and real CC0 MakeHuman footwear."""
+    tinfo = _classify_tights_info(assets, verts)
     body_tree, body_pos, body_nrm = _body_surface_tree(assets, verts)
 
     parts: List[MeshPart] = []
     spring_chains: Dict[str, List[Tuple[str, np.ndarray]]] = {}
+    mh_delete_verts: List[np.ndarray] = []
 
-    top_part, top_y_hem, top_sleeve_t = _build_top(assets, verts, spec, tinfo, body_tree, body_pos, body_nrm, morph_deltas_full)
+    top_part, top_y_hem, top_sleeve_t, top_del = _build_top(
+        assets, verts, spec, tinfo, body_tree, body_pos, body_nrm, morph_deltas_full
+    )
     if top_part is not None and len(top_part.positions) > 0:
         parts.append(top_part)
+        if len(top_del) > 0:
+            mh_delete_verts.append(top_del)
 
-    bot_part, bot_y_top, bot_y_bot = _build_bottom(assets, verts, spec, tinfo, body_tree, body_pos, body_nrm, morph_deltas_full)
+    bot_part, bot_y_top, bot_y_bot, bot_del = _build_bottom(
+        assets, verts, spec, tinfo, body_tree, body_pos, body_nrm, morph_deltas_full
+    )
     if bot_part is not None and len(bot_part.positions) > 0:
         parts.append(bot_part)
+        if len(bot_del) > 0:
+            mh_delete_verts.append(bot_del)
 
-    drape_part, d_springs = _build_drape(assets, verts, spec, body_tree, body_pos, body_nrm, next_spring_bone_idx)
+    drape_part, d_springs = _build_drape(
+        assets, verts, spec, body_tree, body_pos, body_nrm, next_spring_bone_idx
+    )
     if drape_part is not None and len(drape_part.positions) > 0:
         parts.append(drape_part)
         spring_chains.update(d_springs)
 
-    fw_part = _build_footwear(assets, verts, spec)
+    fw_part, fw_del = _build_footwear(assets, verts, spec)
     if fw_part is not None and len(fw_part.positions) > 0:
         parts.append(fw_part)
+        if len(fw_del) > 0:
+            mh_delete_verts.append(fw_del)
 
-    # Conservative hidden-body face culling (NEVER cull hands/fingers or visible ankles/feet!)
+    # Conservative hidden-body face culling (NEVER cull hands/fingers or visible ankles/toes!)
     body_tris = assets.groups["body"]["tris_v"]
     body_c = verts[body_tris].mean(axis=1)
     by = body_c[:, 1]
@@ -905,6 +1137,15 @@ def build_clothing(
         is_arm = np.isin(dom_b, list(arm_bones))
         is_foot = np.isin(dom_b, list(foot_bones))
 
+        # Honor explicit MakeHuman .mhclo delete_verts safely (only when ALL 3 vertices of a body triangle are in delete_verts and never hands!)
+        if mh_delete_verts:
+            del_mask_v = np.zeros(len(verts), dtype=bool)
+            for dv in mh_delete_verts:
+                valid_dv = dv[(dv >= 0) & (dv < len(verts))]
+                del_mask_v[valid_dv] = True
+            tri_del = del_mask_v[body_tris[:, 0]] & del_mask_v[body_tris[:, 1]] & del_mask_v[body_tris[:, 2]]
+            hidden |= tri_del & (~is_hand)
+
         if spec.clothing.top != "none":
             y_top_safe = tinfo["y_neck"] - 0.11
             y_bot_safe = top_y_hem + 0.055
@@ -922,9 +1163,9 @@ def build_clothing(
             if y_top_safe > y_bot_safe:
                 hidden |= (~is_arm) & (~is_hand) & (~is_foot) & (by >= y_bot_safe) & (by <= y_top_safe)
 
-        # Only cull toes/lower-sole strictly inside enclosed shoes (never cull ankles!)
-        if spec.clothing.footwear in ("mojari", "sneakers", "formal_shoes"):
-            foot_y = float(_bone_pos(assets, verts, "foot_l", "head")[1]) - 0.030
+        # For enclosed shoes, cull only toes/lower foot inside the shoe box
+        if spec.clothing.footwear in ("sneakers", "formal_shoes", "boots"):
+            foot_y = float(_bone_pos(assets, verts, "foot_l", "head")[1]) - 0.025
             hidden |= is_foot & (by < foot_y)
 
     return ClothingBuildResult(parts=parts, hidden_body_face_mask=hidden, spring_chains=spring_chains)
