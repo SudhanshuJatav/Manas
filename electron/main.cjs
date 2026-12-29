@@ -1,22 +1,51 @@
 const { app, BrowserWindow, dialog, ipcMain, Menu, shell } = require('electron');
 const path = require('path');
-const { spawn } = require('child_process');
+const fs = require('fs');
+const net = require('net');
+const { spawn, execSync } = require('child_process');
 const http = require('http');
 
-const ENGINE_PORT = process.env.MANAS_ENGINE_PORT || '18420';
-const ENGINE_URL = `http://127.0.0.1:${ENGINE_PORT}`;
+let enginePort = parseInt(process.env.MANAS_ENGINE_PORT || '18420', 10);
+let engineUrl = `http://127.0.0.1:${enginePort}`;
 let engineProc = null;
 let mainWindow = null;
+
+function findFreePort(preferred) {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once('error', () => {
+      const srv2 = net.createServer();
+      srv2.listen(0, '127.0.0.1', () => {
+        const port = srv2.address().port;
+        srv2.close(() => resolve(port));
+      });
+    });
+    srv.listen(preferred, '127.0.0.1', () => {
+      srv.close(() => resolve(preferred));
+    });
+  });
+}
 
 function resolvePaths() {
   const isPackaged = app.isPackaged;
   const baseDir = isPackaged ? process.resourcesPath : path.resolve(__dirname, '..');
+  const binName = process.platform === 'win32' ? 'manas-engine.exe' : 'manas-engine';
+
+  // Check bundled PyInstaller binary first (zero-Python standalone mode!)
+  const bundledBinCandidates = [
+    path.join(baseDir, 'bin', 'manas-engine', binName),
+    path.join(baseDir, 'bin', binName),
+    path.join(baseDir, 'engine-bin', 'manas-engine', binName),
+  ];
+  const bundledBin = bundledBinCandidates.find((p) => fs.existsSync(p)) || null;
+
   return {
+    baseDir,
+    bundledBin,
     engineDir: path.join(baseDir, 'engine'),
     assetDir: path.join(baseDir, 'assets', 'makehuman_cc0'),
-    uiIndex: isPackaged
-      ? path.join(__dirname, '..', 'app', 'dist', 'index.html')
-      : path.join(__dirname, '..', 'app', 'dist', 'index.html'),
+    uiIndex: path.join(__dirname, '..', 'app', 'dist', 'index.html'),
+    iconPath: path.join(baseDir, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
   };
 }
 
@@ -25,11 +54,15 @@ function findPython() {
   return process.platform === 'win32' ? 'python' : 'python3';
 }
 
-function waitForEngine(timeoutMs = 20000) {
+function waitForEngine(url, timeoutMs = 45000) {
   const started = Date.now();
   return new Promise((resolve, reject) => {
     const tick = () => {
-      const req = http.get(`${ENGINE_URL}/api/health`, (res) => {
+      if (engineProc && engineProc.exitCode !== null) {
+        reject(new Error(`Manas engine exited unexpectedly with code ${engineProc.exitCode}`));
+        return;
+      }
+      const req = http.get(`${url}/api/health`, (res) => {
         if (res.statusCode === 200) {
           resolve(true);
         } else if (Date.now() - started > timeoutMs) {
@@ -40,7 +73,7 @@ function waitForEngine(timeoutMs = 20000) {
       });
       req.on('error', () => {
         if (Date.now() - started > timeoutMs) {
-          reject(new Error('Timed out waiting for Manas Python engine'));
+          reject(new Error('Timed out waiting for Manas 3D engine to start'));
         } else {
           setTimeout(tick, 250);
         }
@@ -51,53 +84,98 @@ function waitForEngine(timeoutMs = 20000) {
   });
 }
 
-function startEngineSidecar() {
+async function startEngineSidecar() {
   if (process.env.MANAS_EXTERNAL_ENGINE === '1') {
-    return Promise.resolve();
+    return;
   }
-  const { engineDir, assetDir } = resolvePaths();
-  const py = findPython();
+  enginePort = await findFreePort(enginePort);
+  engineUrl = `http://127.0.0.1:${enginePort}`;
+
+  const { bundledBin, engineDir, assetDir } = resolvePaths();
   const env = {
     ...process.env,
-    PYTHONPATH: engineDir,
     MANAS_ASSET_DIR: assetDir,
-    MANAS_ENGINE_PORT: ENGINE_PORT,
+    MANAS_ENGINE_PORT: String(enginePort),
+    MANAS_ENGINE_HOST: '127.0.0.1',
     PYTHONUNBUFFERED: '1',
   };
 
-  engineProc = spawn(py, ['-m', 'manas_engine.server'], {
-    cwd: engineDir,
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  let stderrLog = '';
+
+  if (bundledBin) {
+    // Standalone packaged binary — ZERO Python installation needed!
+    engineProc = spawn(bundledBin, [], {
+      cwd: path.dirname(bundledBin),
+      env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } else {
+    // Development fallback using local Python
+    const py = findPython();
+    engineProc = spawn(py, ['-m', 'manas_engine.server'], {
+      cwd: engineDir,
+      env: { ...env, PYTHONPATH: engineDir },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  }
 
   engineProc.stdout.on('data', (d) => process.stdout.write(`[Manas Engine] ${d}`));
-  engineProc.stderr.on('data', (d) => process.stderr.write(`[Manas Engine] ${d}`));
-  engineProc.on('exit', (code) => {
-    if (code !== 0 && code !== null) {
-      console.error(`Manas Python engine exited with code ${code}`);
-    }
+  engineProc.stderr.on('data', (d) => {
+    stderrLog += d.toString();
+    process.stderr.write(`[Manas Engine] ${d}`);
   });
 
-  return waitForEngine(25000);
-}
-
-function stopEngineSidecar() {
-  if (engineProc && !engineProc.killed) {
-    engineProc.kill();
-    engineProc = null;
+  try {
+    await waitForEngine(engineUrl, 45000);
+  } catch (err) {
+    throw new Error(`${err.message}\n${stderrLog.slice(-600)}`);
   }
 }
 
+function stopEngineSidecar() {
+  if (!engineProc) return;
+  const pid = engineProc.pid;
+  try {
+    if (process.platform === 'win32' && pid) {
+      execSync(`taskkill /pid ${pid} /T /F`, { stdio: 'ignore' });
+    } else if (!engineProc.killed) {
+      engineProc.kill('SIGTERM');
+    }
+  } catch (_) {
+    // Process already exited
+  }
+  engineProc = null;
+}
+
+const SPLASH_HTML = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Manas</title>
+<style>
+  body { margin:0; height:100vh; display:flex; align-items:center; justify-content:center;
+    background:#0c0e13; color:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; }
+  .box { text-align:center; }
+  .badge { width:64px; height:64px; margin:0 auto 18px; border-radius:16px;
+    background:linear-gradient(135deg,#f2b84b,#e87a24); color:#0c0e13;
+    font-size:32px; font-weight:800; display:flex; align-items:center; justify-content:center;
+    box-shadow:0 12px 32px rgba(232,122,36,.35); }
+  h1 { margin:0 0 6px; font-size:20px; letter-spacing:2px; }
+  p { margin:0; font-size:13px; color:#94a3b8; }
+</style></head>
+<body><div class="box"><div class="badge">M</div><h1>MANAS</h1><p>Starting 3D character engine & loading CC0 morph targets...</p></div></body>
+</html>`)}`;
+
 async function createWindow() {
-  const { uiIndex } = resolvePaths();
+  const { uiIndex, iconPath } = resolvePaths();
   mainWindow = new BrowserWindow({
     width: 1460,
     height: 920,
     minWidth: 1120,
     minHeight: 720,
     title: 'Manas — Procedural 3D Character Studio for Godot 4',
-    backgroundColor: '#0e1015',
+    backgroundColor: '#0c0e13',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -105,19 +183,29 @@ async function createWindow() {
     },
   });
 
-  const devUrl = process.env.MANAS_DEV_URL;
-  if (devUrl) {
-    await mainWindow.loadURL(devUrl);
-  } else {
-    await mainWindow.loadFile(uiIndex);
-  }
+  await mainWindow.loadURL(SPLASH_HTML);
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+
+  try {
+    await startEngineSidecar();
+    const devUrl = process.env.MANAS_DEV_URL;
+    if (devUrl) {
+      await mainWindow.loadURL(devUrl);
+    } else {
+      await mainWindow.loadFile(uiIndex);
+    }
+  } catch (err) {
+    console.error('Failed to start Manas engine:', err);
+    dialog.showErrorBox(
+      'Manas Engine Startup Error',
+      `Could not start the Manas 3D engine.\n\nDetails:\n${err.message}`
+    );
+  }
 }
 
-// Native desktop folder picker for direct Godot project export
 ipcMain.handle('manas:pickDirectory', async (_evt, title) => {
   const res = await dialog.showOpenDialog(mainWindow, {
     title: title || 'Select Godot Export Folder',
@@ -131,19 +219,10 @@ ipcMain.handle('manas:openFolder', async (_evt, folderPath) => {
   if (folderPath) await shell.openPath(folderPath);
 });
 
-ipcMain.handle('manas:getEngineUrl', () => ENGINE_URL);
+ipcMain.handle('manas:getEngineUrl', () => engineUrl);
 
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
-  try {
-    await startEngineSidecar();
-  } catch (err) {
-    console.error('Failed to start Manas Python engine:', err);
-    dialog.showErrorBox(
-      'Manas Engine Error',
-      `Could not start Python geometry engine.\nEnsure Python 3.10+ and engine/requirements.txt are installed.\n\nDetails: ${err.message}`
-    );
-  }
   await createWindow();
 });
 

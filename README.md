@@ -32,7 +32,22 @@ It ingests MakeHuman's CC0 base mesh, 137 anatomical morph targets, and 53-bone 
 
 ---
 
-## Quick Start (Run as Desktop App)
+## Download Standalone App (Recommended — No Coding, Python, or Node.js Required!)
+
+Go to the **[Releases Page](https://github.com/SudhanshuJatav/Manas/releases/latest)** and download the ready-to-run executable for your OS:
+
+- **Windows (Just double-click, no install):** `Manas-1.0.0-Portable.exe`
+- **Windows (Standard Installer):** `Manas-Setup-1.0.0.exe`
+- **Linux:** `Manas-1.0.0.AppImage`
+- **macOS:** `Manas-1.0.0.dmg`
+
+Everything—including the 3D geometry engine, CC0 MakeHuman morph targets, procedural clothing/hair generators, and Godot GLB exporter—is bundled inside the `.exe`.
+
+*(Note: Because this is an unsigned indie open-source `.exe`, Windows SmartScreen may show a warning on first launch. Click **More info → Run anyway**.)*
+
+---
+
+## Running From Source (For Developers)
 
 ### Prerequisites
 - **Python 3.10+**

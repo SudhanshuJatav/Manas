@@ -10,6 +10,7 @@
     "dev:engine": "python3 -m manas_engine.server",
     "dev:ui": "npm --prefix app run dev",
     "build:ui": "npm --prefix app run build",
+    "build:engine": "pyinstaller --noconfirm --clean --onedir --name manas-engine --paths engine --distpath engine-bin --workpath build/pyinstaller --specpath build/pyinstaller engine/pyinstaller_entry.py",
     "start": "electron .",
     "package:dir": "npm run build:ui && electron-builder --dir",
     "package:linux": "npm run build:ui && electron-builder --linux",
@@ -24,6 +25,7 @@
     "appId": "io.manas.studio",
     "productName": "Manas",
     "directories": {
+      "app": ".",
       "output": "dist-desktop"
     },
     "files": [
@@ -35,32 +37,62 @@
     ],
     "extraResources": [
       {
-        "from": "engine/manas_engine",
-        "to": "engine/manas_engine"
-      },
-      {
-        "from": "engine/requirements.txt",
-        "to": "engine/requirements.txt"
+        "from": "engine-bin",
+        "to": "bin",
+        "filter": ["**/*"]
       },
       {
         "from": "assets/makehuman_cc0",
         "to": "assets/makehuman_cc0"
       },
       {
+        "from": "assets/icon.ico",
+        "to": "assets/icon.ico"
+      },
+      {
+        "from": "assets/icon.png",
+        "to": "assets/icon.png"
+      },
+      {
         "from": "godot_addon",
         "to": "godot_addon"
       }
     ],
-    "linux": {
-      "target": ["AppImage", "tar.gz"],
-      "category": "Graphics"
-    },
     "win": {
-      "target": ["nsis", "portable"]
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        },
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "Manas-${version}-${arch}-${ext}"
+    },
+    "portable": {
+      "artifactName": "Manas-${version}-Portable.exe"
+    },
+    "nsis": {
+      "artifactName": "Manas-Setup-${version}.exe",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "target": ["AppImage"],
+      "category": "Graphics",
+      "artifactName": "Manas-${version}.AppImage"
     },
     "mac": {
+      "icon": "assets/icon.png",
       "target": ["dmg"],
-      "category": "public.app-category.graphics-design"
+      "category": "public.app-category.graphics-design",
+      "artifactName": "Manas-${version}.dmg"
     }
   }
 }
