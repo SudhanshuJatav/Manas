@@ -95,6 +95,7 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
   const [leftHand, setLeftHand] = useState<HandFingerState>(DEFAULT_HAND_STATE);
   const [rightHand, setRightHand] = useState<HandFingerState>(DEFAULT_HAND_STATE);
   const [importingMixamo, setImportingMixamo] = useState(false);
+  const [mixamoInPlace, setMixamoInPlace] = useState(true);
 
   const curHand = handSide === 'Left' ? leftHand : rightHand;
   const curPose: BonePose = bonePoses[selectedBone] || { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 };
@@ -148,7 +149,7 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
     if (!file) return;
     setImportingMixamo(true);
     try {
-      const clip = await importMixamoAnimationFile(file);
+      const clip = await importMixamoAnimationFile(file, { inPlace: mixamoInPlace });
       onImportClipJson(clip);
       onToast?.(`Imported Mixamo "${clip.name}" (${clip.tracks.length} bone tracks, ${clip.duration.toFixed(1)}s)!`);
     } catch (err: any) {
@@ -270,8 +271,16 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
           {importingMixamo ? 'Importing Mixamo...' : 'Import Mixamo Animation (.fbx / .glb)'}
           <input type="file" accept=".fbx,.glb,.gltf" onChange={handleImportMixamo} className="hidden" />
         </label>
+        <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-[#c5cbd6]">
+          <input
+            type="checkbox"
+            checked={mixamoInPlace}
+            onChange={(e) => setMixamoInPlace(e.target.checked)}
+          />
+          In-Place Loop (lock forward walk drift for Godot CharacterBody3D)
+        </label>
         <p className="text-[9px] leading-relaxed text-[#959ca8]">
-          Download any animation from <strong>mixamo.com</strong> (FBX or GLB, with or without skin). Manas auto-maps all body + finger bones and saves it to your reusable library!
+          Download any animation from <strong>mixamo.com</strong> (FBX or GLB, with or without skin). Manas world-space retargets Mixamo&apos;s T-Pose &amp; bone orientations cleanly onto your character!
         </p>
 
         <div className="flex gap-1.5">

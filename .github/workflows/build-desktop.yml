@@ -115,34 +115,28 @@ jobs:
           merge-multiple: true
       - name: List release assets
         run: ls -lh release-assets/
-      - name: Create or update GitHub Release v2.0.0
+      - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.0.0' }}
-          name: Manas v2.0.0 — Standalone Desktop Studio (Windows / Linux / macOS)
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.0.1' }}
+          name: Manas v2.0.1 — Standalone Desktop Studio (Mixamo Retargeting Fix)
           make_latest: true
           body: |
-            ## Manas v2.0.0 — Zero-Setup Standalone Desktop Studio for Indie Games & Godot 4
+            ## Manas v2.0.1 — Zero-Setup Standalone Desktop Studio for Indie Games & Godot 4
 
             **No Python, No Node.js, No Terminal Required!** Just download and double-click:
 
-            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-2.0.0.exe`
-            - **Windows Portable (Instant Run, No Install):** `Manas-2.0.0-Portable.exe`
-            - **Linux:** `Manas-2.0.0.AppImage`
-            - **macOS:** `Manas-2.0.0.dmg` (attaches automatically once macOS runner completes)
+            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-2.0.1.exe`
+            - **Windows Portable (Instant Run, No Install):** `Manas-2.0.1-Portable.exe`
+            - **Linux:** `Manas-2.0.1.AppImage`
 
             *(Windows SmartScreen note: Since this is an unsigned indie open-source `.exe`, Windows Defender may show "Windows protected your PC" on first run — click **More info → Run anyway**.)*
 
-            ### What's New in Manas v2.0.0
-            - **12 Artist-Sculpted CC0 3D Hairstyles**: Replaced procedural caps with real MakeHuman CC0 sculpted hairstyles (Short Crop, Side Part, Parted Swept, Slick Back, Curly Volume, Layered/Blunt/Stylized Bobs, Long Flowing, Long Waves, Braid/Plait, Juda Bun + Jasmine Gajra) with zero alpha-card artifacts.
-            - **Zero-Latency 60 FPS Pose Mode & Rigify IK**: Instantaneous drag response in Animation Studio with 11 Rigify IK helper bones (`CTRL_COG`, `IK_Hand_L/R`, `IK_HandGrip_L/R`, `Pole_Elbow_L/R`, `IK_Foot_L/R`, `Pole_Knee_L/R`).
-            - **Palm Open/Close & Finger IK**: Master grip + spread sliders, individual finger controls (30 finger phalanx bones), and 8 one-click hand presets (Open Palm, Relaxed, Closed Fist, Hold/Grip, Point, Peace, Thumbs Up, Flat Palm).
-            - **Mixamo Animation Importer (`.fbx` / `.glb`)**: Import animations directly from Mixamo with automatic body + 30-finger bone retargeting and save them to your persistent cross-character Reusable Animation Library.
-            - **Face Photo / Texture Projection**: Upload any front-facing portrait photo and align it live onto the 3D face UV (X/Y shift, Width/Height scale, rotation, feathering, and automatic skin-tone harmonization).
-            - **Universal Custom Texture Slots**: Custom texture upload slots for Skin, Eyes, Hair, Headwear, Top, Bottom, Drape, and Footwear, plus 12 built-in clip art stamps & custom garment decals.
-            - **Effortless 1-File Custom Clothes & Shoes Importer**: Drag-and-drop any `.obj`, `.glb`, `.gltf`, or MakeHuman `.zip` — Manas auto-fits, auto-rigs (KDTree 4-bone skin transfer), and lets you fine-tune Scale / Y / Z offsets live.
-            - **Smart Filtered Randomizer**: Filter by Gender (Female / Male / Any / Keep), Age & Skin Tone ranges, lock/unlock Body, Face, Skin, Hair, Clothing, or Footwear, and Allow/Exclude/Keep Beard, Headwear, and Glasses.
-            - **Save / Load `.manas.json` Projects & Godot 4 Export**: Export baked or modular `.glb` with `SkeletonProfileHumanoid`, shared `AnimationLibrary.glb`, BlendShapes, Spring Bones, LODs, and Batch NPC Crowd Factory.
+            ### Fixed in v2.0.1
+            - **Mixamo FBX / GLB World-Space Retargeting Fix**: Replaced raw local quaternion copying (which flipped Mixamo's 180°-rotated leg bones and ±90°-rotated arm bones) with full world-space delta retargeting via `THREE.AnimationMixer`, automatic BindPose extraction, automatic T-Pose → A-Pose limb alignment, unit-agnostic cm/m Hips scaling, and an **In-Place Loop** option for smooth Godot `CharacterBody3D` walk/run cycles.
+
+            ### Highlights from v2.0.0
+            - **12 Artist-Sculpted CC0 3D Hairstyles**, **Zero-Latency 60 FPS Pose Mode & 11 Rigify IK Helpers**, **Palm Open/Close & Finger IK (30 finger bones + 8 hand presets)**, **Face Photo UV Projection**, **Universal Custom Texture Slots**, **1-File `.obj`/`.glb`/`.zip` Custom Clothes & Shoes Importer**, **Smart Filtered Randomizer**, and **Save/Load `.manas.json` Projects**.
           files: |
             release-assets/Manas-*.exe
             release-assets/Manas-*.AppImage
@@ -171,5 +165,5 @@ jobs:
       - name: Attach macOS DMG to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.0.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.0.1' }}
           files: dist-desktop/Manas-*.dmg
