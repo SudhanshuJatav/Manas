@@ -11,7 +11,7 @@ import zipfile
 from contextlib import asynccontextmanager
 from typing import List, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
@@ -20,9 +20,9 @@ from pydantic import BaseModel
 from .assets import load_assets
 from .batch import generate_batch_crowd
 from .glb_exporter import assemble_character, export_character_package, export_glb_bytes
-from .mhclo_loader import load_mhclo_library, register_user_mhclo
-from .presets import get_presets, randomize_indian_character
-from .schema import BatchSpec, CharacterSpec, CustomAnimationClip
+from .mhclo_loader import load_free_mesh_library, load_mhclo_library, register_custom_mesh_file, register_user_mhclo
+from .presets import get_presets, randomize_filtered, randomize_indian_character
+from .schema import BatchSpec, CharacterSpec, CustomAnimationClip, RandomizeFilters
 from .skin_textiles import CLIPART_CATALOG
 
 
@@ -34,7 +34,6 @@ def _resolve_anim_library_dir() -> pathlib.Path:
         p = pathlib.Path(__file__).resolve().parents[2] / "saved_animations"
     try:
         p.mkdir(parents=True, exist_ok=True)
-        # Test write access (e.g. Cloud Run or read-only bundle falls back to /tmp)
         probe = p / ".write_probe"
         probe.write_text("ok", encoding="utf-8")
         probe.unlink(missing_ok=True)
@@ -57,7 +56,7 @@ async def _lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Manas Character Studio Engine", version="3.0.0", lifespan=_lifespan)
+app = FastAPI(title="Manas Character Studio Engine", version="4.0.0", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -76,7 +75,7 @@ def health():
     return {
         "status": "ok",
         "app": "Manas",
-        "version": "3.0.0",
+        "version": "4.0.0",
         "targets_loaded": len(assets.targets),
         "bones": len(assets.rig_bones),
         "mhclo_assets": len(mh_lib),
@@ -85,8 +84,9 @@ def health():
 
 @app.get("/api/assets/catalog")
 def get_assets_catalog():
-    """Return built-in clip art stamps + bundled/user CC0 MakeHuman `.mhclo` garments & shoes."""
+    """Return built-in clip art stamps + bundled/user CC0 MakeHuman `.mhclo` & custom `.obj/.glb` assets."""
     mh_lib = load_mhclo_library()
+    free_lib = load_free_mesh_library()
     mh_items = [
         {
             "asset_id": a.asset_id,
@@ -94,8 +94,19 @@ def get_assets_catalog():
             "label": a.label,
             "verts": int(len(a.v_indices)),
             "tris": int(len(a.indices)),
+            "kind": "mhclo",
         }
         for a in mh_lib.values()
+    ] + [
+        {
+            "asset_id": f.asset_id,
+            "category": f.category,
+            "label": f.label,
+            "verts": int(len(f.positions)),
+            "tris": int(len(f.indices)),
+            "kind": "free_mesh",
+        }
+        for f in free_lib.values()
     ]
     return {
         "cliparts": CLIPART_CATALOG,
@@ -113,7 +124,6 @@ class MHCloUploadRequest(BaseModel):
 
 @app.post("/api/mhclo/upload")
 def upload_mhclo_asset(req: MHCloUploadRequest):
-    """Register any user-provided MakeHuman `.mhclo` + `.obj` garment at runtime."""
     aid = "user_" + _safe_slug(req.asset_id)
     try:
         asset = register_user_mhclo(aid, req.category, req.label, req.mhclo_text, req.obj_text)
@@ -126,6 +136,23 @@ def upload_mhclo_asset(req: MHCloUploadRequest):
         "verts": int(len(asset.v_indices)),
         "tris": int(len(asset.indices)),
     }
+
+
+@app.post("/api/custom-asset/upload")
+async def upload_custom_mesh_file(
+    file: UploadFile = File(...),
+    category: str = Form("top"),
+    label: str = Form("Custom 3D Asset"),
+):
+    """Effortless 1-click upload for ANY `.obj`, `.glb`, `.gltf`, or MakeHuman `.zip` garment/shoe/hair/hat!"""
+    raw = await file.read()
+    fname = file.filename or "custom.obj"
+    aid = "custom_" + _safe_slug(label or pathlib.Path(fname).stem)
+    try:
+        info = register_custom_mesh_file(aid, category, label or pathlib.Path(fname).stem, raw, fname)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not import {fname}: {exc}") from exc
+    return {**info, "category": category, "label": label or pathlib.Path(fname).stem}
 
 
 @app.get("/api/presets")
@@ -151,6 +178,12 @@ def randomize(req: RandomizeRequest):
         gender_ratio_male=req.gender_ratio_male,
         wardrobe_theme=req.wardrobe_theme,
     )
+    return spec.model_dump()
+
+
+@app.post("/api/randomize/filtered")
+def randomize_with_filters(filters: RandomizeFilters):
+    spec = randomize_filtered(filters)
     return spec.model_dump()
 
 

@@ -1,4 +1,4 @@
-import type { AssetsCatalog, BatchSpec, CharacterSpec, CharacterStats, CustomAnimationClip } from './types';
+import type { AssetsCatalog, BatchSpec, CharacterSpec, CharacterStats, CustomAnimationClip, RandomizeFilters } from './types';
 
 let cachedBaseUrl: string | null = null;
 const LOCAL_ANIM_KEY = 'manas_saved_animations_v3';
@@ -44,6 +44,23 @@ export async function uploadMhcloAsset(payload: {
   return res.json();
 }
 
+export async function uploadCustomMeshFile(file: File, category: string, label: string) {
+  const base = await getEngineBaseUrl();
+  const fd = new FormData();
+  fd.append('file', file);
+  fd.append('category', category);
+  fd.append('label', label || file.name.replace(/\.[^.]+$/, ''));
+  const res = await fetch(`${base}/api/custom-asset/upload`, {
+    method: 'POST',
+    body: fd,
+  });
+  if (!res.ok) {
+    const msg = await res.text();
+    throw new Error(`Custom mesh import failed: ${msg}`);
+  }
+  return res.json();
+}
+
 export async function fetchPresets(): Promise<Record<string, CharacterSpec>> {
   const base = await getEngineBaseUrl();
   const res = await fetch(`${base}/api/presets`);
@@ -65,6 +82,17 @@ export async function randomizeCharacter(opts: {
     body: JSON.stringify(opts),
   });
   if (!res.ok) throw new Error('Failed to randomize character');
+  return res.json();
+}
+
+export async function randomizeFilteredCharacter(filters: RandomizeFilters): Promise<CharacterSpec> {
+  const base = await getEngineBaseUrl();
+  const res = await fetch(`${base}/api/randomize/filtered`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(filters),
+  });
+  if (!res.ok) throw new Error('Failed to run filtered randomizer');
   return res.json();
 }
 

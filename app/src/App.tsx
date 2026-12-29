@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Sparkles,
   User,
@@ -14,7 +14,8 @@ import {
   Gamepad2,
   Palette,
   Clapperboard,
-  Upload,
+  Save,
+  FolderOpen,
 } from 'lucide-react';
 import type {
   AnimationClipName,
@@ -23,8 +24,10 @@ import type {
   CharacterSpec,
   CharacterStats,
   CustomAnimationClip,
+  FaceTextureOverlay,
   GarmentTextile,
   KeyframeInterpolation,
+  RandomizeFilters,
 } from './types';
 import {
   deleteAnimationFromLibrary,
@@ -35,21 +38,26 @@ import {
   fetchPresets,
   fetchPreviewGlb,
   fetchSavedAnimationLibrary,
-  randomizeCharacter,
+  randomizeFilteredCharacter,
   saveAnimationToLibrary,
-  uploadMhcloAsset,
 } from './api';
-import { POSEABLE_BONES, Viewport3D, sampleCustomClipPose, type IKHandleId } from './components/Viewport3D';
+import { Viewport3D, sampleCustomClipPose, type IKHandleId } from './components/Viewport3D';
 import { AnimationTimeline } from './components/AnimationTimeline';
 import { AnimationStudioPanel } from './components/AnimationStudioPanel';
 import { TextileDecalStudio } from './components/TextileDecalStudio';
+import {
+  EffortlessAssetImporter,
+  FacePhotoOverlayPanel,
+  SimpleTextureSlot,
+  SmartRandomizerPanel,
+} from './components/DesignStudioPanels';
 import { ColorRow, PillGroup, Section, SelectRow, SliderRow, ToggleRow } from './components/Controls';
 import { BatchFactoryModal } from './components/BatchFactoryModal';
 import { mirrorFullPose } from './utils/ikSolver';
 
 type WorkspaceMode = 'design' | 'animation';
 type DesignTab = 'presets' | 'body' | 'face' | 'hair' | 'clothing' | 'export';
-type ClothSubTab = 'garments' | 'textures' | 'mhclo';
+type ClothSubTab = 'garments' | 'textures' | 'import';
 
 const ALL_ANIMATIONS: { id: AnimationClipName; label: string }[] = [
   { id: 'idle', label: 'Idle' },
@@ -64,6 +72,37 @@ const ALL_ANIMATIONS: { id: AnimationClipName; label: string }[] = [
   { id: 'wave', label: 'Wave' },
   { id: 'celebrate', label: 'Celebrate' },
 ];
+
+const DEFAULT_FACE_OVERLAY: FaceTextureOverlay = {
+  image_b64: null,
+  offset_x: 0,
+  offset_y: 0,
+  scale_x: 1.0,
+  scale_y: 1.0,
+  rotation_deg: 0,
+  blend: 0.92,
+  feather: 0.28,
+  match_skin_tone: true,
+};
+
+const DEFAULT_RANDOMIZE_FILTERS: RandomizeFilters = {
+  seed: 1001,
+  gender_mode: 'any',
+  age_min: 0.22,
+  age_max: 0.72,
+  melanin_min: 0.22,
+  melanin_max: 0.85,
+  randomize_body: true,
+  randomize_face: true,
+  randomize_skin: true,
+  randomize_hair: true,
+  facial_hair_mode: 'auto',
+  headwear_mode: 'exclude',
+  glasses_mode: 'allow',
+  randomize_clothing: true,
+  wardrobe_theme: 'mixed',
+  randomize_footwear: true,
+};
 
 const DEFAULT_SPEC: CharacterSpec = {
   name: 'Festive_Kurta',
@@ -86,6 +125,7 @@ const DEFAULT_SPEC: CharacterSpec = {
   skin: {
     melanin: 0.48, undertone: 0.32, roughness: 0.62, eye_color: '#2a1a10',
     bindi: 'none', face_aging: 0.1, glasses: 'none', glasses_color: '#1c1c20',
+    face_overlay: DEFAULT_FACE_OVERLAY,
   },
   hair: {
     render_mode: 'stylized_solid', style: 'side_part', length: 0.42, volume: 0.6,
@@ -122,7 +162,6 @@ const DEFAULT_SPEC: CharacterSpec = {
 };
 
 export function App() {
-  // Top-level separated Workspace Mode: Design Studio vs Animation Studio!
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('design');
   const [activeTab, setActiveTab] = useState<DesignTab>('presets');
   const [clothSubTab, setClothSubTab] = useState<ClothSubTab>('garments');
@@ -131,6 +170,9 @@ export function App() {
   const [spec, setSpec] = useState<CharacterSpec>(DEFAULT_SPEC);
   const [presets, setPresets] = useState<Record<string, CharacterSpec>>({});
   const [catalog, setCatalog] = useState<AssetsCatalog | null>(null);
+  const [randFilters, setRandFilters] = useState<RandomizeFilters>(DEFAULT_RANDOMIZE_FILTERS);
+  const [randomizing, setRandomizing] = useState(false);
+
   const [glbBuffer, setGlbBuffer] = useState<ArrayBuffer | null>(null);
   const [stats, setStats] = useState<CharacterStats | null>(null);
   const [loading, setLoading] = useState(false);
@@ -138,13 +180,6 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
-  const [randTheme, setRandTheme] = useState('mixed');
-
-  // Custom .mhclo Upload Form State
-  const [mhCategory, setMhCategory] = useState<'top' | 'bottom' | 'footwear'>('top');
-  const [mhLabel, setMhLabel] = useState('My Custom Garment');
-  const [mhcloText, setMhcloText] = useState<string>('');
-  const [mhObjText, setMhObjText] = useState<string>('');
 
   // Animation Studio State
   const [poseMode, setPoseMode] = useState(false);
@@ -166,7 +201,10 @@ export function App() {
   const [scrubTime, setScrubTime] = useState<number | null>(null);
 
   const captureRequestRef = useRef<(() => Record<string, BonePose>) | null>(null);
+  const cameraPresetRef = useRef<((preset: 'full' | 'face' | 'hands' | 'shoes') => void) | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const latestSpecRef = useRef<CharacterSpec>(spec);
+  latestSpecRef.current = spec;
 
   const flashToast = (msg: string) => {
     setToast(msg);
@@ -177,14 +215,33 @@ export function App() {
     fetchPresets()
       .then((p) => {
         setPresets(p);
-        if (p.festive_kurta) setSpec((prev) => ({ ...p.festive_kurta, export: { ...prev.export, ...p.festive_kurta.export, include_ik_helpers: true } }));
+        if (p.festive_kurta) {
+          setSpec((prev) => ({
+            ...p.festive_kurta,
+            export: { ...prev.export, ...p.festive_kurta.export, include_ik_helpers: true },
+          }));
+        }
       })
       .catch((e) => setError(`Engine unreachable: ${e.message}`));
     fetchAssetsCatalog().then(setCatalog).catch(() => {});
     fetchSavedAnimationLibrary().then(setSavedLibrary).catch(() => {});
   }, []);
 
-  // Debounced live 3D GLB rebuild whenever CharacterSpec changes
+  // CRITICAL ZERO-LAG FIX: Decouple `export.custom_animations` from the 3D Mesh rebuild!
+  // Authoring keyframes, importing Mixamo clips, or applying saved animations NEVER triggers a server GLB reload!
+  const meshOnlyKey = useMemo(() => {
+    const { export: exp, ...rest } = spec;
+    return JSON.stringify({
+      ...rest,
+      export: {
+        rig_type: exp.rig_type,
+        include_spring_bones: exp.include_spring_bones,
+        include_ik_helpers: exp.include_ik_helpers,
+        animations: exp.animations,
+      },
+    });
+  }, [spec]);
+
   useEffect(() => {
     const timer = setTimeout(() => {
       if (abortRef.current) abortRef.current.abort();
@@ -192,7 +249,11 @@ export function App() {
       abortRef.current = ctrl;
       setLoading(true);
       setError(null);
-      fetchPreviewGlb(spec, ctrl.signal)
+      const payload = {
+        ...latestSpecRef.current,
+        export: { ...latestSpecRef.current.export, custom_animations: [] },
+      };
+      fetchPreviewGlb(payload, ctrl.signal)
         .then(({ buffer, stats: s }) => {
           setGlbBuffer(buffer);
           setStats(s);
@@ -204,11 +265,11 @@ export function App() {
             setLoading(false);
           }
         });
-    }, 180);
+    }, 170);
     return () => clearTimeout(timer);
-  }, [spec]);
+  }, [meshOnlyKey]);
 
-  // Blender-style hotkeys inside Animation Studio (I = Keyframe, G = IK Move, R = FK Rotate, Space = Play/Pause)
+  // Blender-style keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
@@ -267,6 +328,16 @@ export function App() {
     }));
   };
 
+  const updateFaceOverlay = (patch: Partial<FaceTextureOverlay>) => {
+    setSpec((prev) => ({
+      ...prev,
+      skin: {
+        ...prev.skin,
+        face_overlay: { ...(prev.skin.face_overlay || DEFAULT_FACE_OVERLAY), ...patch },
+      },
+    }));
+  };
+
   const handleSwitchWorkspace = (mode: WorkspaceMode) => {
     setWorkspaceMode(mode);
     if (mode === 'design') {
@@ -277,20 +348,50 @@ export function App() {
     }
   };
 
-  const handleRandomize = async () => {
+  const handleFilteredRandomize = async () => {
+    setRandomizing(true);
     const nextSeed = Math.floor(Math.random() * 90000) + 1000;
     try {
-      const next = await randomizeCharacter({
+      const next = await randomizeFilteredCharacter({
+        ...randFilters,
         seed: nextSeed,
-        style_mode: spec.style_mode,
-        shading_mode: spec.shading_mode,
-        gender_ratio_male: 0.5,
-        wardrobe_theme: randTheme,
+        current_spec: spec,
       });
       setSpec({ ...next, export: spec.export });
     } catch (e: any) {
       setError(e.message);
+    } finally {
+      setRandomizing(false);
     }
+  };
+
+  // Save / Load Full Character Project (.manas.json)
+  const handleSaveProjectJson = () => {
+    const blob = new Blob([JSON.stringify(spec, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${spec.name || 'Manas_Character'}.manas.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    flashToast(`Saved project ${spec.name}.manas.json`);
+  };
+
+  const handleLoadProjectJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      const parsed = JSON.parse(await f.text()) as CharacterSpec;
+      if (parsed && parsed.body && parsed.clothing) {
+        setSpec(parsed);
+        flashToast(`Loaded project "${parsed.name}"`);
+      }
+    } catch (err: any) {
+      setError(`Invalid project file: ${err.message}`);
+    }
+    e.target.value = '';
   };
 
   // --- Animation Studio Actions ---
@@ -300,7 +401,7 @@ export function App() {
     setBonePoses((prev) => {
       const next = { ...prev };
       for (const [b, val] of Object.entries(patch)) {
-        next[b] = { ...(prev[b] || { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 }), ...val };
+        next[b] = { ...(prev[b] || { rx: 0, ry: 0, rz: 0 }), ...val };
       }
       return next;
     });
@@ -393,7 +494,7 @@ export function App() {
 
     list[clipIdx] = clip;
     updateSection('export', { custom_animations: list });
-    flashToast(`Keyed ${bonesToKey.length} bone(s) @ ${t.toFixed(2)}s (${interpolation})`);
+    flashToast(`Keyed ${bonesToKey.length} bone(s) @ ${t.toFixed(2)}s`);
   };
 
   const handleDeleteKeyframe = (boneName: string, timeSec: number) => {
@@ -419,7 +520,7 @@ export function App() {
     setBonePoses(snap);
     setPoseMode(true);
     setPlaying(false);
-    flashToast('Captured live animation frame into Pose Mode!');
+    flashToast('Captured live frame into Pose Mode!');
   };
 
   const handleScrub = (t: number | null) => {
@@ -428,13 +529,10 @@ export function App() {
       setCurrentTime(t);
       setPlaying(false);
       const custom = spec.export.custom_animations.find((c) => c.name === activeClip);
-      if (custom) {
-        setBonePoses(sampleCustomClipPose(custom, t));
-      }
+      if (custom) setBonePoses(sampleCustomClipPose(custom, t));
     }
   };
 
-  // --- Persistent Reusable Animation Library Actions ---
   const handleSaveClipToLibrary = async (clip: CustomAnimationClip) => {
     const updated = await saveAnimationToLibrary(clip);
     setSavedLibrary(updated);
@@ -462,30 +560,6 @@ export function App() {
     const updated = await saveAnimationToLibrary(clip);
     setSavedLibrary(updated);
     handleLoadSavedClipOntoCharacter(clip);
-  };
-
-  const handleUploadCustomMhclo = async () => {
-    if (!mhcloText || !mhObjText) {
-      setError('Please pick BOTH a .mhclo file and its matching .obj file!');
-      return;
-    }
-    try {
-      const res = await uploadMhcloAsset({
-        asset_id: mhLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
-        category: mhCategory,
-        label: mhLabel,
-        mhclo_text: mhcloText,
-        obj_text: mhObjText,
-      });
-      const updatedCat = await fetchAssetsCatalog();
-      setCatalog(updatedCat);
-      if (mhCategory === 'top') updateSection('clothing', { top_custom_mhclo: res.asset_id, top: 'mh_tshirt' });
-      else if (mhCategory === 'bottom') updateSection('clothing', { bottom_custom_mhclo: res.asset_id, bottom: 'mh_trousers' });
-      else updateSection('clothing', { footwear_custom_mhclo: res.asset_id, footwear: 'sneakers' });
-      flashToast(`Equipped MakeHuman .mhclo "${res.label}" (${res.tris} tris)!`);
-    } catch (e: any) {
-      setError(e.message);
-    }
   };
 
   const handleExportDownload = async () => {
@@ -533,23 +607,20 @@ export function App() {
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#1e1f22] text-[#e0e0e0]">
       {/* Blender-Style Top Menu & Workspace Switcher Bar */}
       <header className="flex h-10 shrink-0 items-center justify-between border-b border-[#3a3a3a] bg-[#25272b] px-3 text-[11px]">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <div className="flex items-center gap-1.5">
             <div className="flex h-6 w-6 items-center justify-center rounded bg-[#e87a24] font-bold text-black">
               M
             </div>
             <span className="font-semibold tracking-tight text-white">Manas Studio</span>
-            <span className="rounded bg-[#34373e] px-1.5 py-0.5 text-[9px] text-[#a5abb6]">v3.0</span>
+            <span className="rounded bg-[#34373e] px-1.5 py-0.5 text-[9px] text-[#a5abb6]">v2.0</span>
           </div>
 
-          {/* Dedicated Top-Level Separated Workspace Tabs! */}
           <div className="flex rounded-md border border-[#444852] bg-[#1a1b1f] p-0.5">
             <button
               onClick={() => handleSwitchWorkspace('design')}
               className={`flex items-center gap-1.5 rounded px-3 py-1 text-[11px] font-semibold transition ${
-                workspaceMode === 'design'
-                  ? 'bg-[#e87a24] text-black shadow-sm'
-                  : 'text-[#b5bac4] hover:text-white'
+                workspaceMode === 'design' ? 'bg-[#e87a24] text-black shadow-sm' : 'text-[#b5bac4] hover:text-white'
               }`}
             >
               <Palette className="h-3.5 w-3.5" /> Design Studio
@@ -557,9 +628,7 @@ export function App() {
             <button
               onClick={() => handleSwitchWorkspace('animation')}
               className={`flex items-center gap-1.5 rounded px-3 py-1 text-[11px] font-semibold transition ${
-                workspaceMode === 'animation'
-                  ? 'bg-[#4772b3] text-white shadow-sm'
-                  : 'text-[#b5bac4] hover:text-white'
+                workspaceMode === 'animation' ? 'bg-[#4772b3] text-white shadow-sm' : 'text-[#b5bac4] hover:text-white'
               }`}
             >
               <Clapperboard className="h-3.5 w-3.5" /> Animation Studio
@@ -570,30 +639,28 @@ export function App() {
             type="text"
             value={spec.name}
             onChange={(e) => setSpec((prev) => ({ ...prev, name: e.target.value }))}
-            className="w-36 rounded border border-[#444] bg-[#1a1b1f] px-2 py-0.5 text-[11px] text-white outline-none focus:border-[#4772b3]"
+            className="w-32 rounded border border-[#444] bg-[#1a1b1f] px-2 py-0.5 text-[11px] text-white outline-none focus:border-[#4772b3]"
             title="Character Export Name"
           />
+
+          <button onClick={handleSaveProjectJson} title="Save Character Project (.manas.json)" className="rounded border border-[#444] bg-[#2e3036] p-1 text-[#cfd4dc] hover:text-white">
+            <Save className="h-3.5 w-3.5" />
+          </button>
+          <label title="Open Character Project (.manas.json)" className="cursor-pointer rounded border border-[#444] bg-[#2e3036] p-1 text-[#cfd4dc] hover:text-white">
+            <FolderOpen className="h-3.5 w-3.5" />
+            <input type="file" accept=".json" onChange={handleLoadProjectJson} className="hidden" />
+          </label>
         </div>
 
         <div className="flex items-center gap-1.5">
-          <select
-            value={randTheme}
-            onChange={(e) => setRandTheme(e.target.value)}
-            className="rounded border border-[#444] bg-[#1a1b1f] px-2 py-1 text-[10px] text-[#d6d6d6] outline-none"
-            title="Wardrobe Theme for Randomizer"
-          >
-            <option value="mixed">Wardrobe: Mixed</option>
-            <option value="urban_modern">Modern Everyday</option>
-            <option value="traditional_everyday">Traditional Daily</option>
-            <option value="festive">Festive / Formal</option>
-            <option value="casual_rural">Relaxed Casual</option>
-          </select>
-
           <button
-            onClick={handleRandomize}
+            onClick={handleFilteredRandomize}
+            disabled={randomizing}
+            title="Randomize using your active filters in the Presets tab"
             className="flex items-center gap-1 rounded border border-[#4a4a4a] bg-[#33363c] px-2.5 py-1 text-[11px] font-medium text-white hover:border-[#e87a24] hover:bg-[#3d4149]"
           >
-            <Shuffle className="h-3.5 w-3.5 text-[#e87a24]" /> Randomize
+            <Shuffle className="h-3.5 w-3.5 text-[#e87a24]" />
+            Randomize ({randFilters.gender_mode === 'any' ? 'Any' : randFilters.gender_mode})
           </button>
 
           <button
@@ -616,7 +683,6 @@ export function App() {
 
       {/* Main Split Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Left: 3D Viewport + (Conditional Bottom Bar: Compact Preview in Design vs Full Dope Sheet in Animation!) */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <Viewport3D
             glbBuffer={glbBuffer}
@@ -638,9 +704,10 @@ export function App() {
             onGizmoModeChange={setGizmoMode}
             bonePoses={bonePoses}
             onBatchBonePoseChange={handleBatchBonePoseChange}
-            onPoseDragEnd={() => {
+            onPoseDragEnd={(finalPatch) => {
               if (autoKey && workspaceMode === 'animation') {
-                handleInsertKeyframe(scrubTime ?? currentTime);
+                const merged = finalPatch ? { ...bonePoses, ...finalPatch } : bonePoses;
+                handleInsertKeyframe(scrubTime ?? currentTime, merged);
               }
             }}
             activeClip={activeClip}
@@ -654,14 +721,14 @@ export function App() {
             }}
             onBuiltInClipsLoaded={setBuiltInClips}
             captureRequestRef={captureRequestRef}
+            cameraPresetRef={cameraPresetRef}
             onStyleModeChange={(m) => setSpec((prev) => ({ ...prev, style_mode: m }))}
             onShadingModeChange={(s) => setSpec((prev) => ({ ...prev, shading_mode: s }))}
           />
 
           {workspaceMode === 'design' ? (
-            /* Clean Compact Pose Strip in Design Studio (ZERO timeline clutter!) */
             <div className="flex h-8 shrink-0 items-center justify-between border-t border-[#383838] bg-[#24262a] px-3 text-[10px]">
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto">
                 <span className="text-[#8e95a0]">Preview Motion:</span>
                 {['BindPose', 'Idle', 'Walk', 'Run', 'Namaste'].map((clipName) => (
                   <button
@@ -702,13 +769,12 @@ export function App() {
               </div>
               <button
                 onClick={() => handleSwitchWorkspace('animation')}
-                className="flex items-center gap-1 rounded border border-[#4772b3]/60 bg-[#233248] px-2.5 py-0.5 text-[10px] font-medium text-[#b9d4ff] hover:bg-[#2d415e]"
+                className="flex shrink-0 items-center gap-1 rounded border border-[#4772b3]/60 bg-[#233248] px-2.5 py-0.5 text-[10px] font-medium text-[#b9d4ff] hover:bg-[#2d415e]"
               >
                 <Clapperboard className="h-3 w-3" /> Open Animation Studio →
               </button>
             </div>
           ) : (
-            /* Full Dedicated Blender Dope Sheet Timeline ONLY in Animation Studio! */
             <AnimationTimeline
               builtInClips={builtInClips}
               customClips={spec.export.custom_animations}
@@ -752,11 +818,10 @@ export function App() {
           )}
         </div>
 
-        {/* Right Side Inspector: Design Properties OR Dedicated Animation Studio Panel */}
-        <aside className="flex w-[370px] shrink-0 border-l border-[#3a3a3a] bg-[#25272b]">
+        {/* Right Side Inspector */}
+        <aside className="flex w-[380px] shrink-0 border-l border-[#3a3a3a] bg-[#25272b]">
           {workspaceMode === 'design' ? (
             <>
-              {/* Vertical Blender-Style Icon Strip (Design Tabs ONLY!) */}
               <div className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-[#36383e] bg-[#1e2024] py-2">
                 {DESIGN_TABS.map((t) => (
                   <button
@@ -775,10 +840,15 @@ export function App() {
                 ))}
               </div>
 
-              {/* Active Design Panel */}
               <div className="flex-1 overflow-y-auto p-2.5">
                 {activeTab === 'presets' && (
                   <div className="space-y-2.5">
+                    <SmartRandomizerPanel
+                      filters={randFilters}
+                      onChange={(patch) => setRandFilters((prev) => ({ ...prev, ...patch }))}
+                      onRun={handleFilteredRandomize}
+                      busy={randomizing}
+                    />
                     <Section title="Starter Character Archetypes" defaultOpen>
                       <div className="grid grid-cols-1 gap-1.5">
                         {Object.entries(presets).map(([key, p]) => (
@@ -838,12 +908,31 @@ export function App() {
 
                 {activeTab === 'face' && (
                   <div className="space-y-2.5">
-                    <Section title="Skin Tone & Details" defaultOpen>
+                    <FacePhotoOverlayPanel
+                      overlay={spec.skin.face_overlay || DEFAULT_FACE_OVERLAY}
+                      onChange={updateFaceOverlay}
+                      onZoomFace={() => cameraPresetRef.current?.('face')}
+                    />
+                    <Section title="Skin Tone, Eyes & Texture Slots" defaultOpen>
                       <SliderRow label="Skin Melanin" value={spec.skin.melanin} min={0} max={1} step={0.02} onChange={(v) => updateSection('skin', { melanin: v })} />
                       <SliderRow label="Undertone (Cool ↔ Warm)" value={spec.skin.undertone} min={-1} max={1} step={0.05} onChange={(v) => updateSection('skin', { undertone: v })} />
                       <SliderRow label="Skin Roughness" value={spec.skin.roughness} min={0.25} max={0.95} step={0.02} onChange={(v) => updateSection('skin', { roughness: v })} />
                       <SliderRow label="Face Aging" value={spec.skin.face_aging} min={0} max={1} step={0.05} onChange={(v) => updateSection('skin', { face_aging: v })} />
                       <ColorRow label="Eye Iris Color" value={spec.skin.eye_color} swatches={['#2a1a10', '#3d2817', '#5a3a1e', '#4c5b3e', '#2d4459']} onChange={(v) => updateSection('skin', { eye_color: v })} />
+                      <SimpleTextureSlot
+                        title="Custom Full-Body Skin Texture"
+                        imageB64={spec.skin.custom_skin_texture_b64}
+                        blend={spec.skin.custom_skin_blend ?? 0.9}
+                        onUpload={(b64) => updateSection('skin', { custom_skin_texture_b64: b64 })}
+                        onClear={() => updateSection('skin', { custom_skin_texture_b64: null })}
+                        onBlendChange={(v) => updateSection('skin', { custom_skin_blend: v })}
+                      />
+                      <SimpleTextureSlot
+                        title="Custom Eye Iris Texture"
+                        imageB64={spec.skin.custom_eye_texture_b64}
+                        onUpload={(b64) => updateSection('skin', { custom_eye_texture_b64: b64 })}
+                        onClear={() => updateSection('skin', { custom_eye_texture_b64: null })}
+                      />
                       <SelectRow
                         label="Forehead Mark"
                         value={spec.skin.bindi}
@@ -870,7 +959,7 @@ export function App() {
                         onChange={(v) => updateSection('skin', { glasses: v as any })}
                       />
                     </Section>
-                    <Section title="Facial Geometry" defaultOpen>
+                    <Section title="Facial Geometry">
                       <SliderRow label="Face Width" value={spec.face.face_width} min={-1} max={1} step={0.05} onChange={(v) => updateSection('face', { face_width: v })} />
                       <SliderRow label="Face Roundness" value={spec.face.face_roundness} min={-1} max={1} step={0.05} onChange={(v) => updateSection('face', { face_roundness: v })} />
                       <SliderRow label="Cheekbones" value={spec.face.cheekbones} min={-1} max={1} step={0.05} onChange={(v) => updateSection('face', { cheekbones: v })} />
@@ -884,39 +973,46 @@ export function App() {
                       <SliderRow label="Lip Fullness" value={spec.face.lip_fullness} min={-1} max={1} step={0.05} onChange={(v) => updateSection('face', { lip_fullness: v })} />
                       <SliderRow label="Expression Smile" value={spec.face.smile} min={-1} max={1} step={0.05} onChange={(v) => updateSection('face', { smile: v })} />
                     </Section>
-                    <Section title="Cranial Structure Basis">
-                      <SliderRow label="Structure Basis A" value={spec.structure.basis_a} min={0} max={1} step={0.02} onChange={(v) => updateSection('structure', { basis_a: v })} />
-                      <SliderRow label="Structure Basis B" value={spec.structure.basis_b} min={0} max={1} step={0.02} onChange={(v) => updateSection('structure', { basis_b: v })} />
-                      <SliderRow label="Structure Basis C" value={spec.structure.basis_c} min={0} max={1} step={0.02} onChange={(v) => updateSection('structure', { basis_c: v })} />
-                    </Section>
                   </div>
                 )}
 
                 {activeTab === 'hair' && (
                   <div className="space-y-2.5">
-                    <Section title="Hairstyle" defaultOpen>
+                    <Section title="Sculpted 3D Hairstyles (MakeHuman CC0)" defaultOpen>
                       <SelectRow
                         label="Style"
                         value={spec.hair.style}
                         options={[
                           { value: 'bald', label: 'Bald / Shaved' },
-                          { value: 'short_crop', label: 'Short Crop' },
-                          { value: 'side_part', label: 'Classic Side Part' },
-                          { value: 'oiled_slick', label: 'Slick Back' },
-                          { value: 'curly_wavy', label: 'Curly / Wavy Volume' },
+                          { value: 'short_crop', label: 'Short Crop (CC0 Sculpted)' },
+                          { value: 'side_part', label: 'Classic Side Part (CC0 Sculpted)' },
+                          { value: 'parted_swept', label: 'Parted Swept (CC0 Sculpted)' },
+                          { value: 'oiled_slick', label: 'Slick Back Volume (CC0 Sculpted)' },
+                          { value: 'curly_wavy', label: 'Curly Volume (CC0 Sculpted)' },
                           { value: 'receding', label: 'Receding Hairline' },
-                          { value: 'medium_bob', label: 'Medium Bob' },
-                          { value: 'long_straight', label: 'Long Straight' },
-                          { value: 'braid_plait', label: 'Long Braid / Plait' },
-                          { value: 'juda_bun', label: 'Low Juda Bun' },
+                          { value: 'medium_bob', label: 'Layered Medium Bob (CC0 Sculpted)' },
+                          { value: 'blunt_bob', label: 'Clean Blunt Bob (CC0 Sculpted)' },
+                          { value: 'stylized_bob', label: 'Stylized Bob Cut (CC0 Sculpted)' },
+                          { value: 'long_straight', label: 'Long Flowing (CC0 Sculpted)' },
+                          { value: 'long_wavy', label: 'Long Layered Waves (CC0 Sculpted)' },
+                          { value: 'braid_plait', label: 'Long Braid / Plait (CC0 Sculpted)' },
+                          { value: 'juda_bun', label: 'Sculpted Juda Bun (CC0 Sculpted)' },
                           { value: 'juda_gajra', label: 'Juda Bun + Jasmine Gajra' },
                         ]}
-                        onChange={(v) => updateSection('hair', { style: v as any })}
+                        onChange={(v) => updateSection('hair', { style: v as any, hair_custom_mhclo: null })}
                       />
                       <SliderRow label="Hair Length" value={spec.hair.length} min={0} max={1} step={0.02} onChange={(v) => updateSection('hair', { length: v })} />
                       <SliderRow label="Hair Volume" value={spec.hair.volume} min={0} max={1} step={0.02} onChange={(v) => updateSection('hair', { volume: v })} />
                       <ColorRow label="Hair Color" value={spec.hair.color} swatches={['#14110f', '#261b14', '#422c1f', '#6b4d35', '#9aa0a8']} onChange={(v) => updateSection('hair', { color: v })} />
                       <SliderRow label="Salt & Pepper Graying" value={spec.hair.graying} min={0} max={1} step={0.02} onChange={(v) => updateSection('hair', { graying: v })} />
+                      <SimpleTextureSlot
+                        title="Custom Hair Texture Slot"
+                        imageB64={spec.hair.custom_hair_texture_b64}
+                        blend={spec.hair.custom_hair_blend ?? 0.85}
+                        onUpload={(b64) => updateSection('hair', { custom_hair_texture_b64: b64 })}
+                        onClear={() => updateSection('hair', { custom_hair_texture_b64: null })}
+                        onBlendChange={(v) => updateSection('hair', { custom_hair_blend: v })}
+                      />
                     </Section>
                     <Section title="Shaded Facial Hair (Natural Skin Texture)" defaultOpen>
                       <SelectRow
@@ -936,7 +1032,7 @@ export function App() {
                       />
                       <SliderRow label="Shade Density" value={spec.hair.facial_hair_density} min={0.1} max={1} step={0.05} onChange={(v) => updateSection('hair', { facial_hair_density: v })} />
                     </Section>
-                    <Section title="Headwear" defaultOpen>
+                    <Section title="Headwear & Texture Slot" defaultOpen>
                       <SelectRow
                         label="Headwear Style"
                         value={spec.hair.headwear}
@@ -947,12 +1043,20 @@ export function App() {
                           { value: 'gandhi_topi', label: 'Folded Topi Cap' },
                           { value: 'baseball_cap', label: 'Baseball Cap' },
                         ]}
-                        onChange={(v) => updateSection('hair', { headwear: v as any })}
+                        onChange={(v) => updateSection('hair', { headwear: v as any, headwear_custom_mhclo: null })}
                       />
                       {spec.hair.headwear !== 'none' && (
                         <>
                           <ColorRow label="Main Fabric" value={spec.hair.headwear_color} swatches={['#d95b26', '#1d3557', '#a3162b', '#f2c14e', '#f4efe4', '#161618']} onChange={(v) => updateSection('hair', { headwear_color: v })} />
                           <ColorRow label="Inner Fifty / Trim" value={spec.hair.headwear_accent} swatches={['#f2c94c', '#1d2b44', '#f4efe4', '#a3162b', '#141414']} onChange={(v) => updateSection('hair', { headwear_accent: v })} />
+                          <SimpleTextureSlot
+                            title="Custom Headwear Fabric Texture"
+                            imageB64={spec.hair.custom_headwear_texture_b64}
+                            blend={spec.hair.custom_headwear_blend ?? 0.9}
+                            onUpload={(b64) => updateSection('hair', { custom_headwear_texture_b64: b64 })}
+                            onClear={() => updateSection('hair', { custom_headwear_texture_b64: null })}
+                            onBlendChange={(v) => updateSection('hair', { custom_headwear_blend: v })}
+                          />
                         </>
                       )}
                     </Section>
@@ -961,57 +1065,43 @@ export function App() {
 
                 {activeTab === 'clothing' && (
                   <div className="space-y-2.5">
-                    {/* Sub-tabs inside Clothing: Garments & Shoes | Textures & Clip Art | Import .mhclo */}
                     <div className="grid grid-cols-3 gap-1 rounded border border-[#3e4148] bg-[#1b1d21] p-0.5 text-[10px]">
-                      <button
-                        onClick={() => setClothSubTab('garments')}
-                        className={`rounded py-1 font-medium ${clothSubTab === 'garments' ? 'bg-[#4772b3] text-white' : 'text-[#9ea4ae] hover:text-white'}`}
-                      >
+                      <button onClick={() => setClothSubTab('garments')} className={`rounded py-1 font-medium ${clothSubTab === 'garments' ? 'bg-[#4772b3] text-white' : 'text-[#9ea4ae] hover:text-white'}`}>
                         Garments & Shoes
                       </button>
-                      <button
-                        onClick={() => setClothSubTab('textures')}
-                        className={`rounded py-1 font-medium ${clothSubTab === 'textures' ? 'bg-[#e87a24] text-black' : 'text-[#9ea4ae] hover:text-white'}`}
-                      >
+                      <button onClick={() => setClothSubTab('textures')} className={`rounded py-1 font-medium ${clothSubTab === 'textures' ? 'bg-[#e87a24] text-black' : 'text-[#9ea4ae] hover:text-white'}`}>
                         Textures & Art
                       </button>
-                      <button
-                        onClick={() => setClothSubTab('mhclo')}
-                        className={`rounded py-1 font-medium ${clothSubTab === 'mhclo' ? 'bg-emerald-600 text-white' : 'text-[#9ea4ae] hover:text-white'}`}
-                      >
-                        Import .mhclo
+                      <button onClick={() => setClothSubTab('import')} className={`rounded py-1 font-medium ${clothSubTab === 'import' ? 'bg-emerald-600 text-white' : 'text-[#9ea4ae] hover:text-white'}`}>
+                        Import 3D
                       </button>
                     </div>
 
                     {clothSubTab === 'garments' && (
                       <>
                         <Section title="Top Garment" defaultOpen>
-                          <div className="space-y-1">
-                            <label className="text-[10px] text-[#a5abb6]">Style (Indian Tailored + MakeHuman CC0)</label>
-                            <select
-                              value={spec.clothing.top}
-                              onChange={(e) => updateSection('clothing', { top: e.target.value as any, top_custom_mhclo: null })}
-                              className="w-full rounded border border-[#4a4d55] bg-[#1a1c1f] px-2 py-1 text-[11px] text-white outline-none"
-                            >
-                              <option value="none">None (Bare Upper)</option>
-                              <optgroup label="MakeHuman CC0 Tailored Garments">
-                                <option value="tshirt">Relaxed T-Shirt (MakeHuman CC0)</option>
-                                <option value="mh_tshirt">Fitted T-Shirt (MakeHuman CC0)</option>
-                                <option value="mh_polo">Collared Polo Shirt (MakeHuman CC0)</option>
-                                <option value="mh_sweater">Long-Sleeve Pullover (MakeHuman CC0)</option>
-                                <option value="mh_bodice">Fitted Blouse / Bodice (MakeHuman CC0)</option>
-                              </optgroup>
-                              <optgroup label="Parametric Indian Tops (Straight Tailored Hems)">
-                                <option value="kurta_long">Long Kurta</option>
-                                <option value="kurta_short">Short Kurta / Tunic</option>
-                                <option value="sherwani">Sherwani Coat</option>
-                                <option value="nehru_jacket">Nehru Jacket (Sleeveless)</option>
-                                <option value="saree_blouse">Saree Blouse</option>
-                                <option value="choli_blouse">Choli Blouse</option>
-                              </optgroup>
-                            </select>
-                          </div>
-
+                          <select
+                            value={spec.clothing.top}
+                            onChange={(e) => updateSection('clothing', { top: e.target.value as any, top_custom_mhclo: null })}
+                            className="w-full rounded border border-[#4a4d55] bg-[#1a1c1f] px-2 py-1 text-[11px] text-white outline-none"
+                          >
+                            <option value="none">None (Bare Upper)</option>
+                            <optgroup label="MakeHuman CC0 Tailored Garments">
+                              <option value="tshirt">Relaxed T-Shirt (MakeHuman CC0)</option>
+                              <option value="mh_tshirt">Fitted T-Shirt (MakeHuman CC0)</option>
+                              <option value="mh_polo">Collared Polo Shirt (MakeHuman CC0)</option>
+                              <option value="mh_sweater">Long-Sleeve Pullover (MakeHuman CC0)</option>
+                              <option value="mh_bodice">Fitted Blouse / Bodice (MakeHuman CC0)</option>
+                            </optgroup>
+                            <optgroup label="Parametric Indian Tops (Straight Hems)">
+                              <option value="kurta_long">Long Kurta</option>
+                              <option value="kurta_short">Short Kurta / Tunic</option>
+                              <option value="sherwani">Sherwani Coat</option>
+                              <option value="nehru_jacket">Nehru Jacket</option>
+                              <option value="saree_blouse">Saree Blouse</option>
+                              <option value="choli_blouse">Choli Blouse</option>
+                            </optgroup>
+                          </select>
                           {spec.clothing.top !== 'none' && (
                             <>
                               <SliderRow label="Fit / Ease" value={spec.clothing.top_ease} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { top_ease: v })} />
@@ -1030,9 +1120,9 @@ export function App() {
                                     ]}
                                     onChange={(v) => updateSection('clothing', { top_neckline: v as any })}
                                   />
-                                  <SliderRow label="Hem Length (Crop → Knee)" value={spec.clothing.top_hem_length} min={0} max={1} step={0.02} onChange={(v) => updateSection('clothing', { top_hem_length: v })} />
+                                  <SliderRow label="Hem Length" value={spec.clothing.top_hem_length} min={0} max={1} step={0.02} onChange={(v) => updateSection('clothing', { top_hem_length: v })} />
                                   <SliderRow label="Sleeve Length" value={spec.clothing.top_sleeve_length} min={0} max={1} step={0.02} onChange={(v) => updateSection('clothing', { top_sleeve_length: v })} />
-                                  <SliderRow label="Hem A-Line Flare" value={spec.clothing.top_flare} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { top_flare: v })} />
+                                  <SliderRow label="Hem Flare" value={spec.clothing.top_flare} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { top_flare: v })} />
                                 </>
                               )}
                             </>
@@ -1040,31 +1130,27 @@ export function App() {
                         </Section>
 
                         <Section title="Bottom Garment" defaultOpen>
-                          <div className="space-y-1">
-                            <label className="text-[10px] text-[#a5abb6]">Style (Indian Tailored + MakeHuman CC0)</label>
-                            <select
-                              value={spec.clothing.bottom}
-                              onChange={(e) => updateSection('clothing', { bottom: e.target.value as any, bottom_custom_mhclo: null })}
-                              className="w-full rounded border border-[#4a4d55] bg-[#1a1c1f] px-2 py-1 text-[11px] text-white outline-none"
-                            >
-                              <option value="none">None</option>
-                              <optgroup label="MakeHuman CC0 Tailored Bottoms">
-                                <option value="trousers">Tailored Trousers (MakeHuman CC0)</option>
-                                <option value="salwar">Billowing Salwar / Harem (MakeHuman CC0)</option>
-                                <option value="mh_long_skirt">Full Pleated Skirt / Lehenga (MakeHuman CC0)</option>
-                                <option value="shorts">Tailored Shorts (MakeHuman CC0)</option>
-                              </optgroup>
-                              <optgroup label="Parametric Indian Bottoms (Straight Hems)">
-                                <option value="pajama">Kurta Pajama</option>
-                                <option value="churidar">Churidar</option>
-                                <option value="jeans">Fitted Jeans</option>
-                                <option value="saree_skirt">Pleated Saree Skirt</option>
-                                <option value="dhoti">Dhoti Wrap</option>
-                                <option value="lungi">Lungi Wrap</option>
-                              </optgroup>
-                            </select>
-                          </div>
-
+                          <select
+                            value={spec.clothing.bottom}
+                            onChange={(e) => updateSection('clothing', { bottom: e.target.value as any, bottom_custom_mhclo: null })}
+                            className="w-full rounded border border-[#4a4d55] bg-[#1a1c1f] px-2 py-1 text-[11px] text-white outline-none"
+                          >
+                            <option value="none">None</option>
+                            <optgroup label="MakeHuman CC0 Tailored Bottoms">
+                              <option value="trousers">Tailored Trousers (MakeHuman CC0)</option>
+                              <option value="salwar">Billowing Salwar / Harem (MakeHuman CC0)</option>
+                              <option value="mh_long_skirt">Full Pleated Skirt / Lehenga (MakeHuman CC0)</option>
+                              <option value="shorts">Tailored Shorts (MakeHuman CC0)</option>
+                            </optgroup>
+                            <optgroup label="Parametric Indian Bottoms (Straight Hems)">
+                              <option value="pajama">Kurta Pajama</option>
+                              <option value="churidar">Churidar</option>
+                              <option value="jeans">Fitted Jeans</option>
+                              <option value="saree_skirt">Pleated Saree Skirt</option>
+                              <option value="dhoti">Dhoti Wrap</option>
+                              <option value="lungi">Lungi Wrap</option>
+                            </optgroup>
+                          </select>
                           {spec.clothing.bottom !== 'none' && (
                             <>
                               <SliderRow label="Fit / Ease" value={spec.clothing.bottom_ease} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { bottom_ease: v })} />
@@ -1108,7 +1194,7 @@ export function App() {
                           )}
                         </Section>
 
-                        <Section title="Footwear (Real MakeHuman CC0 Shoes & Chappal)" defaultOpen>
+                        <Section title="Footwear & Shoe Texture Slot" defaultOpen>
                           <SelectRow
                             label="Shoe Style"
                             value={spec.clothing.footwear}
@@ -1126,17 +1212,18 @@ export function App() {
                           />
                           {spec.clothing.footwear !== 'barefoot' && (
                             <>
-                              <ColorRow
-                                label="Shoe Color"
-                                value={spec.clothing.footwear_color}
-                                swatches={['#242428', '#5c3a21', '#8b5a2b', '#1d3557', '#a3162b', '#e8e4dc']}
-                                onChange={(v) => updateSection('clothing', { footwear_color: v })}
-                              />
-                              <ColorRow
-                                label="Sole / Embroidery Trim"
-                                value={spec.clothing.footwear_accent || '#e8e4dc'}
-                                swatches={['#f0ece2', '#e8c45e', '#1c1c1e', '#8b5a2b', '#d94832']}
-                                onChange={(v) => updateSection('clothing', { footwear_accent: v })}
+                              <ColorRow label="Shoe Color" value={spec.clothing.footwear_color} swatches={['#242428', '#5c3a21', '#8b5a2b', '#1d3557', '#a3162b', '#e8e4dc']} onChange={(v) => updateSection('clothing', { footwear_color: v })} />
+                              <ColorRow label="Sole / Trim" value={spec.clothing.footwear_accent || '#e8e4dc'} swatches={['#f0ece2', '#e8c45e', '#1c1c1e', '#8b5a2b', '#d94832']} onChange={(v) => updateSection('clothing', { footwear_accent: v })} />
+                              <SimpleTextureSlot
+                                title="Custom Footwear Texture"
+                                imageB64={spec.clothing.footwear_custom_texture_b64}
+                                blend={spec.clothing.footwear_custom_texture_blend ?? 0.92}
+                                scale={spec.clothing.footwear_custom_texture_scale ?? 1.0}
+                                showScale
+                                onUpload={(b64) => updateSection('clothing', { footwear_custom_texture_b64: b64 })}
+                                onClear={() => updateSection('clothing', { footwear_custom_texture_b64: null })}
+                                onBlendChange={(v) => updateSection('clothing', { footwear_custom_texture_blend: v })}
+                                onScaleChange={(v) => updateSection('clothing', { footwear_custom_texture_scale: v })}
                               />
                             </>
                           )}
@@ -1147,7 +1234,7 @@ export function App() {
                     {clothSubTab === 'textures' && (
                       <div className="space-y-2.5">
                         <PillGroup
-                          label="Customize Garment Layer"
+                          label="Garment Texture & Decal Layer"
                           value={texTarget}
                           options={[
                             { value: 'top_textile', label: 'Top' },
@@ -1162,72 +1249,78 @@ export function App() {
                           catalog={catalog}
                           onChange={(patch) => updateTextile(texTarget, patch)}
                         />
+                        <Section title="All Other Material Texture Slots">
+                          <SimpleTextureSlot
+                            title="Footwear Texture"
+                            imageB64={spec.clothing.footwear_custom_texture_b64}
+                            blend={spec.clothing.footwear_custom_texture_blend ?? 0.92}
+                            scale={spec.clothing.footwear_custom_texture_scale ?? 1.0}
+                            showScale
+                            onUpload={(b64) => updateSection('clothing', { footwear_custom_texture_b64: b64 })}
+                            onClear={() => updateSection('clothing', { footwear_custom_texture_b64: null })}
+                            onBlendChange={(v) => updateSection('clothing', { footwear_custom_texture_blend: v })}
+                            onScaleChange={(v) => updateSection('clothing', { footwear_custom_texture_scale: v })}
+                          />
+                          <SimpleTextureSlot
+                            title="Skin / Body Texture"
+                            imageB64={spec.skin.custom_skin_texture_b64}
+                            blend={spec.skin.custom_skin_blend ?? 0.9}
+                            onUpload={(b64) => updateSection('skin', { custom_skin_texture_b64: b64 })}
+                            onClear={() => updateSection('skin', { custom_skin_texture_b64: null })}
+                            onBlendChange={(v) => updateSection('skin', { custom_skin_blend: v })}
+                          />
+                          <SimpleTextureSlot
+                            title="Hair Texture"
+                            imageB64={spec.hair.custom_hair_texture_b64}
+                            blend={spec.hair.custom_hair_blend ?? 0.85}
+                            onUpload={(b64) => updateSection('hair', { custom_hair_texture_b64: b64 })}
+                            onClear={() => updateSection('hair', { custom_hair_texture_b64: null })}
+                            onBlendChange={(v) => updateSection('hair', { custom_hair_blend: v })}
+                          />
+                          <SimpleTextureSlot
+                            title="Headwear Texture"
+                            imageB64={spec.hair.custom_headwear_texture_b64}
+                            blend={spec.hair.custom_headwear_blend ?? 0.9}
+                            onUpload={(b64) => updateSection('hair', { custom_headwear_texture_b64: b64 })}
+                            onClear={() => updateSection('hair', { custom_headwear_texture_b64: null })}
+                            onBlendChange={(v) => updateSection('hair', { custom_headwear_blend: v })}
+                          />
+                          <SimpleTextureSlot
+                            title="Eye Iris Texture"
+                            imageB64={spec.skin.custom_eye_texture_b64}
+                            onUpload={(b64) => updateSection('skin', { custom_eye_texture_b64: b64 })}
+                            onClear={() => updateSection('skin', { custom_eye_texture_b64: null })}
+                          />
+                        </Section>
                       </div>
                     )}
 
-                    {clothSubTab === 'mhclo' && (
-                      <Section title="Import Any MakeHuman Community .mhclo" defaultOpen>
-                        <p className="text-[10px] leading-relaxed text-[#9ea4ae]">
-                          Download any CC0 garment or shoe from <strong>static.makehumancommunity.org</strong> and drop its{' '}
-                          <code>.mhclo</code> + <code>.obj</code> files here to fit it to your character automatically!
-                        </p>
-                        <SelectRow
-                          label="Equip Slot"
-                          value={mhCategory}
-                          options={[
-                            { value: 'top', label: 'Top' },
-                            { value: 'bottom', label: 'Bottom' },
-                            { value: 'footwear', label: 'Footwear' },
-                          ]}
-                          onChange={(v) => setMhCategory(v as any)}
-                        />
-                        <input
-                          type="text"
-                          value={mhLabel}
-                          onChange={(e) => setMhLabel(e.target.value)}
-                          placeholder="Asset Label"
-                          className="w-full rounded border border-[#444] bg-[#1a1c1f] px-2 py-1 text-[11px] text-white outline-none"
-                        />
-                        <label className="flex cursor-pointer items-center justify-between rounded border border-dashed border-[#4d5360] bg-[#1d1f23] px-2.5 py-1.5 text-[10px] text-[#cfd5de] hover:border-emerald-400">
-                          <span>{mhcloText ? '✓ .mhclo file loaded' : '1. Choose .mhclo file'}</span>
-                          <Upload className="h-3.5 w-3.5 text-emerald-400" />
-                          <input
-                            type="file"
-                            accept=".mhclo"
-                            className="hidden"
-                            onChange={async (e) => {
-                              const f = e.target.files?.[0];
-                              if (f) setMhcloText(await f.text());
-                            }}
-                          />
-                        </label>
-                        <label className="flex cursor-pointer items-center justify-between rounded border border-dashed border-[#4d5360] bg-[#1d1f23] px-2.5 py-1.5 text-[10px] text-[#cfd5de] hover:border-emerald-400">
-                          <span>{mhObjText ? '✓ .obj file loaded' : '2. Choose matching .obj file'}</span>
-                          <Upload className="h-3.5 w-3.5 text-emerald-400" />
-                          <input
-                            type="file"
-                            accept=".obj"
-                            className="hidden"
-                            onChange={async (e) => {
-                              const f = e.target.files?.[0];
-                              if (f) setMhObjText(await f.text());
-                            }}
-                          />
-                        </label>
-                        <button
-                          onClick={handleUploadCustomMhclo}
-                          className="w-full rounded bg-emerald-600 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
-                        >
-                          Fit & Equip .mhclo Asset
-                        </button>
-                      </Section>
+                    {clothSubTab === 'import' && (
+                      <EffortlessAssetImporter
+                        spec={spec}
+                        onEquipped={(cat, aid, lbl, kind, tris) => {
+                          fetchAssetsCatalog().then(setCatalog).catch(() => {});
+                          if (cat === 'top') updateSection('clothing', { top_custom_mhclo: aid, top: 'mh_tshirt' });
+                          else if (cat === 'bottom') updateSection('clothing', { bottom_custom_mhclo: aid, bottom: 'mh_trousers' });
+                          else if (cat === 'footwear') updateSection('clothing', { footwear_custom_mhclo: aid, footwear: 'sneakers' });
+                          else if (cat === 'hair') updateSection('hair', { hair_custom_mhclo: aid, style: 'short_crop' });
+                          else if (cat === 'headwear') updateSection('hair', { headwear_custom_mhclo: aid, headwear: 'baseball_cap' });
+                          flashToast(`Auto-rigged & equipped "${lbl}" (${kind}, ${tris} tris)!`);
+                        }}
+                        onUpdateAdjust={(slot, patch) => {
+                          const key = `${slot}_custom_adjust` as 'top_custom_adjust' | 'bottom_custom_adjust' | 'footwear_custom_adjust';
+                          const cur = spec.clothing[key] || { scale: 1, offset_y: 0, offset_z: 0, auto_conform: true };
+                          updateSection('clothing', { [key]: { ...cur, ...patch } } as any);
+                        }}
+                        onError={(m) => setError(m)}
+                      />
                     )}
                   </div>
                 )}
 
                 {activeTab === 'export' && (
                   <div className="space-y-2.5">
-                    <Section title="Godot 4 Rig & IK Helpers" defaultOpen>
+                    <Section title="Godot 4 Rig & Rigify IK Helpers" defaultOpen>
                       <SelectRow
                         label="Skeleton Profile"
                         value={spec.export.rig_type}
@@ -1239,7 +1332,7 @@ export function App() {
                         onChange={(v) => updateSection('export', { rig_type: v as any })}
                       />
                       <ToggleRow
-                        label="Include Rigify IK Helper Bones (CTRL_COG, IK_Hand/Foot, Poles)"
+                        label="Include Rigify IK Helpers (Limb + Pole + HandGrip)"
                         checked={spec.export.include_ik_helpers ?? true}
                         onChange={(v) => updateSection('export', { include_ik_helpers: v })}
                       />
@@ -1297,10 +1390,7 @@ export function App() {
                         {ALL_ANIMATIONS.map((a) => {
                           const checked = spec.export.animations.includes(a.id);
                           return (
-                            <label
-                              key={a.id}
-                              className="flex cursor-pointer items-center gap-1.5 rounded border border-[#3a3c42] bg-[#202226] px-2 py-1 text-[10px]"
-                            >
+                            <label key={a.id} className="flex cursor-pointer items-center gap-1.5 rounded border border-[#3a3c42] bg-[#202226] px-2 py-1 text-[10px]">
                               <input
                                 type="checkbox"
                                 checked={checked}
@@ -1322,7 +1412,6 @@ export function App() {
               </div>
             </>
           ) : (
-            /* Dedicated Animation Studio Side Panel (NO Design Clutter!) */
             <div className="flex-1 overflow-y-auto">
               <AnimationStudioPanel
                 poseMode={poseMode}
@@ -1338,6 +1427,7 @@ export function App() {
                 onGizmoModeChange={setGizmoMode}
                 bonePoses={bonePoses}
                 onUpdateBonePose={handleUpdateSingleBonePose}
+                onBatchBonePoseChange={handleBatchBonePoseChange}
                 onReplaceAllPoses={(poses) => {
                   setBonePoses(poses);
                   if (autoKey) handleInsertKeyframe(scrubTime ?? currentTime, poses);
@@ -1375,13 +1465,14 @@ export function App() {
                     setError(e.message);
                   }
                 }}
+                onError={(m) => setError(m)}
+                onToast={(m) => flashToast(m)}
               />
             </div>
           )}
         </aside>
       </div>
 
-      {/* Status Toasts & Errors */}
       {toast && (
         <div className="fixed bottom-12 left-4 z-50 flex items-center gap-2 rounded border border-emerald-500/60 bg-[#182922] px-3 py-2 text-xs text-emerald-200 shadow-lg">
           <CheckCircle2 className="h-4 w-4 text-emerald-400" />
@@ -1395,11 +1486,7 @@ export function App() {
         </div>
       )}
 
-      <BatchFactoryModal
-        open={batchOpen}
-        baseSpec={spec}
-        onClose={() => setBatchOpen(false)}
-      />
+      <BatchFactoryModal open={batchOpen} baseSpec={spec} onClose={() => setBatchOpen(false)} />
     </div>
   );
 }

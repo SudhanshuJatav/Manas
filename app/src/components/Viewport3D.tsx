@@ -11,7 +11,6 @@ import {
   Loader2,
   Layers,
   Box,
-  Move3D,
   Move,
   RefreshCw,
 } from 'lucide-react';
@@ -49,6 +48,7 @@ export const POSEABLE_BONES: { id: string; label: string; group: string }[] = [
 
 export type IKHandleId = 'IK_Hand_L' | 'IK_Hand_R' | 'IK_Foot_L' | 'IK_Foot_R' | 'CTRL_COG';
 
+// Complete bone alias table covering Body + ALL 30 Finger Bones across Godot, MakeHuman, and Mixamo rigs!
 const BONE_ALIASES: Record<string, string[]> = {
   Hips: ['Hips', 'pelvis', 'mixamorig:Hips'],
   Spine: ['Spine', 'spine_01', 'mixamorig:Spine'],
@@ -70,8 +70,41 @@ const BONE_ALIASES: Record<string, string[]> = {
   RightUpperLeg: ['RightUpperLeg', 'thigh_r', 'mixamorig:RightUpLeg'],
   RightLowerLeg: ['RightLowerLeg', 'calf_r', 'mixamorig:RightLeg'],
   RightFoot: ['RightFoot', 'foot_r', 'mixamorig:RightFoot'],
+  // Left Fingers (15)
+  LeftThumbMetacarpal: ['LeftThumbMetacarpal', 'thumb_01_l', 'mixamorig:LeftHandThumb1'],
+  LeftThumbProximal: ['LeftThumbProximal', 'thumb_02_l', 'mixamorig:LeftHandThumb2'],
+  LeftThumbDistal: ['LeftThumbDistal', 'thumb_03_l', 'mixamorig:LeftHandThumb3'],
+  LeftIndexProximal: ['LeftIndexProximal', 'index_01_l', 'mixamorig:LeftHandIndex1'],
+  LeftIndexIntermediate: ['LeftIndexIntermediate', 'index_02_l', 'mixamorig:LeftHandIndex2'],
+  LeftIndexDistal: ['LeftIndexDistal', 'index_03_l', 'mixamorig:LeftHandIndex3'],
+  LeftMiddleProximal: ['LeftMiddleProximal', 'middle_01_l', 'mixamorig:LeftHandMiddle1'],
+  LeftMiddleIntermediate: ['LeftMiddleIntermediate', 'middle_02_l', 'mixamorig:LeftHandMiddle2'],
+  LeftMiddleDistal: ['LeftMiddleDistal', 'middle_03_l', 'mixamorig:LeftHandMiddle3'],
+  LeftRingProximal: ['LeftRingProximal', 'ring_01_l', 'mixamorig:LeftHandRing1'],
+  LeftRingIntermediate: ['LeftRingIntermediate', 'ring_02_l', 'mixamorig:LeftHandRing2'],
+  LeftRingDistal: ['LeftRingDistal', 'ring_03_l', 'mixamorig:LeftHandRing3'],
+  LeftLittleProximal: ['LeftLittleProximal', 'pinky_01_l', 'mixamorig:LeftHandPinky1'],
+  LeftLittleIntermediate: ['LeftLittleIntermediate', 'pinky_02_l', 'mixamorig:LeftHandPinky2'],
+  LeftLittleDistal: ['LeftLittleDistal', 'pinky_03_l', 'mixamorig:LeftHandPinky3'],
+  // Right Fingers (15)
+  RightThumbMetacarpal: ['RightThumbMetacarpal', 'thumb_01_r', 'mixamorig:RightHandThumb1'],
+  RightThumbProximal: ['RightThumbProximal', 'thumb_02_r', 'mixamorig:RightHandThumb2'],
+  RightThumbDistal: ['RightThumbDistal', 'thumb_03_r', 'mixamorig:RightHandThumb3'],
+  RightIndexProximal: ['RightIndexProximal', 'index_01_r', 'mixamorig:RightHandIndex1'],
+  RightIndexIntermediate: ['RightIndexIntermediate', 'index_02_r', 'mixamorig:RightHandIndex2'],
+  RightIndexDistal: ['RightIndexDistal', 'index_03_r', 'mixamorig:RightHandIndex3'],
+  RightMiddleProximal: ['RightMiddleProximal', 'middle_01_r', 'mixamorig:RightHandMiddle1'],
+  RightMiddleIntermediate: ['RightMiddleIntermediate', 'middle_02_r', 'mixamorig:RightHandMiddle2'],
+  RightMiddleDistal: ['RightMiddleDistal', 'middle_03_r', 'mixamorig:RightHandMiddle3'],
+  RightRingProximal: ['RightRingProximal', 'ring_01_r', 'mixamorig:RightHandRing1'],
+  RightRingIntermediate: ['RightRingIntermediate', 'ring_02_r', 'mixamorig:RightHandRing2'],
+  RightRingDistal: ['RightRingDistal', 'ring_03_r', 'mixamorig:RightHandRing3'],
+  RightLittleProximal: ['RightLittleProximal', 'pinky_01_r', 'mixamorig:RightHandPinky1'],
+  RightLittleIntermediate: ['RightLittleIntermediate', 'pinky_02_r', 'mixamorig:RightHandPinky2'],
+  RightLittleDistal: ['RightLittleDistal', 'pinky_03_r', 'mixamorig:RightHandPinky3'],
 };
 
+const ALL_CANONICAL_BONES = Object.keys(BONE_ALIASES);
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
 
@@ -139,7 +172,7 @@ interface Viewport3DProps {
   onGizmoModeChange: (m: 'translate' | 'rotate') => void;
   bonePoses: Record<string, BonePose>;
   onBatchBonePoseChange: (patch: Record<string, BonePose>) => void;
-  onPoseDragEnd?: () => void;
+  onPoseDragEnd?: (finalPatch?: Record<string, BonePose>) => void;
   activeClip: string;
   customClips: CustomAnimationClip[];
   playing: boolean;
@@ -148,6 +181,7 @@ interface Viewport3DProps {
   onTimeUpdate: (t: number, duration: number) => void;
   onBuiltInClipsLoaded: (names: string[]) => void;
   captureRequestRef: React.MutableRefObject<(() => Record<string, BonePose>) | null>;
+  cameraPresetRef?: React.MutableRefObject<((preset: 'full' | 'face' | 'hands' | 'shoes') => void) | null>;
   onStyleModeChange: (m: StyleMode) => void;
   onShadingModeChange: (s: ShadingMode) => void;
 }
@@ -178,6 +212,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   onTimeUpdate,
   onBuiltInClipsLoaded,
   captureRequestRef,
+  cameraPresetRef,
   onStyleModeChange,
   onShadingModeChange,
 }) => {
@@ -198,6 +233,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const restPosMapRef = useRef<Record<string, THREE.Vector3>>({});
   const customClockRef = useRef<number>(0);
   const isDraggingGizmoRef = useRef<boolean>(false);
+  // Zero-latency mutable drag buffer so React NEVER stalls 60 FPS gizmo dragging!
+  const pendingDragPatchRef = useRef<Record<string, BonePose>>({});
 
   const [wireframe, setWireframe] = useState(false);
   const [solidClay, setSolidClay] = useState(false);
@@ -251,25 +288,26 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const applyPoseToBones = (poses: Record<string, BonePose>) => {
     const bmap = bonesMapRef.current;
     const rpos = restPosMapRef.current;
-    for (const def of POSEABLE_BONES) {
-      const node = bmap[def.id];
+    for (const id of ALL_CANONICAL_BONES) {
+      const node = bmap[id];
       if (!node) continue;
-      const p = poses[def.id];
+      const p = poses[id];
       if (p) {
         node.rotation.set(p.rx * DEG2RAD, p.ry * DEG2RAD, p.rz * DEG2RAD, 'XYZ');
-        const rp = rpos[def.id];
-        if (rp) {
+        const rp = rpos[id];
+        if (rp && (p.tx !== undefined || p.ty !== undefined || p.tz !== undefined)) {
           node.position.set(rp.x + (p.tx ?? 0), rp.y + (p.ty ?? 0), rp.z + (p.tz ?? 0));
+        } else if (rp) {
+          node.position.copy(rp);
         }
       } else {
         node.rotation.set(0, 0, 0, 'XYZ');
-        const rp = rpos[def.id];
+        const rp = rpos[id];
         if (rp) node.position.copy(rp);
       }
     }
   };
 
-  // Sync clickable Rigify IK/FK markers to current live bone world positions
   const syncRigMarkers = () => {
     const overlay = rigOverlayGroupRef.current;
     if (!overlay) return;
@@ -315,32 +353,65 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     }
   };
 
-  // Expose live pose capture
   useEffect(() => {
     captureRequestRef.current = () => {
       const captured: Record<string, BonePose> = {};
       const bmap = bonesMapRef.current;
       const rpos = restPosMapRef.current;
       const eul = new THREE.Euler(0, 0, 0, 'XYZ');
-      for (const def of POSEABLE_BONES) {
-        const node = bmap[def.id];
+      for (const id of ALL_CANONICAL_BONES) {
+        const node = bmap[id];
         if (!node) continue;
         eul.setFromQuaternion(node.quaternion, 'XYZ');
-        const rp = rpos[def.id];
-        captured[def.id] = {
-          rx: Math.round(eul.x * RAD2DEG * 10) / 10,
-          ry: Math.round(eul.y * RAD2DEG * 10) / 10,
-          rz: Math.round(eul.z * RAD2DEG * 10) / 10,
-          tx: rp ? Math.round((node.position.x - rp.x) * 1000) / 1000 : 0,
-          ty: rp ? Math.round((node.position.y - rp.y) * 1000) / 1000 : 0,
-          tz: rp ? Math.round((node.position.z - rp.z) * 1000) / 1000 : 0,
-        };
+        const rp = rpos[id];
+        const rx = Math.round(eul.x * RAD2DEG * 10) / 10;
+        const ry = Math.round(eul.y * RAD2DEG * 10) / 10;
+        const rz = Math.round(eul.z * RAD2DEG * 10) / 10;
+        const tx = rp ? Math.round((node.position.x - rp.x) * 1000) / 1000 : 0;
+        const ty = rp ? Math.round((node.position.y - rp.y) * 1000) / 1000 : 0;
+        const tz = rp ? Math.round((node.position.z - rp.z) * 1000) / 1000 : 0;
+        if (Math.abs(rx) > 0.05 || Math.abs(ry) > 0.05 || Math.abs(rz) > 0.05 || Math.abs(tx) > 0.001 || Math.abs(ty) > 0.001 || Math.abs(tz) > 0.001) {
+          captured[id] = { rx, ry, rz, tx, ty, tz };
+        }
       }
       return captured;
     };
   }, [captureRequestRef]);
 
-  // Initialize Blender-style 3D Viewport + TransformControls once
+  const setCameraPreset = (pos: [number, number, number], target: [number, number, number]) => {
+    if (!cameraRef.current || !controlsRef.current) return;
+    cameraRef.current.position.set(...pos);
+    controlsRef.current.target.set(...target);
+    controlsRef.current.update();
+  };
+
+  const focusHandsCamera = () => {
+    const bmap = bonesMapRef.current;
+    const handBone =
+      (stateRef.current.selectedIKHandle === 'IK_Hand_L' ? bmap.LeftHand : bmap.RightHand) ||
+      bmap.LeftHand ||
+      bmap.RightHand;
+    if (handBone) {
+      const wp = new THREE.Vector3();
+      handBone.getWorldPosition(wp);
+      const sideSign = wp.x >= 0 ? -1 : 1;
+      setCameraPreset([wp.x + sideSign * 0.24, wp.y + 0.06, wp.z + 0.42], [wp.x, wp.y - 0.04, wp.z + 0.03]);
+    } else {
+      setCameraPreset([0.18, 0.96, 0.88], [0.43, 0.92, 0.22]);
+    }
+  };
+
+  useEffect(() => {
+    if (!cameraPresetRef) return;
+    cameraPresetRef.current = (preset) => {
+      if (preset === 'face') setCameraPreset([0, 1.50, 0.85], [0, 1.47, 0]);
+      else if (preset === 'hands') focusHandsCamera();
+      else if (preset === 'shoes') setCameraPreset([0.32, 0.24, 0.98], [0, 0.14, 0.04]);
+      else setCameraPreset([0.35, 1.0, 3.45], [0, 0.9, 0]);
+    };
+  }, [cameraPresetRef]);
+
+  // Initialize Blender-style 3D Viewport + Zero-Latency TransformControls once
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -367,12 +438,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     controls.target.set(0, 0.90, 0);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
-    controls.minDistance = 0.5;
+    controls.minDistance = 0.38;
     controls.maxDistance = 8.0;
     controls.maxPolarAngle = Math.PI * 0.53;
     controlsRef.current = controls;
 
-    // Blender-style 3D Studio Lighting
     scene.add(new THREE.HemisphereLight('#f2f6ff', '#4b4540', 1.25));
     const keyLight = new THREE.DirectionalLight('#fff5e8', 2.2);
     keyLight.position.set(2.5, 4.2, 3.2);
@@ -389,7 +459,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     rimLight.position.set(0.2, 2.6, -3.4);
     scene.add(rimLight);
 
-    // Blender Floor Grid + X/Z Axes
     const grid = new THREE.GridHelper(10, 20, '#44484f', '#2f3237');
     scene.add(grid);
 
@@ -411,14 +480,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     shadowPlane.receiveShadow = true;
     scene.add(shadowPlane);
 
-    // Rigify-Style Interactive Rig Overlay (FK Spheres + Cyan IK Octahedrons!)
     const overlayGroup = new THREE.Group();
     overlayGroup.visible = false;
     scene.add(overlayGroup);
     rigOverlayGroupRef.current = overlayGroup;
 
-    const fkGeom = new THREE.SphereGeometry(0.022, 12, 12);
-    const ikGeom = new THREE.OctahedronGeometry(0.044, 0);
+    const fkGeom = new THREE.SphereGeometry(0.017, 12, 12);
+    const ikGeom = new THREE.OctahedronGeometry(0.026, 0);
 
     for (const def of POSEABLE_BONES) {
       const m = new THREE.Mesh(
@@ -439,7 +507,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           depthTest: false,
           transparent: true,
           opacity: 0.92,
-          wireframe: false,
         })
       );
       m.renderOrder = 950;
@@ -448,7 +515,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       ikMarkerMapRef.current[hid] = m;
     });
 
-    // Dummy object driven by TransformControls for IK dragging & FK rotation
     const dummy = new THREE.Object3D();
     scene.add(dummy);
     ikGizmoDummyRef.current = dummy;
@@ -464,18 +530,27 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const dragging = Boolean(ev.value);
       isDraggingGizmoRef.current = dragging;
       controls.enabled = !dragging;
-      if (!dragging && stateRef.current.onPoseDragEnd) {
-        stateRef.current.onPoseDragEnd();
+      if (dragging) {
+        pendingDragPatchRef.current = {};
+      } else {
+        const finalPatch = pendingDragPatchRef.current;
+        if (Object.keys(finalPatch).length > 0) {
+          stateRef.current.onBatchBonePoseChange(finalPatch);
+        }
+        if (stateRef.current.onPoseDragEnd) {
+          stateRef.current.onPoseDragEnd(finalPatch);
+        }
+        pendingDragPatchRef.current = {};
       }
     });
 
+    // ZERO-LATENCY DIRECT SCENE-GRAPH UPDATE ON EVERY POINTER MOVE!
     tCtrl.addEventListener('objectChange', () => {
       if (!isDraggingGizmoRef.current) return;
       const st = stateRef.current;
       const bmap = bonesMapRef.current;
       const rpos = restPosMapRef.current;
 
-      // Case 1: Dragging a Rigify IK Handle!
       if (st.selectedIKHandle) {
         const hid = st.selectedIKHandle;
         if (hid === 'CTRL_COG') {
@@ -484,27 +559,26 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           if (!hipsNode || !rp) return;
           const parentInv = hipsNode.parent ? hipsNode.parent.matrixWorld.clone().invert() : new THREE.Matrix4();
           const localP = dummy.position.clone().applyMatrix4(parentInv);
-          const cur = st.bonePoses['Hips'] || { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 };
+          const cur = pendingDragPatchRef.current['Hips'] || st.bonePoses['Hips'] || { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 };
           if (st.gizmoMode === 'translate') {
-            st.onBatchBonePoseChange({
-              Hips: {
-                ...cur,
-                tx: Math.round((localP.x - rp.x) * 1000) / 1000,
-                ty: Math.round((localP.y - rp.y) * 1000) / 1000,
-                tz: Math.round((localP.z - rp.z) * 1000) / 1000,
-              },
-            });
+            hipsNode.position.copy(localP);
+            pendingDragPatchRef.current['Hips'] = {
+              ...cur,
+              tx: Math.round((localP.x - rp.x) * 1000) / 1000,
+              ty: Math.round((localP.y - rp.y) * 1000) / 1000,
+              tz: Math.round((localP.z - rp.z) * 1000) / 1000,
+            };
           } else {
+            hipsNode.quaternion.copy(dummy.quaternion);
             const e = new THREE.Euler().setFromQuaternion(dummy.quaternion, 'XYZ');
-            st.onBatchBonePoseChange({
-              Hips: {
-                ...cur,
-                rx: Math.round(e.x * RAD2DEG * 10) / 10,
-                ry: Math.round(e.y * RAD2DEG * 10) / 10,
-                rz: Math.round(e.z * RAD2DEG * 10) / 10,
-              },
-            });
+            pendingDragPatchRef.current['Hips'] = {
+              ...cur,
+              rx: Math.round(e.x * RAD2DEG * 10) / 10,
+              ry: Math.round(e.y * RAD2DEG * 10) / 10,
+              rz: Math.round(e.z * RAD2DEG * 10) / 10,
+            };
           }
+          hipsNode.updateMatrixWorld(true);
           return;
         }
 
@@ -515,20 +589,22 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         const tNode = bmap[chain.tipBone];
         if (!uNode || !lNode || !tNode) return;
 
-        // Compute natural pole target position relative to the upper joint
         const upperW = new THREE.Vector3();
         uNode.getWorldPosition(upperW);
         const poleW = upperW.clone().addScaledVector(chain.poleHintDir, 0.55);
 
         const solved = solveTwoBoneIK(uNode, lNode, tNode, dummy.position.clone(), poleW);
-        st.onBatchBonePoseChange({
-          [chain.upperBone]: solved.upperPose,
-          [chain.lowerBone]: solved.lowerPose,
-        });
+        // APPLY DIRECTLY TO THREE.JS BONES IMMEDIATELY -> 0ms INSTANTANEOUS 60 FPS MOVEMENT!
+        uNode.rotation.set(solved.upperPose.rx * DEG2RAD, solved.upperPose.ry * DEG2RAD, solved.upperPose.rz * DEG2RAD, 'XYZ');
+        lNode.rotation.set(solved.lowerPose.rx * DEG2RAD, solved.lowerPose.ry * DEG2RAD, solved.lowerPose.rz * DEG2RAD, 'XYZ');
+        uNode.updateMatrixWorld(true);
+
+        pendingDragPatchRef.current[chain.upperBone] = solved.upperPose;
+        pendingDragPatchRef.current[chain.lowerBone] = solved.lowerPose;
         return;
       }
 
-      // Case 2: Rotating or Moving a direct FK Bone!
+      // Direct FK Bone rotation/move: TransformControls already mutates bNode live every frame!
       const boneId = st.selectedBone;
       const bNode = bmap[boneId];
       if (!bNode) return;
@@ -544,10 +620,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         patch.ty = Math.round((bNode.position.y - rp.y) * 1000) / 1000;
         patch.tz = Math.round((bNode.position.z - rp.z) * 1000) / 1000;
       }
-      st.onBatchBonePoseChange({ [boneId]: patch });
+      pendingDragPatchRef.current[boneId] = patch;
     });
 
-    // Raycast click-to-select IK Handles or FK Bones directly in the 3D Viewport!
     const raycaster = new THREE.Raycaster();
     const pointerDownPos = { x: 0, y: 0 };
     const onPointerDown = (e: PointerEvent) => {
@@ -663,7 +738,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     };
   }, []);
 
-  // Attach/detach 3D TransformControls gizmo whenever selection, mode, or pose changes
+  // Attach/detach 3D TransformControls ONLY when selection/mode/model changes (NEVER on every bonePoses tick!)
   useEffect(() => {
     const tCtrl = transformCtrlRef.current;
     const dummy = ikGizmoDummyRef.current;
@@ -702,7 +777,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         tCtrl.detach();
       }
     }
-  }, [workspaceMode, poseMode, selectedBone, selectedIKHandle, gizmoMode, showRigWidgets, bonePoses, glbBuffer]);
+  }, [workspaceMode, poseMode, selectedBone, selectedIKHandle, gizmoMode, showRigWidgets, glbBuffer]);
 
   // Load new GLB
   useEffect(() => {
@@ -774,7 +849,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     );
   }, [glbBuffer]);
 
-  // Switch active built-in animation clip
   useEffect(() => {
     const mixer = mixerRef.current;
     if (!mixer || poseMode) return;
@@ -792,7 +866,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     }
   }, [activeClip, poseMode, customClips]);
 
-  // Toggle wireframe & clay shading
   useEffect(() => {
     const root = modelGroupRef.current;
     if (!root) return;
@@ -814,13 +887,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     if (skeletonHelperRef.current) skeletonHelperRef.current.visible = showSkeleton;
   }, [showSkeleton]);
 
-  const setCameraPreset = (pos: [number, number, number], target: [number, number, number]) => {
-    if (!cameraRef.current || !controlsRef.current) return;
-    cameraRef.current.position.set(...pos);
-    controlsRef.current.target.set(...target);
-    controlsRef.current.update();
-  };
-
   return (
     <div className="relative flex flex-1 flex-col overflow-hidden bg-[#232528]">
       {/* Top Viewport Header Bar */}
@@ -829,7 +895,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           {workspaceMode === 'animation' ? (
             <>
               <span className="rounded bg-[#0e7490]/30 px-2 py-0.5 text-[10px] font-semibold text-cyan-300">
-                Rigify IK/FK Viewport
+                Rigify IK/FK Viewport (Instant 60 FPS)
               </span>
               <div className="flex rounded border border-[#444] bg-[#1e1e1e] p-0.5 text-[10px]">
                 <button
@@ -841,7 +907,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
                   className={`flex items-center gap-1 rounded px-2 py-0.5 ${
                     selectedIKHandle && poseMode ? 'bg-cyan-600 text-white' : 'text-[#b5b5b5] hover:text-white'
                   }`}
-                  title="Move Rigify IK Handles (Shortcut: G)"
                 >
                   <Move className="h-3 w-3" /> IK Move (G)
                 </button>
@@ -854,7 +919,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
                   className={`flex items-center gap-1 rounded px-2 py-0.5 ${
                     !selectedIKHandle && poseMode ? 'bg-[#e87a24] text-black font-semibold' : 'text-[#b5b5b5] hover:text-white'
                   }`}
-                  title="Rotate FK Bones directly in 3D (Shortcut: R)"
                 >
                   <RefreshCw className="h-3 w-3" /> FK Rotate (R)
                 </button>
@@ -907,38 +971,23 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           <div className="flex items-center gap-0.5 rounded border border-[#3f3f3f] bg-[#1f2023] px-1 py-0.5 text-[10px] text-[#bbb]">
             <Camera className="mr-0.5 h-3 w-3 text-[#888]" />
             <button onClick={() => setCameraPreset([0.35, 1.0, 3.45], [0, 0.9, 0])} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Full</button>
-            <button onClick={() => setCameraPreset([0, 1.46, 0.92], [0, 1.44, 0])} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Face</button>
+            <button onClick={() => setCameraPreset([0, 1.50, 0.85], [0, 1.47, 0])} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Face</button>
+            <button onClick={focusHandsCamera} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Hands</button>
             <button onClick={() => setCameraPreset([0.32, 0.24, 0.98], [0, 0.14, 0.04])} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Shoes</button>
             <button onClick={() => setCameraPreset([2.6, 1.0, 0.2], [0, 0.9, 0])} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Side</button>
             <button onClick={() => setCameraPreset([0, 1.05, -3.2], [0, 0.9, 0])} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Back</button>
           </div>
 
-          <button
-            onClick={() => setWireframe((w) => !w)}
-            title="Wireframe Overlay"
-            className={`rounded p-1 ${wireframe ? 'bg-[#4772b3] text-white' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}
-          >
+          <button onClick={() => setWireframe((w) => !w)} title="Wireframe" className={`rounded p-1 ${wireframe ? 'bg-[#4772b3] text-white' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}>
             <Grid className="h-3.5 w-3.5" />
           </button>
-          <button
-            onClick={() => setSolidClay((c) => !c)}
-            title="Solid Clay Shading"
-            className={`rounded p-1 ${solidClay ? 'bg-[#4772b3] text-white' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}
-          >
+          <button onClick={() => setSolidClay((c) => !c)} title="Clay Shading" className={`rounded p-1 ${solidClay ? 'bg-[#4772b3] text-white' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}>
             <Box className="h-3.5 w-3.5" />
           </button>
-          <button
-            onClick={() => setShowSkeleton((s) => !s)}
-            title="Show Skeleton Bones"
-            className={`rounded p-1 ${showSkeleton ? 'bg-[#e87a24] text-black' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}
-          >
+          <button onClick={() => setShowSkeleton((s) => !s)} title="Skeleton" className={`rounded p-1 ${showSkeleton ? 'bg-[#e87a24] text-black' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}>
             <Bone className="h-3.5 w-3.5" />
           </button>
-          <button
-            onClick={() => setAutoRotate((r) => !r)}
-            title="Turntable Rotate"
-            className={`rounded p-1 ${autoRotate ? 'bg-[#4772b3] text-white' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}
-          >
+          <button onClick={() => setAutoRotate((r) => !r)} title="Turntable" className={`rounded p-1 ${autoRotate ? 'bg-[#4772b3] text-white' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}>
             <RotateCw className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -947,7 +996,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       {/* 3D Canvas */}
       <div ref={containerRef} className="relative flex-1 cursor-grab active:cursor-grabbing" />
 
-      {/* Top-Left Blender Viewport Stats Overlay */}
+      {/* Top-Left HUD */}
       <div className="pointer-events-none absolute left-2.5 top-10 flex flex-col gap-0.5 rounded bg-[#18191c]/80 px-2.5 py-1.5 font-mono text-[10px] text-[#c8ccd2] backdrop-blur-sm">
         <div className="flex items-center gap-1.5 text-[10px] font-semibold text-[#e6e9ee]">
           <Layers className="h-3 w-3 text-[#e87a24]" />
@@ -967,11 +1016,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
               {stats.ik_helper_bones ? ` (+${stats.ik_helper_bones} IK)` : ''} | Height: {stats.height_m.toFixed(2)}m
             </div>
           </>
-        )}
-        {workspaceMode === 'animation' && (
-          <div className="mt-0.5 text-[9px] text-cyan-300/90">
-            Click cyan diamond = 2-Bone IK drag · Amber dot = FK Rotate · I = Keyframe
-          </div>
         )}
       </div>
 

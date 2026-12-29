@@ -382,5 +382,293 @@
     "verts": 3136,
     "tris": 5848,
     "license": "CC0"
+  },
+  {
+    "asset_id": "mh_hair_short_crop",
+    "category": "hair",
+    "label": "Short Crop (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.6682
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.8351
+    ],
+    "z_scale": [
+      962,
+      5320,
+      2.3542
+    ],
+    "z_depth": 50.0,
+    "verts": 3177,
+    "tris": 3678,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_hair_side_part",
+    "category": "hair",
+    "label": "Classic Side Part (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.434
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.4098
+    ],
+    "z_scale": [
+      962,
+      5320,
+      2.0001
+    ],
+    "z_depth": 50.0,
+    "verts": 2061,
+    "tris": 3344,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_hair_parted_mid",
+    "category": "hair",
+    "label": "Parted Swept (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.398
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.2048
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8461
+    ],
+    "z_depth": 50.0,
+    "verts": 1071,
+    "tris": 1922,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_hair_slick",
+    "category": "hair",
+    "label": "Slick Back Volume (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.434
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.4098
+    ],
+    "z_scale": [
+      962,
+      5320,
+      2.0001
+    ],
+    "z_depth": 50.0,
+    "verts": 2541,
+    "tris": 3460,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_hair_curly",
+    "category": "hair",
+    "label": "Curly Volume (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.7412
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.7409
+    ],
+    "z_scale": [
+      962,
+      5320,
+      2.2613
+    ],
+    "z_depth": 50.0,
+    "verts": 2276,
+    "tris": 2192,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_hair_bob",
+    "category": "hair",
+    "label": "Layered Bob (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.398
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.2048
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8461
+    ],
+    "z_depth": 50.0,
+    "verts": 5961,
+    "tris": 8474,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_hair_blunt_bob",
+    "category": "hair",
+    "label": "Blunt Bob (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.398
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.2028
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8441
+    ],
+    "z_depth": 50.0,
+    "verts": 1837,
+    "tris": 2858,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_hair_stylized_bob",
+    "category": "hair",
+    "label": "Stylized Bob Cut (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.48
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.3298
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.9221
+    ],
+    "z_depth": 50.0,
+    "verts": 1919,
+    "tris": 2692,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_hair_long",
+    "category": "hair",
+    "label": "Long Flowing (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.394
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.1678
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8581
+    ],
+    "z_depth": 50.0,
+    "verts": 4966,
+    "tris": 8576,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_hair_wavy_long",
+    "category": "hair",
+    "label": "Long Layered Waves (MakeHuman CC0)",
+    "x_scale": [
+      3924,
+      10589,
+      2.9301
+    ],
+    "y_scale": [
+      1524,
+      4370,
+      5.724
+    ],
+    "z_scale": [
+      1892,
+      3946,
+      1.8311
+    ],
+    "z_depth": 50.0,
+    "verts": 647,
+    "tris": 836,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_hair_braid",
+    "category": "hair",
+    "label": "Long Braid / Plait (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.398
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.2048
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8461
+    ],
+    "z_depth": 50.0,
+    "verts": 4771,
+    "tris": 5518,
+    "license": "CC0"
+  },
+  {
+    "asset_id": "mh_hair_bun",
+    "category": "hair",
+    "label": "Sculpted Juda Bun (MakeHuman CC0)",
+    "x_scale": [
+      5399,
+      11998,
+      1.398
+    ],
+    "y_scale": [
+      791,
+      881,
+      2.2028
+    ],
+    "z_scale": [
+      962,
+      5320,
+      1.8441
+    ],
+    "z_depth": 50.0,
+    "verts": 2756,
+    "tris": 4432,
+    "license": "CC0"
   }
 ]

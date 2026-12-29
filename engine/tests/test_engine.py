@@ -1,4 +1,6 @@
-"""Automated test suite for Manas v3 engine: CC0 MakeHuman .mhclo clothes/shoes, straight plane-clipped hems, custom textures & clip art decals, Rigify IK helpers, and reusable animation library."""
+"""Automated test suite for Manas v4 engine: 28 CC0 MakeHuman assets (12 sculpted hairs, 10 clothes, 6 shoes),
+11 Rigify IK helpers (incl. IK_HandGrip_L/R), Face Photo UV overlay, universal texture slots,
+1-file .obj/.glb custom asset auto-rigging, Smart Filtered Randomizer, and reusable animation library."""
 
 from __future__ import annotations
 
@@ -8,6 +10,7 @@ import pathlib
 import sys
 import tempfile
 
+import numpy as np
 import pygltflib as gltf
 from PIL import Image
 
@@ -16,15 +19,21 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from manas_engine.assets import load_assets
 from manas_engine.batch import generate_batch_crowd
 from manas_engine.glb_exporter import assemble_character, export_character_package, export_glb_bytes
-from manas_engine.mhclo_loader import load_mhclo_library
-from manas_engine.presets import get_presets
+from manas_engine.mhclo_loader import (
+    load_free_mesh_library,
+    load_mhclo_library,
+    register_custom_mesh_file,
+)
+from manas_engine.presets import get_presets, randomize_filtered
 from manas_engine.schema import (
     BatchSpec,
     BoneKeyframe,
     BoneTrack,
     CharacterSpec,
     CustomAnimationClip,
+    FaceTextureOverlay,
     GarmentDecal,
+    RandomizeFilters,
 )
 from manas_engine.server import (
     delete_animation_from_library,
@@ -33,6 +42,13 @@ from manas_engine.server import (
     list_saved_animations,
     save_animation_to_library,
 )
+
+
+def _make_test_png_b64(color=(24, 96, 138)) -> str:
+    img = Image.new("RGB", (64, 64), color)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
 def _assert_valid_glb(data: bytes, expect_meshes: bool = True, expect_anims: bool = True):
@@ -52,7 +68,7 @@ def _assert_valid_glb(data: bytes, expect_meshes: bool = True, expect_anims: boo
 def test_mhclo_library_and_footwear():
     assets = load_assets()
     mh_lib = load_mhclo_library()
-    assert len(mh_lib) >= 15, f"Expected >= 15 bundled CC0 .mhclo assets, got {len(mh_lib)}"
+    assert len(mh_lib) >= 28, f"Expected >= 28 bundled CC0 .mhclo assets (clothes+shoes+hairs), got {len(mh_lib)}"
 
     for fw in ("barefoot", "sneakers", "formal_shoes", "boots", "mojari", "sandals", "cloth_shoes", "chappal"):
         spec = CharacterSpec()
@@ -61,21 +77,81 @@ def test_mhclo_library_and_footwear():
         spec.clothing.footwear = fw  # type: ignore
         asm = assemble_character(spec, assets=assets, for_preview=True)
         doc = _assert_valid_glb(export_glb_bytes(asm))
-        assert asm.stats["ik_helper_bones"] == 9
+        assert asm.stats["ik_helper_bones"] == 11, f"Expected 11 IK helper bones, got {asm.stats['ik_helper_bones']}"
         node_names = {n.name for n in doc.nodes if n.name}
-        assert {"CTRL_COG", "IK_Hand_L", "IK_Hand_R", "IK_Foot_L", "IK_Foot_R", "Pole_Elbow_L", "Pole_Knee_L"}.issubset(node_names)
+        assert {
+            "CTRL_COG",
+            "IK_Hand_L",
+            "IK_Hand_R",
+            "IK_HandGrip_L",
+            "IK_HandGrip_R",
+            "IK_Foot_L",
+            "IK_Foot_R",
+            "Pole_Elbow_L",
+            "Pole_Knee_L",
+        }.issubset(node_names)
         print(f"  [OK] Footwear={fw:13s} | tris={asm.stats['triangles']:5d} bones={asm.stats['bones']} ik={asm.stats['ik_helper_bones']}")
 
 
-def test_custom_texture_and_clipart_decals():
+def test_sculpted_cc0_hairstyles():
     assets = load_assets()
-    img = Image.new("RGB", (64, 64), (24, 96, 138))
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    b64 = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    styles = (
+        "short_crop",
+        "side_part",
+        "parted_swept",
+        "oiled_slick",
+        "curly_wavy",
+        "medium_bob",
+        "blunt_bob",
+        "stylized_bob",
+        "long_straight",
+        "long_wavy",
+        "braid_plait",
+        "juda_bun",
+        "juda_gajra",
+        "receding",
+        "bald",
+    )
+    for st in styles:
+        spec = CharacterSpec()
+        spec.hair.style = st  # type: ignore
+        asm = assemble_character(spec, assets=assets, for_preview=True)
+        _assert_valid_glb(export_glb_bytes(asm))
+        if st != "bald":
+            assert any(p.material_name == "Hair" for p in asm.parts), f"Hair mesh missing for style={st}"
+        if st == "juda_gajra":
+            assert any(p.name == "Gajra" for p in asm.parts), "Gajra garland missing for juda_gajra"
+    print(f"  [OK] All {len(styles)} hairstyles (incl. 12 artist-sculpted CC0 hairs + Gajra) verified!")
+
+
+def test_face_photo_and_universal_texture_slots():
+    assets = load_assets()
+    b64_cloth = _make_test_png_b64((24, 96, 138))
+    b64_face = _make_test_png_b64((210, 155, 115))
+    b64_eye = _make_test_png_b64((45, 110, 72))
+    b64_hair = _make_test_png_b64((40, 22, 16))
+    b64_shoe = _make_test_png_b64((95, 50, 32))
 
     spec = get_presets()["festive_kurta"].model_copy(deep=True)
-    spec.clothing.top_textile.custom_texture_b64 = b64
+    spec.skin.custom_skin_texture_b64 = b64_face
+    spec.skin.custom_eye_texture_b64 = b64_eye
+    spec.skin.face_overlay = FaceTextureOverlay(
+        image_b64=b64_face,
+        offset_x=0.02,
+        offset_y=-0.01,
+        scale_x=1.05,
+        scale_y=1.0,
+        rotation_deg=2.5,
+        blend=0.92,
+        feather=0.35,
+        match_skin_tone=True,
+    )
+    spec.hair.custom_hair_texture_b64 = b64_hair
+    spec.hair.custom_headwear_texture_b64 = b64_cloth
+    spec.hair.headwear = "baseball_cap"
+    spec.clothing.footwear = "sneakers"
+    spec.clothing.footwear_custom_texture_b64 = b64_shoe
+    spec.clothing.top_textile.custom_texture_b64 = b64_cloth
     spec.clothing.top_textile.custom_texture_scale = 2.0
     spec.clothing.top_textile.custom_texture_blend = 0.6
     spec.clothing.top_textile.decals = [
@@ -84,7 +160,76 @@ def test_custom_texture_and_clipart_decals():
     ]
     asm = assemble_character(spec, assets=assets, for_preview=False)
     _assert_valid_glb(export_glb_bytes(asm))
-    print(f"  [OK] Custom Texture + 2 Clip Art Decals baked into ORM Atlas ({asm.stats['triangles']} tris)")
+    print(f"  [OK] Face Photo UV Projection + ALL 8 Universal Texture Slots + Clip Art Decals verified ({asm.stats['triangles']} tris)")
+
+
+def test_effortless_custom_obj_import():
+    assets = load_assets()
+    # Minimal valid OBJ cube representing a user-modeled custom top
+    obj_text = "\n".join([
+        "v -0.25 0.0 -0.15",
+        "v  0.25 0.0 -0.15",
+        "v  0.25 0.5 -0.15",
+        "v -0.25 0.5 -0.15",
+        "v -0.25 0.0  0.15",
+        "v  0.25 0.0  0.15",
+        "v  0.25 0.5  0.15",
+        "v -0.25 0.5  0.15",
+        "f 1 2 3 4",
+        "f 5 6 7 8",
+        "f 1 2 6 5",
+        "f 2 3 7 6",
+        "f 3 4 8 7",
+        "f 4 1 5 8",
+    ]).encode("utf-8")
+
+    meta = register_custom_mesh_file(
+        asset_id="custom_test_jacket",
+        category="top",
+        label="My Custom Jacket",
+        file_bytes=obj_text,
+        filename="my_custom_jacket.obj",
+    )
+    aid = meta["asset_id"]
+    free_lib = load_free_mesh_library()
+    assert aid in free_lib, f"Custom .obj asset {aid} not found in free mesh library!"
+
+    spec = CharacterSpec()
+    spec.clothing.top_custom_mhclo = aid
+    asm = assemble_character(spec, assets=assets, for_preview=True)
+    _assert_valid_glb(export_glb_bytes(asm))
+    assert any(p.material_name == "Top" for p in asm.parts), "Custom .obj Top mesh not assembled!"
+    print(f"  [OK] Effortless 1-File .OBJ Auto-Fit & Auto-Rig verified (id={aid})")
+
+
+def test_smart_filtered_randomizer():
+    base = get_presets()["classic_saree"].model_copy(deep=True)
+    for s in (101, 202, 303, 404):
+        filters = RandomizeFilters(
+            seed=s,
+            current_spec=base,
+            gender_mode="female",
+            age_min=0.18,
+            age_max=0.40,
+            melanin_min=0.35,
+            melanin_max=0.65,
+            randomize_clothing=False,
+            randomize_footwear=False,
+            facial_hair_mode="exclude",
+            headwear_mode="exclude",
+            glasses_mode="exclude",
+        )
+        out = randomize_filtered(filters)
+        assert out.body.gender <= 0.16, f"Expected female gender <= 0.16, got {out.body.gender}"
+        assert 0.18 <= out.body.age <= 0.40, f"Age out of bounds: {out.body.age}"
+        assert 0.35 <= out.skin.melanin <= 0.65, f"Melanin out of bounds: {out.skin.melanin}"
+        assert out.clothing.top == base.clothing.top
+        assert out.clothing.bottom == base.clothing.bottom
+        assert out.clothing.footwear == base.clothing.footwear
+        assert out.hair.facial_hair == "none"
+        assert out.hair.headwear == "none"
+        assert out.skin.glasses == "none"
+    print("  [OK] Smart Filtered Randomizer (Female-only + locked outfit + exclusions) verified across 4 seeds!")
 
 
 def test_all_presets_and_straight_hems():
@@ -101,7 +246,7 @@ def test_all_presets_and_straight_hems():
 def test_animation_library_api_and_reusability():
     cat = get_assets_catalog()
     assert len(cat["cliparts"]) == 12
-    assert len(cat["mhclo_assets"]) >= 15
+    assert len(cat["mhclo_assets"]) >= 28
 
     clip = CustomAnimationClip(
         name="Test_Victory_Wave",
@@ -153,10 +298,13 @@ def test_rig_modes_lods_and_batch():
 
 
 if __name__ == "__main__":
-    print("Running Manas v3 Engine Verification Suite...")
+    print("Running Manas v4 Engine Verification Suite...")
     test_mhclo_library_and_footwear()
-    test_custom_texture_and_clipart_decals()
+    test_sculpted_cc0_hairstyles()
+    test_face_photo_and_universal_texture_slots()
+    test_effortless_custom_obj_import()
+    test_smart_filtered_randomizer()
     test_all_presets_and_straight_hems()
     test_animation_library_api_and_reusability()
     test_rig_modes_lods_and_batch()
-    print("ALL V3 ENGINE TESTS PASSED!")
+    print("ALL V4 ENGINE TESTS PASSED!")

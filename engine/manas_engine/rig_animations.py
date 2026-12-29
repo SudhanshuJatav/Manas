@@ -178,6 +178,8 @@ def build_rig_from_morphed_verts(
             ("IK_Foot_R", foot_r_wp),
             ("Pole_Knee_L", knee_l_wp + np.array([0.0, 0.0, 0.40], dtype=np.float32)),
             ("Pole_Knee_R", knee_r_wp + np.array([0.0, 0.0, 0.40], dtype=np.float32)),
+            ("IK_HandGrip_L", hand_l_wp + np.array([0.06, -0.04, 0.02], dtype=np.float32)),
+            ("IK_HandGrip_R", hand_r_wp + np.array([-0.06, -0.04, 0.02], dtype=np.float32)),
         ]
         for ik_name, wp in ik_defs:
             idx = len(bones)

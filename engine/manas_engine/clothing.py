@@ -27,7 +27,7 @@ from .mesh_ops import (
     merge_mesh_parts,
     subdivide_mesh_part,
 )
-from .mhclo_loader import fit_mhclo_to_body, load_mhclo_library
+from .mhclo_loader import fit_custom_free_mesh, fit_mhclo_to_body, load_free_mesh_library, load_mhclo_library
 from .schema import CharacterSpec
 
 
@@ -231,6 +231,16 @@ def _build_top(
         "mh_bodice": "mh_bodice",
     }
     chosen_mh = spec.clothing.top_custom_mhclo or mh_map.get(top)
+    free_lib = load_free_mesh_library()
+    if chosen_mh and chosen_mh in free_lib:
+        adj = spec.clothing.top_custom_adjust
+        part = fit_custom_free_mesh(
+            free_lib[chosen_mh], assets, verts, "Top", "Top",
+            scale=adj.scale, offset_y=adj.offset_y, offset_z=adj.offset_z, auto_conform=adj.auto_conform,
+        )
+        y_lo = float(part.positions[:, 1].min()) if len(part.positions) else tinfo["y_pelvis"]
+        return part, y_lo, 0.45, empty_del
+
     if chosen_mh and chosen_mh in mh_lib:
         ease_m = (float(spec.clothing.top_ease) - 0.45) * 0.010
         part, del_v = fit_mhclo_to_body(
@@ -243,7 +253,6 @@ def _build_top(
             double_sided=True,
         )
         part = _enforce_body_clearance(part, body_tree, body_pos, body_nrm, min_clearance=0.008 + max(0.0, ease_m))
-        # Give clean front-centered UV so clip art decals & Indian textiles map predictably!
         if len(part.positions) > 0:
             y_lo = float(part.positions[:, 1].min())
             y_hi = float(part.positions[:, 1].max())
@@ -410,6 +419,17 @@ def _build_bottom(
         "mh_long_skirt": "mh_long_skirt",
     }
     chosen_mh = spec.clothing.bottom_custom_mhclo or mh_map.get(bot)
+    free_lib = load_free_mesh_library()
+    if chosen_mh and chosen_mh in free_lib:
+        adj = spec.clothing.bottom_custom_adjust
+        part = fit_custom_free_mesh(
+            free_lib[chosen_mh], assets, verts, "Bottom", "Bottom",
+            scale=adj.scale, offset_y=adj.offset_y, offset_z=adj.offset_z, auto_conform=adj.auto_conform,
+        )
+        y_lo = float(part.positions[:, 1].min()) if len(part.positions) else tinfo["y_ankle"]
+        y_hi = float(part.positions[:, 1].max()) if len(part.positions) else tinfo["y_waist"]
+        return part, y_hi, y_lo, empty_del
+
     if chosen_mh and chosen_mh in mh_lib:
         ease_m = (float(spec.clothing.bottom_ease) - 0.45) * 0.010
         part, del_v = fit_mhclo_to_body(
@@ -1044,6 +1064,15 @@ def _build_footwear(
         "sandals": "mh_sandals",
     }
     chosen_mh = spec.clothing.footwear_custom_mhclo or fw_mh_map.get(fw)
+    free_lib = load_free_mesh_library()
+    if chosen_mh and chosen_mh in free_lib:
+        adj = spec.clothing.footwear_custom_adjust
+        part = fit_custom_free_mesh(
+            free_lib[chosen_mh], assets, verts, "Footwear", "Footwear",
+            scale=adj.scale, offset_y=adj.offset_y, offset_z=adj.offset_z, auto_conform=False,
+        )
+        return part, empty_del
+
     if chosen_mh and chosen_mh in mh_lib:
         part, del_v = fit_mhclo_to_body(
             mh_lib[chosen_mh],

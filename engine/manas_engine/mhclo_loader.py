@@ -318,3 +318,199 @@ def register_user_mhclo(
     asset = parse_mhclo_and_obj(asset_id, category, label, mhclo_text, obj_text)
     _RUNTIME_USER_MHCLO[asset_id] = asset
     return asset
+
+
+@dataclass
+class CustomFreeMeshAsset:
+    """Any user-imported .obj or .glb/.gltf garment, shoe, hat, or hair auto-fitted & auto-rigged to Manas."""
+
+    asset_id: str
+    category: str  # "top", "bottom", "footwear", "headwear", "hair"
+    label: str
+    positions: np.ndarray  # (N, 3) float32 centered around local origin (normalized meters)
+    uvs: np.ndarray  # (N, 2) float32
+    indices: np.ndarray  # (M, 3) uint32
+
+
+_RUNTIME_FREE_MESHES: Dict[str, CustomFreeMeshAsset] = {}
+
+
+def load_free_mesh_library() -> Dict[str, CustomFreeMeshAsset]:
+    return dict(_RUNTIME_FREE_MESHES)
+
+
+def register_custom_mesh_file(
+    asset_id: str,
+    category: str,
+    label: str,
+    file_bytes: bytes,
+    filename: str,
+):
+    """
+    Effortless 1-file importer:
+    - `.zip` containing a MakeHuman `.mhclo` + `.obj`: parses exact MakeHuman barycentric bindings!
+    - `.obj` / `.glb` / `.gltf` / `.ply`: loads mesh via trimesh and registers for automatic landmark alignment + KDTree auto-rigging!
+    """
+    import io
+    import zipfile
+
+    ext = pathlib.Path(filename).suffix.lower()
+    if ext == ".zip":
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+            names = zf.namelist()
+            mhclo_name = next((n for n in names if n.lower().endswith(".mhclo")), None)
+            if mhclo_name:
+                mhclo_text = zf.read(mhclo_name).decode("utf-8", "ignore")
+                folder = mhclo_name.rsplit("/", 1)[0] + "/" if "/" in mhclo_name else ""
+                obj_file = None
+                for line in mhclo_text.splitlines():
+                    if line.strip().startswith("obj_file "):
+                        obj_file = line.strip().split(None, 1)[1]
+                        break
+                obj_path = (folder + obj_file) if obj_file and (folder + obj_file) in names else next(
+                    (n for n in names if n.lower().endswith(".obj")), None
+                )
+                if not obj_path:
+                    raise ValueError("ZIP contains .mhclo but no matching .obj file")
+                obj_text = zf.read(obj_path).decode("utf-8", "ignore")
+                asset = register_user_mhclo(asset_id, category, label, mhclo_text, obj_text)
+                return {"kind": "mhclo", "asset_id": asset.asset_id, "verts": len(asset.v_indices), "tris": len(asset.indices)}
+            # Fallback: ZIP containing a single .obj or .glb
+            mesh_in_zip = next((n for n in names if n.lower().endswith((".glb", ".gltf", ".obj"))), None)
+            if not mesh_in_zip:
+                raise ValueError("ZIP does not contain a .mhclo, .obj, or .glb file")
+            file_bytes = zf.read(mesh_in_zip)
+            ext = pathlib.Path(mesh_in_zip).suffix.lower()
+
+    import trimesh
+
+    loaded = trimesh.load(io.BytesIO(file_bytes), file_type=ext.lstrip("."), force="mesh")
+    if isinstance(loaded, trimesh.Scene):
+        meshes = [g for g in loaded.geometry.values() if isinstance(g, trimesh.Trimesh) and len(g.faces) > 0]
+        if not meshes:
+            raise ValueError("No mesh geometry found inside file")
+        loaded = trimesh.util.concatenate(meshes)
+
+    verts = np.asarray(loaded.vertices, dtype=np.float32)
+    faces = np.asarray(loaded.faces, dtype=np.uint32)
+    if len(verts) == 0 or len(faces) == 0:
+        raise ValueError("Empty mesh geometry")
+
+    if hasattr(loaded.visual, "uv") and loaded.visual.uv is not None and len(loaded.visual.uv) == len(verts):
+        uvs = np.asarray(loaded.visual.uv, dtype=np.float32)
+        uvs = np.stack([uvs[:, 0], 1.0 - uvs[:, 1]], axis=1).astype(np.float32)
+    else:
+        # Clean cylindrical UV fallback
+        c = verts.mean(axis=0)
+        ang = np.arctan2(verts[:, 0] - c[0], verts[:, 2] - c[2])
+        u = (0.5 + ang / (2.0 * np.pi)) % 1.0
+        y0, y1 = float(verts[:, 1].min()), float(verts[:, 1].max())
+        v = np.clip((y1 - verts[:, 1]) / max(y1 - y0, 1e-4), 0.0, 1.0)
+        uvs = np.stack([u, v], axis=1).astype(np.float32)
+
+    asset = CustomFreeMeshAsset(
+        asset_id=asset_id,
+        category=category,
+        label=label,
+        positions=verts,
+        uvs=uvs,
+        indices=faces,
+    )
+    _RUNTIME_FREE_MESHES[asset_id] = asset
+    return {"kind": "free_mesh", "asset_id": asset.asset_id, "verts": len(verts), "tris": len(faces)}
+
+
+def fit_custom_free_mesh(
+    mesh: CustomFreeMeshAsset,
+    assets: ManasAssets,
+    verts_m: np.ndarray,
+    name: str,
+    material_name: str,
+    scale: float = 1.0,
+    offset_y: float = 0.0,
+    offset_z: float = 0.0,
+    auto_conform: bool = True,
+) -> MeshPart:
+    """
+    Auto-align & auto-rig ANY user-imported .obj/.glb mesh onto the morphed character's body slot
+    (Top, Bottom, Footwear, Headwear, Hair) with smooth KDTree skin weight transfer!
+    """
+    from scipy.spatial import cKDTree
+
+    body_idx = assets.groups["body"]["verts"]
+    body_v = verts_m[body_idx].astype(np.float32)
+
+    def _bpos(bname: str) -> np.ndarray:
+        b = assets.rig_bones[assets.bone_name_to_idx[bname]]
+        return verts_m[b["head_verts"]].mean(axis=0).astype(np.float32)
+
+    neck = _bpos("neck_01")
+    pelvis = _bpos("pelvis")
+    spine2 = _bpos("spine_02")
+    foot_l = _bpos("foot_l")
+    foot_r = _bpos("foot_r")
+    head = _bpos("head")
+
+    # Target bounding box of the selected anatomical slot on this morphed character
+    if mesh.category == "top":
+        slot_pts = body_v[(body_v[:, 1] >= pelvis[1] - 0.06) & (body_v[:, 1] <= neck[1] + 0.03)]
+        target_center = np.array([0.0, 0.5 * (pelvis[1] + neck[1]), float(spine2[2])], dtype=np.float32)
+        target_h = max(0.35, float(neck[1] - pelvis[1]) * 1.15)
+    elif mesh.category == "bottom":
+        slot_pts = body_v[(body_v[:, 1] >= foot_l[1]) & (body_v[:, 1] <= pelvis[1] + 0.14)]
+        target_center = np.array([0.0, 0.5 * (foot_l[1] + pelvis[1] + 0.10), float(pelvis[2])], dtype=np.float32)
+        target_h = max(0.55, float(pelvis[1] + 0.12 - foot_l[1]))
+    elif mesh.category == "footwear":
+        slot_pts = body_v[body_v[:, 1] <= foot_l[1] + 0.04]
+        target_center = np.array(
+            [0.0, float(slot_pts[:, 1].mean()) if len(slot_pts) else 0.04, 0.5 * (foot_l[2] + foot_r[2]) + 0.05],
+            dtype=np.float32,
+        )
+        target_h = max(0.08, float(foot_l[1]) * 1.15)
+    else:  # headwear or hair
+        slot_pts = body_v[body_v[:, 1] >= head[1] - 0.02]
+        target_center = slot_pts.mean(axis=0).astype(np.float32) if len(slot_pts) else head + np.array([0, 0.10, 0], dtype=np.float32)
+        target_h = 0.22
+
+    pos = mesh.positions.copy()
+    p_min = pos.min(axis=0)
+    p_max = pos.max(axis=0)
+    p_size = p_max - p_min
+    cur_h = max(float(p_size[1]), 1e-4)
+    p_center = 0.5 * (p_min + p_max)
+
+    # Normalize to target slot height & center, then apply user scale & offset tweaks
+    norm_scale = (target_h / cur_h) * float(scale)
+    pos = (pos - p_center) * norm_scale + target_center
+    pos[:, 1] += float(offset_y)
+    pos[:, 2] += float(offset_z)
+
+    # Transfer smooth skinning weights directly from nearest morphed MakeHuman body vertices!
+    tree = cKDTree(body_v)
+    dists, nn = tree.query(pos, k=1)
+    src_base_v = body_idx[nn]
+    joints = assets.joints[src_base_v].astype(np.uint8)
+    weights = assets.weights[src_base_v].astype(np.float32)
+
+    if auto_conform and len(body_v) > 0:
+        b_tris = assets.groups["body"]["tris_v"]
+        v_map = np.searchsorted(body_idx, b_tris)
+        b_nrm = compute_smooth_normals(body_v, v_map.astype(np.uint32))
+        p_b = body_v[nn]
+        n_b = b_nrm[nn]
+        signed_d = np.sum((pos - p_b) * n_b, axis=1)
+        too_close = (signed_d < 0.008) & (dists < 0.055)
+        if np.any(too_close):
+            pos[too_close] += (0.008 - signed_d[too_close])[:, None] * n_b[too_close]
+
+    return MeshPart(
+        name=name,
+        material_name=material_name,
+        positions=pos.astype(np.float32),
+        normals=compute_smooth_normals(pos, mesh.indices),
+        uvs=mesh.uvs.copy(),
+        indices=mesh.indices.copy(),
+        joints=joints,
+        weights=weights,
+        double_sided=True,
+    )

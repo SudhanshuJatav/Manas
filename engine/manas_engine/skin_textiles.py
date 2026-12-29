@@ -529,6 +529,72 @@ def generate_skin_textures(spec: CharacterSpec, size: int = 512) -> PBRMaterialT
 
     img = img.filter(ImageFilter.GaussianBlur(radius=max(0.6, size / 700.0)))
 
+    # 5.5 Optional Custom Full-Body Skin Texture Slot
+    if spec.skin.custom_skin_texture_b64:
+        c_skin = _decode_b64_image(spec.skin.custom_skin_texture_b64)
+        if c_skin is not None:
+            c_skin = c_skin.resize((size, size), Image.Resampling.BILINEAR)
+            b_arr = np.asarray(img, dtype=np.float32)
+            s_arr = np.asarray(c_skin, dtype=np.float32)
+            al = (s_arr[:, :, 3:4] / 255.0) * float(np.clip(spec.skin.custom_skin_blend, 0.0, 1.0))
+            img = Image.fromarray(np.clip(b_arr * (1.0 - al) + s_arr[:, :, :3] * al, 0, 255).astype(np.uint8), mode="RGB")
+
+    # 5.8 Optional Face Photo / Face Texture Projection onto MakeHuman's 90-degree Face UV!
+    fo = spec.skin.face_overlay
+    if fo and fo.image_b64 and fo.blend > 0.01:
+        face_im = _decode_b64_image(fo.image_b64)
+        if face_im is not None:
+            # MakeHuman face UV has v_min on viewer-right (character's left cheek) and v_max on viewer-left (character's right cheek),
+            # so flipping left-right before TRANSPOSE maps an upright portrait 1:1 non-mirrored onto the 3D face!
+            face_im = face_im.transpose(Image.Transpose.FLIP_LEFT_RIGHT).transpose(Image.Transpose.TRANSPOSE)
+
+            if abs(fo.rotation_deg) > 0.2:
+                face_im = face_im.rotate(float(fo.rotation_deg), resample=Image.Resampling.BICUBIC, expand=False)
+
+            # Optional border skin-tone harmonization so photo blends seamlessly into neck/ears!
+            if fo.match_skin_tone:
+                f_arr = np.asarray(face_im, dtype=np.float32)
+                # Sample inner cheek region mean color to shift gently toward character's skin tone
+                h_f, w_f = f_arr.shape[:2]
+                patch = f_arr[int(h_f * 0.25):int(h_f * 0.75), int(w_f * 0.25):int(w_f * 0.75), :3]
+                if patch.size > 0:
+                    mean_f = np.maximum(patch.mean(axis=(0, 1)), 20.0)
+                    ratio = np.clip(base_rgb / mean_f, 0.55, 1.75)
+                    # Blend 55% toward exact skin color match while preserving natural photo contrast
+                    gain = 0.45 + 0.55 * ratio
+                    f_arr[:, :, :3] = np.clip(f_arr[:, :, :3] * gain[None, None, :], 0, 255)
+                    face_im = Image.fromarray(f_arr.astype(np.uint8), mode="RGBA")
+
+            # Compute target pixel box on the UV canvas
+            base_u_span = 0.190 * float(fo.scale_y)  # vertical height of portrait maps to U span!
+            base_v_span = 0.195 * float(fo.scale_x)  # horizontal width of portrait maps to V span!
+            box_w = max(16, int(round(base_u_span * size)))
+            box_h = max(16, int(round(base_v_span * size)))
+            face_resized = face_im.resize((box_w, box_h), Image.Resampling.LANCZOS)
+
+            # Soft feathered elliptical mask so the face photo melts invisibly into surrounding skin
+            yy_m, xx_m = np.mgrid[0:box_h, 0:box_w].astype(np.float32)
+            nx = (xx_m / max(box_w - 1, 1) - 0.5) * 2.0
+            ny = (yy_m / max(box_h - 1, 1) - 0.5) * 2.0
+            dist = np.sqrt(nx * nx + ny * ny)
+            feather = max(0.05, float(fo.feather))
+            oval_alpha = np.clip((1.0 - dist) / feather, 0.0, 1.0)
+            oval_alpha = oval_alpha * oval_alpha * (3.0 - 2.0 * oval_alpha) * float(fo.blend)
+
+            fr_arr = np.asarray(face_resized, dtype=np.float32)
+            fr_arr[:, :, 3] = np.clip((fr_arr[:, :, 3] / 255.0) * oval_alpha * 255.0, 0, 255)
+            face_masked = Image.fromarray(fr_arr.astype(np.uint8), mode="RGBA")
+
+            # Center in UV space + user offset_x (left/right -> -V) and offset_y (up/down -> U)
+            center_u = 0.865 + float(fo.offset_y) * 0.14
+            center_v = cx_face_v - float(fo.offset_x) * 0.14
+            px0 = int(round(center_u * size)) - box_w // 2
+            py0 = int(round(center_v * size)) - box_h // 2
+
+            layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            layer.paste(face_masked, (px0, py0), face_masked)
+            img = Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
+
     # 6. Paint clean shaded facial hair (stubble, mustache, goatee, short/full/sikh beard)
     img = _paint_shaded_facial_hair(img, spec, size, rng)
 
@@ -567,6 +633,13 @@ def generate_skin_textures(spec: CharacterSpec, size: int = 512) -> PBRMaterialT
 
 
 def generate_eye_textures(spec: CharacterSpec, size: int = 128) -> PBRMaterialTextures:
+    if spec.skin.custom_eye_texture_b64:
+        c_eye = _decode_b64_image(spec.skin.custom_eye_texture_b64)
+        if c_eye is not None:
+            albedo = c_eye.convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
+            orm = Image.new("RGB", (size, size), (255, 42, 0))
+            return PBRMaterialTextures(name="Eyes", albedo=albedo, orm=orm)
+
     img = Image.new("RGB", (size, size), (248, 244, 238))
     draw = ImageDraw.Draw(img)
     base_iris = hex_to_rgb(spec.skin.eye_color)
@@ -591,24 +664,35 @@ def generate_hair_textures(spec: CharacterSpec, size: int = 256) -> PBRMaterialT
     u = np.linspace(0, 1, size, dtype=np.float32)[None, :]
     v = np.linspace(0, 1, size, dtype=np.float32)[:, None]
 
+    # Rich multi-frequency anisotropic hair strand shading (looks natural on sculpted CC0 hair!)
     stripes = (
-        0.55 * np.sin(u * 2.0 * np.pi * 24.0)
-        + 0.30 * np.sin(u * 2.0 * np.pi * 57.0 + 1.3)
-        + 0.15 * rng.normal(0.0, 1.0, (1, size))
+        0.48 * np.sin(u * 2.0 * np.pi * 34.0)
+        + 0.32 * np.sin(u * 2.0 * np.pi * 89.0 + 1.3)
+        + 0.20 * rng.normal(0.0, 1.0, (1, size))
     )
-    root_ao = 0.78 + 0.28 * np.clip(v * 1.4, 0.0, 1.0)
+    sheen_band = np.exp(-(((v - 0.35) / 0.18) ** 2)) * 22.0
+    root_ao = 0.72 + 0.32 * np.clip(v * 1.35, 0.0, 1.0)
     gray_mask = (rng.random((1, size)) < gray * 0.85).astype(np.float32)
-    gray_rgb = np.array([192.0, 192.0, 196.0], dtype=np.float32)
+    gray_rgb = np.array([196.0, 196.0, 200.0], dtype=np.float32)
 
     col = base[None, None, :] * (1.0 - gray_mask[:, :, None] * 0.85) + gray_rgb[None, None, :] * (gray_mask[:, :, None] * 0.85)
-    col = col * root_ao[:, :, None] + stripes[:, :, None] * 10.0
-    albedo = Image.fromarray(np.clip(col, 10, 245).astype(np.uint8), mode="RGB")
+    col = col * root_ao[:, :, None] + stripes[:, :, None] * 14.0 + sheen_band[:, :, None] * 0.65
+    albedo = Image.fromarray(np.clip(col, 10, 248).astype(np.uint8), mode="RGB")
+
+    if spec.hair.custom_hair_texture_b64:
+        c_hair = _decode_b64_image(spec.hair.custom_hair_texture_b64)
+        if c_hair is not None:
+            c_hair = c_hair.resize((size, size), Image.Resampling.BILINEAR)
+            b_arr = np.asarray(albedo, dtype=np.float32)
+            h_arr = np.asarray(c_hair, dtype=np.float32)
+            al = (h_arr[:, :, 3:4] / 255.0) * float(np.clip(spec.hair.custom_hair_blend, 0.0, 1.0))
+            albedo = Image.fromarray(np.clip(b_arr * (1.0 - al) + h_arr[:, :, :3] * al, 0, 255).astype(np.uint8), mode="RGB")
 
     orm_arr = np.zeros((size, size, 3), dtype=np.uint8)
-    orm_arr[:, :, 0] = np.clip(root_ao * 245, 140, 255).astype(np.uint8)
-    orm_arr[:, :, 1] = 148
+    orm_arr[:, :, 0] = np.clip(root_ao * 245, 130, 255).astype(np.uint8)
+    orm_arr[:, :, 1] = np.clip(142 - sheen_band * 1.4, 80, 190).astype(np.uint8)
     orm_arr[:, :, 2] = 0
-    return PBRMaterialTextures(name="Hair", albedo=albedo, orm=Image.fromarray(orm_arr, mode="RGB"))
+    return PBRMaterialTextures(name="Hair", albedo=albedo, orm=Image.fromarray(orm_arr, mode="RGB"), double_sided=True)
 
 
 def generate_textile_textures(
@@ -742,8 +826,11 @@ def generate_footwear_textures(
     accent_hex: str = "#e8e4dc",
     seed: int = 77,
     size: int = 256,
+    custom_texture_b64: Optional[str] = None,
+    custom_texture_scale: float = 1.0,
+    custom_texture_blend: float = 0.92,
 ) -> PBRMaterialTextures:
-    """Realistic leather/canvas/suede footwear PBR texture with grain & sole trim."""
+    """Realistic leather/canvas/suede footwear PBR texture with grain, sole trim & custom texture slot."""
     rng = np.random.default_rng(seed)
     c1 = np.array(hex_to_rgb(primary_hex), dtype=np.float32)
     c2 = np.array(hex_to_rgb(accent_hex), dtype=np.float32)
@@ -756,23 +843,36 @@ def generate_footwear_textures(
     metallic = np.zeros((size, size), dtype=np.float32)
 
     if footwear_style == "mojari":
-        # Subtle embroidered metallic trim along upper border
         trim = (yy > 0.72) & (yy < 0.86)
         motif = ((xx * 16.0) % 1.0 - 0.5) ** 2 + ((yy - 0.79) * 12.0) ** 2 < 0.14
         albedo[trim & motif] = c2
         roughness[trim & motif] = 75.0
         metallic[trim & motif] = 175.0
     elif footwear_style == "sneakers":
-        # Crisp sporty sole / accent stripe near bottom UV band
         sole_band = yy > 0.82
         albedo[sole_band] = c2 + grain[sole_band] * 0.4
         roughness[sole_band] = 165.0
+
+    albedo_img = Image.fromarray(np.clip(albedo, 10, 250).astype(np.uint8), mode="RGB")
+    if custom_texture_b64 and custom_texture_blend > 0.01:
+        c_tex = _decode_b64_image(custom_texture_b64)
+        if c_tex is not None:
+            tile_px = max(16, int(round(size / float(np.clip(custom_texture_scale, 0.25, 6.0)))))
+            resized = c_tex.resize((tile_px, tile_px), Image.Resampling.BILINEAR)
+            tiled = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            for ty in range(0, size, tile_px):
+                for tx in range(0, size, tile_px):
+                    tiled.paste(resized, (tx, ty))
+            b_arr = np.asarray(albedo_img, dtype=np.float32)
+            t_arr = np.asarray(tiled, dtype=np.float32)
+            al = (t_arr[:, :, 3:4] / 255.0) * float(np.clip(custom_texture_blend, 0.0, 1.0))
+            albedo_img = Image.fromarray(np.clip(b_arr * (1.0 - al) + t_arr[:, :, :3] * al, 0, 255).astype(np.uint8), mode="RGB")
 
     ao = np.full((size, size), 240.0, dtype=np.float32)
     orm = np.stack([ao, roughness, metallic], axis=2).astype(np.uint8)
     return PBRMaterialTextures(
         name="Footwear",
-        albedo=Image.fromarray(np.clip(albedo, 10, 250).astype(np.uint8), mode="RGB"),
+        albedo=albedo_img,
         orm=Image.fromarray(orm, mode="RGB"),
         double_sided=True,
     )

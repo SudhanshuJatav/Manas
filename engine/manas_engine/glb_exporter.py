@@ -212,6 +212,9 @@ def assemble_character(
             spec.clothing.footwear_accent,
             seed=spec.seed + 77,
             size=256,
+            custom_texture_b64=spec.clothing.footwear_custom_texture_b64,
+            custom_texture_scale=spec.clothing.footwear_custom_texture_scale,
+            custom_texture_blend=spec.clothing.footwear_custom_texture_blend,
         )
     if "Headwear" in used_mats:
         from .schema import GarmentTextile
@@ -220,6 +223,8 @@ def assemble_character(
             accent_color=spec.hair.headwear_accent,
             pattern="zari_border" if spec.hair.headwear == "rajasthani_pagdi" else "solid_cotton",
             wear=0.06,
+            custom_texture_b64=spec.hair.custom_headwear_texture_b64,
+            custom_texture_blend=spec.hair.custom_headwear_blend,
         )
         materials["Headwear"] = generate_textile_textures(
             "Headwear", hw_tex, seed=spec.seed + 44, size=256, double_sided=True

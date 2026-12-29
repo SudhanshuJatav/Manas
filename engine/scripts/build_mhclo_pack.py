@@ -43,6 +43,19 @@ CURATED_ASSETS = [
     ("mh_salwar", "bottom", "Billowing Harem / Salwar (MakeHuman CC0)", "pants01_cc0.zip", "clothes/toigo_harem_pants/toigo_harem_pants.mhclo"),
     ("mh_shorts", "bottom", "Tailored Shorts (MakeHuman CC0)", "pants01_cc0.zip", "clothes/cortu_jeans_shorts/cortu_jeans_shorts.mhclo"),
     ("mh_long_skirt", "bottom", "Full Pleated Skirt / Lehenga (MakeHuman CC0)", "skirts01_cc0.zip", "clothes/toigo_long_full_skirt/toigo_long_full_skirt.mhclo"),
+    # --- Sculpted Solid 3D Hairstyles (100% CC0 — Zero Alpha-Sorting Artifacts!) ---
+    ("mh_hair_short_crop", "hair", "Short Crop (MakeHuman CC0)", "system_cc0.zip", "hair/short01/short01.mhclo"),
+    ("mh_hair_side_part", "hair", "Classic Side Part (MakeHuman CC0)", "system_cc0.zip", "hair/short02/short02.mhclo"),
+    ("mh_hair_parted_mid", "hair", "Parted Swept (MakeHuman CC0)", "system_cc0.zip", "hair/short03/short03.mhclo"),
+    ("mh_hair_slick", "hair", "Slick Back Volume (MakeHuman CC0)", "hair01_cc0.zip", "hair/culturalibre_hair_02/culturalibre_hair_02.mhclo"),
+    ("mh_hair_curly", "hair", "Curly Volume (MakeHuman CC0)", "system_cc0.zip", "hair/afro01/afro01.mhclo"),
+    ("mh_hair_bob", "hair", "Layered Bob (MakeHuman CC0)", "system_cc0.zip", "hair/bob01/bob01.mhclo"),
+    ("mh_hair_blunt_bob", "hair", "Blunt Bob (MakeHuman CC0)", "hair01_cc0.zip", "hair/toigo_blunt_bob/toigo_blunt_bob.mhclo"),
+    ("mh_hair_stylized_bob", "hair", "Stylized Bob Cut (MakeHuman CC0)", "hair01_cc0.zip", "hair/littleright_bobcut_hair/littleright_bobcut_hair.mhclo"),
+    ("mh_hair_long", "hair", "Long Flowing (MakeHuman CC0)", "hair01_cc0.zip", "hair/sonntag78_junglebook_hair/sonntag78_junglebook_hair.mhclo"),
+    ("mh_hair_wavy_long", "hair", "Long Layered Waves (MakeHuman CC0)", "hair01_cc0.zip", "hair/faydaen_hair_1/faydaen_hair_1.mhclo"),
+    ("mh_hair_braid", "hair", "Long Braid / Plait (MakeHuman CC0)", "system_cc0.zip", "hair/braid01/braid01.mhclo"),
+    ("mh_hair_bun", "hair", "Sculpted Juda Bun (MakeHuman CC0)", "hair01_cc0.zip", "hair/rehmanpolanski_hair_bun_brown/rehmanpolanski_hair_bun_brown.mhclo"),
 ]
 
 

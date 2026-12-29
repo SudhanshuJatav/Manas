@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Copy,
   ClipboardPaste,
@@ -12,11 +12,20 @@ import {
   Sparkles,
   Crosshair,
   Bone,
+  Hand,
+  FileUp,
 } from 'lucide-react';
 import type { BonePose, CustomAnimationClip } from '../types';
 import { POSEABLE_BONES, type IKHandleId } from './Viewport3D';
-import { QUICK_POSE_PRESETS } from '../utils/ikSolver';
-import { Section, SliderRow } from './Controls';
+import {
+  DEFAULT_HAND_STATE,
+  HAND_POSE_PRESETS,
+  QUICK_POSE_PRESETS,
+  computeHandFingerPoses,
+  type HandFingerState,
+} from '../utils/ikSolver';
+import { importMixamoAnimationFile } from '../utils/mixamoImporter';
+import { Section, SliderRow, ToggleRow } from './Controls';
 
 interface AnimationStudioPanelProps {
   poseMode: boolean;
@@ -29,13 +38,13 @@ interface AnimationStudioPanelProps {
   onGizmoModeChange: (m: 'translate' | 'rotate') => void;
   bonePoses: Record<string, BonePose>;
   onUpdateBonePose: (boneId: string, patch: Partial<BonePose>) => void;
+  onBatchBonePoseChange: (patch: Record<string, BonePose>) => void;
   onReplaceAllPoses: (poses: Record<string, BonePose>) => void;
   onMirrorSelectedBone: () => void;
   onMirrorFullPose: () => void;
   onCopyPose: () => void;
   onPastePose: () => void;
   hasCopiedPose: boolean;
-  // Saved Reusable Animation Library
   savedLibrary: CustomAnimationClip[];
   activeCustomClip: CustomAnimationClip | null;
   onSaveClipToLibrary: (clip: CustomAnimationClip) => void;
@@ -43,6 +52,8 @@ interface AnimationStudioPanelProps {
   onDeleteSavedClip: (clipName: string) => void;
   onImportClipJson: (clip: CustomAnimationClip) => void;
   onDownloadSharedAnimLibGlb: () => void;
+  onError?: (msg: string) => void;
+  onToast?: (msg: string) => void;
 }
 
 const IK_HANDLES: { id: IKHandleId; label: string; desc: string }[] = [
@@ -58,11 +69,11 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
   onSelectBone,
   selectedIKHandle,
   onSelectIKHandle,
-  gizmoMode,
   onGizmoModeChange,
   onPoseModeChange,
   bonePoses,
   onUpdateBonePose,
+  onBatchBonePoseChange,
   onReplaceAllPoses,
   onMirrorSelectedBone,
   onMirrorFullPose,
@@ -76,8 +87,35 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
   onDeleteSavedClip,
   onImportClipJson,
   onDownloadSharedAnimLibGlb,
+  onError,
+  onToast,
 }) => {
+  const [handSide, setHandSide] = useState<'Left' | 'Right'>('Right');
+  const [syncBothHands, setSyncBothHands] = useState(true);
+  const [leftHand, setLeftHand] = useState<HandFingerState>(DEFAULT_HAND_STATE);
+  const [rightHand, setRightHand] = useState<HandFingerState>(DEFAULT_HAND_STATE);
+  const [importingMixamo, setImportingMixamo] = useState(false);
+
+  const curHand = handSide === 'Left' ? leftHand : rightHand;
   const curPose: BonePose = bonePoses[selectedBone] || { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 };
+
+  const applyHandChange = (patch: Partial<HandFingerState>) => {
+    const nextState: HandFingerState = { ...curHand, ...patch };
+    if (syncBothHands) {
+      setLeftHand(nextState);
+      setRightHand(nextState);
+      onBatchBonePoseChange({
+        ...computeHandFingerPoses('Left', nextState),
+        ...computeHandFingerPoses('Right', nextState),
+      });
+    } else if (handSide === 'Left') {
+      setLeftHand(nextState);
+      onBatchBonePoseChange(computeHandFingerPoses('Left', nextState));
+    } else {
+      setRightHand(nextState);
+      onBatchBonePoseChange(computeHandFingerPoses('Right', nextState));
+    }
+  };
 
   const handleExportClipJson = (clip: CustomAnimationClip) => {
     const blob = new Blob([JSON.stringify(clip, null, 2)], { type: 'application/json' });
@@ -91,28 +129,40 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const txt = await file.text();
-      const parsed = JSON.parse(txt) as CustomAnimationClip;
+      const parsed = JSON.parse(await file.text()) as CustomAnimationClip;
       if (parsed && parsed.name && Array.isArray(parsed.tracks)) {
         onImportClipJson(parsed);
       }
-    } catch {
-      // invalid JSON
+    } catch (err: any) {
+      onError?.(`Invalid animation JSON: ${err.message}`);
     }
     e.target.value = '';
   };
 
+  const handleImportMixamo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportingMixamo(true);
+    try {
+      const clip = await importMixamoAnimationFile(file);
+      onImportClipJson(clip);
+      onToast?.(`Imported Mixamo "${clip.name}" (${clip.tracks.length} bone tracks, ${clip.duration.toFixed(1)}s)!`);
+    } catch (err: any) {
+      onError?.(err.message || 'Mixamo import failed');
+    } finally {
+      setImportingMixamo(false);
+      e.target.value = '';
+    }
+  };
+
   return (
     <div className="space-y-2.5 p-2.5">
-      {/* 1. Rigify-Style IK Controls */}
-      <Section title="Rigify IK Controls (3D Viewport Drag)" defaultOpen>
-        <p className="text-[10px] leading-relaxed text-[#9aa0a8]">
-          Click any handle below (or click the <strong className="text-cyan-300">cyan diamonds</strong> in 3D) and drag the 3D arrows to bend limbs naturally with 2-Bone IK!
-        </p>
+      {/* 1. Rigify-Style Limb IK Controls */}
+      <Section title="Rigify Limb IK Controls (Instant 3D Drag)" defaultOpen>
         <div className="grid grid-cols-2 gap-1.5">
           {IK_HANDLES.map((h) => {
             const active = selectedIKHandle === h.id;
@@ -141,157 +191,87 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
         </div>
       </Section>
 
-      {/* 2. Quick Pose Presets & Mirror/Clipboard */}
-      <Section title="Pose Presets & Symmetry Tools" defaultOpen>
-        <div className="grid grid-cols-2 gap-1">
-          {Object.entries(QUICK_POSE_PRESETS).map(([k, preset]) => (
+      {/* 2. Palm Open/Close & Finger Curl IK Controls! */}
+      <Section title="Palm Open / Close & Finger IK" defaultOpen>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-1 rounded border border-[#444] bg-[#1a1c1f] p-0.5 text-[10px]">
+            {(['Left', 'Right'] as const).map((s) => (
+              <button
+                key={s}
+                onClick={() => setHandSide(s)}
+                className={`flex-1 rounded py-1 font-medium ${
+                  handSide === s ? 'bg-[#e87a24] text-black' : 'text-[#aaa] hover:text-white'
+                }`}
+              >
+                {s} Palm
+              </button>
+            ))}
+          </div>
+          <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[#c5cbd6]">
+            <input
+              type="checkbox"
+              checked={syncBothHands}
+              onChange={(e) => setSyncBothHands(e.target.checked)}
+            />
+            Both
+          </label>
+        </div>
+
+        <SliderRow
+          label="Palm Open ↔ Close (Grip)"
+          value={curHand.grip}
+          min={-0.25}
+          max={1.0}
+          step={0.02}
+          onChange={(v) => applyHandChange({ grip: v })}
+        />
+        <SliderRow
+          label="Finger Spread"
+          value={curHand.spread}
+          min={0}
+          max={1.0}
+          step={0.02}
+          onChange={(v) => applyHandChange({ spread: v })}
+        />
+
+        {/* 1-Click Hand Pose Presets */}
+        <div className="grid grid-cols-4 gap-1 pt-0.5">
+          {Object.entries(HAND_POSE_PRESETS).map(([k, hp]) => (
             <button
               key={k}
-              onClick={() => {
-                onPoseModeChange(true);
-                onReplaceAllPoses(preset.poses);
-              }}
-              className="rounded border border-[#3e4148] bg-[#25272c] px-2 py-1 text-[10px] text-[#d8dce3] hover:border-[#e87a24] hover:text-white"
+              onClick={() => applyHandChange(hp.state)}
+              className="flex items-center justify-center gap-0.5 rounded border border-[#3f424a] bg-[#24262b] py-1 text-[9px] text-[#dce1ea] hover:border-[#e87a24] hover:text-white"
             >
-              {preset.label}
+              <Hand className="h-2.5 w-2.5 text-[#e87a24]" />
+              {hp.label}
             </button>
           ))}
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5 pt-1">
-          <button
-            onClick={onCopyPose}
-            className="flex items-center justify-center gap-1 rounded border border-[#444] bg-[#2a2c31] py-1 text-[10px] text-[#ddd] hover:bg-[#383b42]"
-          >
-            <Copy className="h-3 w-3" /> Copy Pose
-          </button>
-          <button
-            onClick={onPastePose}
-            disabled={!hasCopiedPose}
-            className="flex items-center justify-center gap-1 rounded border border-[#444] bg-[#2a2c31] py-1 text-[10px] text-[#ddd] hover:bg-[#383b42] disabled:opacity-40"
-          >
-            <ClipboardPaste className="h-3 w-3" /> Paste Pose
-          </button>
-          <button
-            onClick={onMirrorFullPose}
-            className="flex items-center justify-center gap-1 rounded border border-[#4772b3]/70 bg-[#253142] py-1 text-[10px] text-[#cfe0ff] hover:bg-[#2f415a]"
-          >
-            <FlipHorizontal2 className="h-3 w-3" /> Mirror Full (L↔R)
-          </button>
-          <button
-            onClick={() => {
-              onPoseModeChange(true);
-              onReplaceAllPoses({});
-            }}
-            className="flex items-center justify-center gap-1 rounded border border-[#444] bg-[#2a2c31] py-1 text-[10px] text-rose-300 hover:bg-[#3d2626]"
-          >
-            <RotateCcw className="h-3 w-3" /> Reset All
-          </button>
-        </div>
-      </Section>
-
-      {/* 3. Direct FK Bone Fine-Tuning */}
-      <Section title="FK Bone Transform (Exact Degrees)" defaultOpen>
-        <div className="flex items-center gap-1.5">
-          <Bone className="h-3.5 w-3.5 text-amber-400" />
-          <select
-            value={selectedBone}
-            onChange={(e) => {
-              onPoseModeChange(true);
-              onSelectIKHandle(null);
-              onSelectBone(e.target.value);
-              onGizmoModeChange('rotate');
-            }}
-            className="flex-1 rounded border border-[#4a4d55] bg-[#1a1c1f] px-2 py-1 text-[11px] text-white outline-none"
-          >
-            {['Torso & Head', 'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg'].map((grp) => (
-              <optgroup key={grp} label={grp}>
-                {POSEABLE_BONES.filter((b) => b.group === grp).map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.label}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        </div>
-
-        <SliderRow
-          label="Rot X (Pitch)"
-          value={curPose.rx}
-          min={-160}
-          max={160}
-          step={1}
-          onChange={(v) => onUpdateBonePose(selectedBone, { rx: v })}
-        />
-        <SliderRow
-          label="Rot Y (Yaw / Twist)"
-          value={curPose.ry}
-          min={-160}
-          max={160}
-          step={1}
-          onChange={(v) => onUpdateBonePose(selectedBone, { ry: v })}
-        />
-        <SliderRow
-          label="Rot Z (Roll / Abduct)"
-          value={curPose.rz}
-          min={-160}
-          max={160}
-          step={1}
-          onChange={(v) => onUpdateBonePose(selectedBone, { rz: v })}
-        />
-
-        {selectedBone === 'Hips' && (
-          <div className="space-y-1.5 border-t border-[#383a40] pt-1.5">
-            <div className="text-[10px] font-medium text-cyan-300">Hips Root Offset (m)</div>
-            <SliderRow
-              label="Move X"
-              value={curPose.tx ?? 0}
-              min={-0.6}
-              max={0.6}
-              step={0.01}
-              onChange={(v) => onUpdateBonePose('Hips', { tx: v })}
-            />
-            <SliderRow
-              label="Move Y (Crouch/Jump)"
-              value={curPose.ty ?? 0}
-              min={-0.7}
-              max={0.5}
-              step={0.01}
-              onChange={(v) => onUpdateBonePose('Hips', { ty: v })}
-            />
-            <SliderRow
-              label="Move Z"
-              value={curPose.tz ?? 0}
-              min={-0.6}
-              max={0.6}
-              step={0.01}
-              onChange={(v) => onUpdateBonePose('Hips', { tz: v })}
-            />
+        {/* Fine Individual Finger Curl Offsets */}
+        <details className="rounded border border-[#363940] bg-[#1e2024] p-2">
+          <summary className="cursor-pointer text-[10px] font-medium text-[#b5bcc8]">
+            Individual Finger Curls (Thumb / Index / Mid / Ring / Pinky)
+          </summary>
+          <div className="mt-2 space-y-1.5">
+            <SliderRow label="Thumb Curl" value={curHand.thumb} min={-0.8} max={0.9} step={0.02} onChange={(v) => applyHandChange({ thumb: v })} />
+            <SliderRow label="Index Curl" value={curHand.index} min={-0.9} max={0.9} step={0.02} onChange={(v) => applyHandChange({ index: v })} />
+            <SliderRow label="Middle Curl" value={curHand.middle} min={-0.9} max={0.9} step={0.02} onChange={(v) => applyHandChange({ middle: v })} />
+            <SliderRow label="Ring Curl" value={curHand.ring} min={-0.9} max={0.9} step={0.02} onChange={(v) => applyHandChange({ ring: v })} />
+            <SliderRow label="Pinky Curl" value={curHand.pinky} min={-0.9} max={0.9} step={0.02} onChange={(v) => applyHandChange({ pinky: v })} />
           </div>
-        )}
-
-        <div className="flex gap-1.5 pt-1">
-          <button
-            onClick={onMirrorSelectedBone}
-            className="flex-1 rounded border border-[#444] bg-[#2a2c31] py-1 text-[10px] text-[#ddd] hover:bg-[#383b42]"
-          >
-            Copy Bone L ↔ R
-          </button>
-          <button
-            onClick={() => onUpdateBonePose(selectedBone, { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 })}
-            className="rounded border border-[#444] bg-[#2a2c31] px-2.5 py-1 text-[10px] text-[#ccc] hover:bg-[#383b42]"
-          >
-            Zero
-          </button>
-        </div>
+        </details>
       </Section>
 
-      {/* 4. Saved Reusable Animation Library (Works across ANY Character!) */}
-      <Section title={`Saved Animation Library (${savedLibrary.length})`} defaultOpen>
-        <p className="text-[10px] leading-relaxed text-[#9aa0a8]">
-          Save any animation you author here, then switch to <strong>any other character</strong> and click{' '}
-          <strong className="text-emerald-300">Apply</strong> to combine them!
+      {/* 3. Mixamo Animation Import & Saved Reusable Animation Library */}
+      <Section title={`Mixamo Import & Saved Library (${savedLibrary.length})`} defaultOpen>
+        <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded bg-[#4772b3] py-2 text-[11px] font-semibold text-white hover:bg-[#5885c7]">
+          <FileUp className="h-3.5 w-3.5" />
+          {importingMixamo ? 'Importing Mixamo...' : 'Import Mixamo Animation (.fbx / .glb)'}
+          <input type="file" accept=".fbx,.glb,.gltf" onChange={handleImportMixamo} className="hidden" />
+        </label>
+        <p className="text-[9px] leading-relaxed text-[#959ca8]">
+          Download any animation from <strong>mixamo.com</strong> (FBX or GLB, with or without skin). Manas auto-maps all body + finger bones and saves it to your reusable library!
         </p>
 
         <div className="flex gap-1.5">
@@ -305,17 +285,12 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
           )}
           <label className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded border border-[#4a4d55] bg-[#27292e] py-1.5 text-[10px] text-[#d6dbe3] hover:border-[#4772b3]">
             <Upload className="h-3 w-3" /> Import .json
-            <input type="file" accept=".json" onChange={handleImportFile} className="hidden" />
+            <input type="file" accept=".json" onChange={handleImportJson} className="hidden" />
           </label>
         </div>
 
-        {savedLibrary.length === 0 ? (
-          <div className="rounded border border-dashed border-[#3b3e46] bg-[#1d1f23] p-2.5 text-center text-[10px] text-[#888f9a]">
-            No saved animations yet. Click <strong>+ New Clip</strong> on the timeline, add keyframes, and hit{' '}
-            <strong>Save to Library</strong>!
-          </div>
-        ) : (
-          <div className="space-y-1.5">
+        {savedLibrary.length > 0 && (
+          <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
             {savedLibrary.map((clip) => (
               <div
                 key={clip.name}
@@ -324,27 +299,26 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
                 <div className="min-w-0">
                   <div className="truncate text-[11px] font-medium text-[#eceff4]">{clip.name}</div>
                   <div className="text-[9px] text-[#8f96a3]">
-                    {clip.duration.toFixed(1)}s · {clip.tracks.length} bone tracks
+                    {clip.duration.toFixed(1)}s · {clip.tracks.length} tracks
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
                   <button
                     onClick={() => onLoadSavedClipOntoCharacter(clip)}
-                    title="Apply this saved animation onto the current character"
                     className="flex items-center gap-0.5 rounded bg-emerald-600/90 px-2 py-1 text-[10px] font-semibold text-white hover:bg-emerald-500"
                   >
                     <Play className="h-2.5 w-2.5" /> Apply
                   </button>
                   <button
                     onClick={() => handleExportClipJson(clip)}
-                    title="Download .manas_anim.json"
+                    title="Export .manas_anim.json"
                     className="rounded border border-[#444] bg-[#2a2c31] p-1 text-[#bbb] hover:text-white"
                   >
                     <Download className="h-3 w-3" />
                   </button>
                   <button
                     onClick={() => onDeleteSavedClip(clip.name)}
-                    title="Delete from Library"
+                    title="Delete"
                     className="rounded border border-[#444] bg-[#2a2c31] p-1 text-rose-400 hover:bg-rose-950/60"
                   >
                     <Trash2 className="h-3 w-3" />
@@ -361,6 +335,85 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
         >
           <Sparkles className="h-3.5 w-3.5 text-[#7ab3ff]" /> Export Shared Godot AnimationLibrary (.glb)
         </button>
+      </Section>
+
+      {/* 4. Quick Body Pose Presets & Symmetry */}
+      <Section title="Body Pose Presets & Symmetry">
+        <div className="grid grid-cols-2 gap-1">
+          {Object.entries(QUICK_POSE_PRESETS).map(([k, preset]) => (
+            <button
+              key={k}
+              onClick={() => {
+                onPoseModeChange(true);
+                onReplaceAllPoses(preset.poses);
+              }}
+              className="rounded border border-[#3e4148] bg-[#25272c] px-2 py-1 text-[10px] text-[#d8dce3] hover:border-[#e87a24] hover:text-white"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5 pt-1">
+          <button onClick={onCopyPose} className="flex items-center justify-center gap-1 rounded border border-[#444] bg-[#2a2c31] py-1 text-[10px] text-[#ddd] hover:bg-[#383b42]">
+            <Copy className="h-3 w-3" /> Copy Pose
+          </button>
+          <button onClick={onPastePose} disabled={!hasCopiedPose} className="flex items-center justify-center gap-1 rounded border border-[#444] bg-[#2a2c31] py-1 text-[10px] text-[#ddd] hover:bg-[#383b42] disabled:opacity-40">
+            <ClipboardPaste className="h-3 w-3" /> Paste Pose
+          </button>
+          <button onClick={onMirrorFullPose} className="flex items-center justify-center gap-1 rounded border border-[#4772b3]/70 bg-[#253142] py-1 text-[10px] text-[#cfe0ff] hover:bg-[#2f415a]">
+            <FlipHorizontal2 className="h-3 w-3" /> Mirror Full (L↔R)
+          </button>
+          <button onClick={() => { onPoseModeChange(true); onReplaceAllPoses({}); }} className="flex items-center justify-center gap-1 rounded border border-[#444] bg-[#2a2c31] py-1 text-[10px] text-rose-300 hover:bg-[#3d2626]">
+            <RotateCcw className="h-3 w-3" /> Reset All
+          </button>
+        </div>
+      </Section>
+
+      {/* 5. Direct FK Bone Fine-Tuning */}
+      <Section title="FK Bone Transform (Exact Degrees)">
+        <div className="flex items-center gap-1.5">
+          <Bone className="h-3.5 w-3.5 text-amber-400" />
+          <select
+            value={selectedBone}
+            onChange={(e) => {
+              onPoseModeChange(true);
+              onSelectIKHandle(null);
+              onSelectBone(e.target.value);
+              onGizmoModeChange('rotate');
+            }}
+            className="flex-1 rounded border border-[#4a4d55] bg-[#1a1c1f] px-2 py-1 text-[11px] text-white outline-none"
+          >
+            {['Torso & Head', 'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg'].map((grp) => (
+              <optgroup key={grp} label={grp}>
+                {POSEABLE_BONES.filter((b) => b.group === grp).map((b) => (
+                  <option key={b.id} value={b.id}>{b.label}</option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </div>
+
+        <SliderRow label="Rot X (Pitch)" value={curPose.rx} min={-160} max={160} step={1} onChange={(v) => onUpdateBonePose(selectedBone, { rx: v })} />
+        <SliderRow label="Rot Y (Yaw)" value={curPose.ry} min={-160} max={160} step={1} onChange={(v) => onUpdateBonePose(selectedBone, { ry: v })} />
+        <SliderRow label="Rot Z (Roll)" value={curPose.rz} min={-160} max={160} step={1} onChange={(v) => onUpdateBonePose(selectedBone, { rz: v })} />
+
+        {selectedBone === 'Hips' && (
+          <div className="space-y-1.5 border-t border-[#383a40] pt-1.5">
+            <SliderRow label="Hips X" value={curPose.tx ?? 0} min={-0.6} max={0.6} step={0.01} onChange={(v) => onUpdateBonePose('Hips', { tx: v })} />
+            <SliderRow label="Hips Y" value={curPose.ty ?? 0} min={-0.7} max={0.5} step={0.01} onChange={(v) => onUpdateBonePose('Hips', { ty: v })} />
+            <SliderRow label="Hips Z" value={curPose.tz ?? 0} min={-0.6} max={0.6} step={0.01} onChange={(v) => onUpdateBonePose('Hips', { tz: v })} />
+          </div>
+        )}
+
+        <div className="flex gap-1.5 pt-1">
+          <button onClick={onMirrorSelectedBone} className="flex-1 rounded border border-[#444] bg-[#2a2c31] py-1 text-[10px] text-[#ddd] hover:bg-[#383b42]">
+            Copy Bone L ↔ R
+          </button>
+          <button onClick={() => onUpdateBonePose(selectedBone, { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 })} className="rounded border border-[#444] bg-[#2a2c31] px-2.5 py-1 text-[10px] text-[#ccc] hover:bg-[#383b42]">
+            Zero
+          </button>
+        </div>
       </Section>
     </div>
   );

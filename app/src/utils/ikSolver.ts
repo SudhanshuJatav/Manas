@@ -278,3 +278,134 @@ export function mirrorFullPose(poses: Record<string, BonePose>): Record<string, 
   }
   return out;
 }
+
+export interface HandFingerState {
+  grip: number; // -0.25 (wide open splay) .. 0 (relaxed) .. 1.0 (closed fist)
+  spread: number; // 0 .. 1
+  thumb: number;
+  index: number;
+  middle: number;
+  ring: number;
+  pinky: number;
+}
+
+export const DEFAULT_HAND_STATE: HandFingerState = {
+  grip: 0.0,
+  spread: 0.15,
+  thumb: 0.0,
+  index: 0.0,
+  middle: 0.0,
+  ring: 0.0,
+  pinky: 0.0,
+};
+
+/**
+ * Rigify-style Palm & Finger Curl/Spread IK solver!
+ * Uses exact anatomical knuckle hinge & palm-normal spread axes computed from MakeHuman's A-pose hand geometry
+ * via quaternion axis-angle composition so every phalanx curls cleanly INWARD into the palm (never backward!).
+ */
+export function computeHandFingerPoses(
+  side: 'Left' | 'Right',
+  state: HandFingerState
+): Record<string, BonePose> {
+  const out: Record<string, BonePose> = {};
+  const DEG2RAD = Math.PI / 180;
+  const isLeft = side === 'Left';
+
+  // Exact unit curl axis: cross(finger_dir, palm_inward_normal) in MakeHuman A-pose rest space
+  const curlAxis = new THREE.Vector3(0.441, isLeft ? -0.514 : 0.514, isLeft ? -0.736 : 0.736).normalize();
+  // Exact palm-inward normal for clean finger abduction/adduction (spread)
+  const spreadAxis = new THREE.Vector3(isLeft ? -0.836 : 0.836, -0.534, -0.128).normalize();
+  // Thumb opposition curl axis (folds thumb cleanly across palm over index/middle knuckles!)
+  const thumbAxis = new THREE.Vector3(0.56, isLeft ? 0.73 : -0.73, isLeft ? 0.39 : -0.39).normalize();
+
+  const qCurl = new THREE.Quaternion();
+  const qSpread = new THREE.Quaternion();
+  const qFinal = new THREE.Quaternion();
+  const eul = new THREE.Euler(0, 0, 0, 'XYZ');
+
+  const toPose = (q: THREE.Quaternion): BonePose => {
+    eul.setFromQuaternion(q, 'XYZ');
+    return {
+      rx: Math.round(eul.x * RAD2DEG * 10) / 10,
+      ry: Math.round(eul.y * RAD2DEG * 10) / 10,
+      rz: Math.round(eul.z * RAD2DEG * 10) / 10,
+    };
+  };
+
+  const fingers: { key: 'index' | 'middle' | 'ring' | 'pinky'; prefix: string; spreadBias: number }[] = [
+    { key: 'index', prefix: `${side}Index`, spreadBias: 1.0 },
+    { key: 'middle', prefix: `${side}Middle`, spreadBias: 0.2 },
+    { key: 'ring', prefix: `${side}Ring`, spreadBias: -0.45 },
+    { key: 'pinky', prefix: `${side}Little`, spreadBias: -1.1 },
+  ];
+
+  for (const f of fingers) {
+    const c = THREE.MathUtils.clamp(state.grip + state[f.key], -0.28, 1.15);
+    const spDeg = state.spread * 16 * f.spreadBias * (isLeft ? 1 : -1) * Math.max(0, 1 - Math.max(0, c) * 0.75);
+
+    // Knuckle (Proximal): curl + finger splay
+    qCurl.setFromAxisAngle(curlAxis, c * 74 * DEG2RAD);
+    qSpread.setFromAxisAngle(spreadAxis, spDeg * DEG2RAD);
+    qFinal.copy(qCurl).multiply(qSpread);
+    out[`${f.prefix}Proximal`] = toPose(qFinal);
+
+    // Mid joint (Intermediate): deep anatomical flexion
+    qCurl.setFromAxisAngle(curlAxis, c * 88 * DEG2RAD);
+    out[`${f.prefix}Intermediate`] = toPose(qCurl);
+
+    // Tip joint (Distal)
+    qCurl.setFromAxisAngle(curlAxis, c * 62 * DEG2RAD);
+    out[`${f.prefix}Distal`] = toPose(qCurl);
+  }
+
+  // Thumb opposition + flexion across palm
+  const tc = THREE.MathUtils.clamp(state.grip + state.thumb, -0.35, 1.15);
+  qCurl.setFromAxisAngle(thumbAxis, tc * 38 * DEG2RAD);
+  qSpread.setFromAxisAngle(spreadAxis, (state.spread * 14 - Math.max(0, tc) * 18) * (isLeft ? 1 : -1) * DEG2RAD);
+  out[`${side}ThumbMetacarpal`] = toPose(qFinal.copy(qCurl).multiply(qSpread));
+
+  qCurl.setFromAxisAngle(thumbAxis, tc * 44 * DEG2RAD);
+  out[`${side}ThumbProximal`] = toPose(qCurl);
+
+  qCurl.setFromAxisAngle(thumbAxis, tc * 52 * DEG2RAD);
+  out[`${side}ThumbDistal`] = toPose(qCurl);
+
+  return out;
+}
+
+export const HAND_POSE_PRESETS: Record<string, { label: string; state: HandFingerState }> = {
+  open_palm: {
+    label: 'Open Palm',
+    state: { grip: -0.15, spread: 0.65, thumb: -0.1, index: 0, middle: 0, ring: 0, pinky: 0 },
+  },
+  relaxed: {
+    label: 'Relaxed',
+    state: { grip: 0.22, spread: 0.12, thumb: 0.05, index: -0.06, middle: 0.0, ring: 0.06, pinky: 0.12 },
+  },
+  fist: {
+    label: 'Closed Fist',
+    state: { grip: 0.96, spread: 0.0, thumb: 0.85, index: 0.04, middle: 0.04, ring: 0.04, pinky: 0.04 },
+  },
+  grip_prop: {
+    label: 'Hold / Grip',
+    state: { grip: 0.72, spread: 0.05, thumb: 0.45, index: 0.0, middle: 0.05, ring: 0.08, pinky: 0.1 },
+  },
+  point: {
+    label: 'Point',
+    state: { grip: 0.88, spread: 0.1, thumb: 0.5, index: -0.92, middle: 0.04, ring: 0.05, pinky: 0.06 },
+  },
+  peace: {
+    label: 'Peace (V)',
+    state: { grip: 0.88, spread: 0.7, thumb: 0.6, index: -0.92, middle: -0.92, ring: 0.05, pinky: 0.06 },
+  },
+  thumbs_up: {
+    label: 'Thumbs Up',
+    state: { grip: 0.95, spread: 0.0, thumb: -1.1, index: 0.04, middle: 0.04, ring: 0.04, pinky: 0.04 },
+  },
+  flat_namaste: {
+    label: 'Flat Palm',
+    state: { grip: -0.02, spread: 0.0, thumb: -0.05, index: 0, middle: 0, ring: 0, pinky: 0 },
+  },
+};
+

@@ -754,7 +754,12 @@ def build_hair_and_accessories(
     spec: CharacterSpec,
     next_spring_bone_idx: int = 53,
 ) -> HairBuildResult:
-    """Build scalp-fitted hair, braids/buns/gajra, layered turbans/headwear, and glasses."""
+    """
+    Build real artist-modeled MakeHuman CC0 sculpted 3D hairstyles (zero alpha-card artifacts!),
+    plus receding scalp fallback, jasmine Gajra floral garlands, layered turbans/headwear, and eyewear.
+    """
+    from .mhclo_loader import fit_custom_free_mesh, fit_mhclo_to_body, load_free_mesh_library, load_mhclo_library
+
     lm = _head_landmarks(assets, verts)
     parts: List[MeshPart] = []
     spring_chains: Dict[str, List[Tuple[str, np.ndarray]]] = {}
@@ -762,55 +767,124 @@ def build_hair_and_accessories(
     style = spec.hair.style
     vol = float(spec.hair.volume)
     hlen = float(spec.hair.length)
-    is_strands = spec.hair.render_mode == "layered_strands"
     under_turban = spec.hair.headwear in ("sikh_pagdi", "rajasthani_pagdi")
 
+    mh_hair_map = {
+        "short_crop": "mh_hair_short_crop",
+        "side_part": "mh_hair_side_part",
+        "parted_swept": "mh_hair_parted_mid",
+        "oiled_slick": "mh_hair_slick",
+        "curly_wavy": "mh_hair_curly",
+        "medium_bob": "mh_hair_bob",
+        "blunt_bob": "mh_hair_blunt_bob",
+        "stylized_bob": "mh_hair_stylized_bob",
+        "long_straight": "mh_hair_long",
+        "long_wavy": "mh_hair_wavy_long",
+        "braid_plait": "mh_hair_braid",
+        "juda_bun": "mh_hair_bun",
+        "juda_gajra": "mh_hair_bun",
+    }
+
     if style != "bald" and not under_turban:
-        hair_subparts: List[MeshPart] = []
+        mh_lib = load_mhclo_library()
+        free_lib = load_free_mesh_library()
+        chosen_mh = spec.hair.hair_custom_mhclo or mh_hair_map.get(style)
 
-        if style == "short_crop":
-            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.013 + 0.010 * vol))
-            if is_strands:
-                hair_subparts.append(_build_strand_accents(lm, spec, n_locks=18, length_m=0.030 + 0.020 * hlen))
-        elif style == "side_part":
-            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.016 + 0.012 * vol, part_x=0.030))
-            if is_strands:
-                hair_subparts.append(_build_strand_accents(lm, spec, n_locks=20, length_m=0.035 + 0.025 * hlen))
-        elif style == "oiled_slick":
-            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.010 + 0.007 * vol, part_x=-0.036))
-        elif style == "curly_wavy":
-            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.022 + 0.018 * vol, curly_amp=0.013))
-            if hlen > 0.45:
-                hair_subparts.append(_build_flowing_hair_curtain(lm, spec, drop_len=0.08 + 0.14 * hlen, curl_amp=0.011))
-            if is_strands:
-                hair_subparts.append(_build_strand_accents(lm, spec, n_locks=22, length_m=0.055 + 0.06 * hlen, curl_amp=0.011))
-        elif style == "receding":
-            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.011 + 0.008 * vol, receding=0.95))
-        elif style == "medium_bob":
-            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.016 + 0.012 * vol, part_x=0.005))
-            hair_subparts.append(_build_flowing_hair_curtain(lm, spec, drop_len=0.14 + 0.08 * hlen))
-            if is_strands:
-                hair_subparts.append(_build_strand_accents(lm, spec, n_locks=22, length_m=0.12 + 0.06 * hlen))
-        elif style == "long_straight":
-            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.015 + 0.010 * vol, part_x=0.004))
-            hair_subparts.append(_build_flowing_hair_curtain(lm, spec, drop_len=0.26 + 0.24 * hlen))
-            if is_strands:
-                hair_subparts.append(_build_strand_accents(lm, spec, n_locks=24, length_m=0.22 + 0.18 * hlen))
-        elif style in ("braid_plait", "juda_bun", "juda_gajra"):
-            hair_subparts.append(_extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.012 + 0.008 * vol, part_x=0.002))
-            bb_parts, bb_springs = _build_braid_and_bun(lm, spec, next_spring_bone_idx)
-            spring_chains.update(bb_springs)
-            for bp in bb_parts:
-                if bp.material_name == "Hair":
-                    hair_subparts.append(bp)
-                else:
-                    parts.append(bp)
+        if chosen_mh and chosen_mh in free_lib:
+            hp = fit_custom_free_mesh(free_lib[chosen_mh], assets, verts, "Hair", "Hair", auto_conform=False)
+            if len(hp.positions) > 0:
+                parts.append(hp)
+        elif chosen_mh and chosen_mh in mh_lib:
+            # Fit real artist-sculpted CC0 hairstyle onto the morphed skull!
+            ease_m = (vol - 0.55) * 0.014
+            hair_part, _ = fit_mhclo_to_body(
+                mh_lib[chosen_mh],
+                assets,
+                verts,
+                name="Hair",
+                material_name="Hair",
+                ease_offset_m=ease_m,
+                double_sided=True,
+            )
+            if len(hair_part.positions) > 0:
+                pos = hair_part.positions.copy()
+                # Subtle continuous length stretch below ear level for longer hairstyles
+                ear_y = float(lm["eye_mid"][1]) - 0.025
+                if style in ("medium_bob", "blunt_bob", "stylized_bob", "long_straight", "long_wavy", "braid_plait"):
+                    below = pos[:, 1] < ear_y
+                    stretch = 1.0 + (hlen - 0.5) * 0.42
+                    pos[below, 1] = ear_y - (ear_y - pos[below, 1]) * stretch
+                # Bind cleanly to head bone (+ neck blend for low hanging strands)
+                head_b = lm["head_bone_idx"]
+                neck_b = lm["neck_bone_idx"]
+                jnt = np.zeros((len(pos), 4), dtype=np.uint8)
+                wgt = np.zeros((len(pos), 4), dtype=np.float32)
+                low_t = np.clip((lm["head_base"][1] - pos[:, 1]) / 0.18, 0.0, 0.55)
+                jnt[:, 0] = head_b
+                jnt[:, 1] = neck_b
+                wgt[:, 0] = 1.0 - low_t
+                wgt[:, 1] = low_t
+                hair_part.positions = pos.astype(np.float32)
+                hair_part.normals = compute_smooth_normals(hair_part.positions, hair_part.indices)
+                hair_part.joints = jnt
+                hair_part.weights = wgt
+                parts.append(hair_part)
 
-        if hair_subparts:
-            parts.append(merge_mesh_parts(hair_subparts, name="Hair", material_name="Hair"))
+                # If Juda + Jasmine Gajra, add crisp jasmine garland ring around the sculpted back bun!
+                if style == "juda_gajra":
+                    back_pts = pos[pos[:, 2] < float(lm["skull_z_back"]) - 0.005]
+                    bun_c = back_pts.mean(axis=0) if len(back_pts) > 20 else np.array([0.0, lm["skull_center"][1] - 0.01, lm["skull_z_back"] - 0.032], dtype=np.float32)
+                    gajra_r = 0.044
+                    n_g = 18
+                    angs = np.linspace(0, 2 * np.pi, n_g + 1, dtype=np.float32)
+                    g_pts = np.stack(
+                        [
+                            bun_c[0] + np.cos(angs) * gajra_r,
+                            bun_c[1] + np.sin(angs) * gajra_r,
+                            np.full(n_g + 1, float(bun_c[2]) + 0.010, dtype=np.float32),
+                        ],
+                        axis=1,
+                    ).astype(np.float32)
+                    g_rad = (0.009 + 0.003 * np.sin(angs * 12.0)).astype(np.float32)
+                    parts.append(
+                        build_parametric_tube(
+                            "Gajra", "Gajra", g_pts, g_rad, g_rad, 6, np.full(n_g + 1, head_b, dtype=np.uint8)
+                        )
+                    )
+        else:
+            # Receding hairline fallback using true morphed scalp shell
+            hair_part = _extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.011 + 0.008 * vol, receding=0.95)
+            if len(hair_part.positions) > 0:
+                parts.append(hair_part)
 
-    # Headwear (may return both inner fifty & outer layered Pagdi)
-    parts.extend(_build_headwear(assets, verts, lm, spec))
+    # Headwear (custom uploaded headwear OR layered Pagdi / Safa / Topi / Cap)
+    if spec.hair.headwear_custom_mhclo:
+        mh_lib = load_mhclo_library()
+        free_lib = load_free_mesh_library()
+        if spec.hair.headwear_custom_mhclo in free_lib:
+            hw_p = fit_custom_free_mesh(
+                free_lib[spec.hair.headwear_custom_mhclo],
+                assets,
+                verts,
+                "Headwear",
+                "Headwear",
+                auto_conform=False,
+            )
+            if len(hw_p.positions) > 0:
+                parts.append(hw_p)
+        elif spec.hair.headwear_custom_mhclo in mh_lib:
+            hw_p, _ = fit_mhclo_to_body(
+                mh_lib[spec.hair.headwear_custom_mhclo],
+                assets,
+                verts,
+                name="Headwear",
+                material_name="Headwear",
+                double_sided=True,
+            )
+            if len(hw_p.positions) > 0:
+                parts.append(hw_p)
+    else:
+        parts.extend(_build_headwear(assets, verts, lm, spec))
 
     # Glasses
     gl_part = _build_glasses(lm, spec)

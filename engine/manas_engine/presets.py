@@ -531,5 +531,113 @@ def randomize_character(
     )
 
 
+def randomize_filtered(filters) -> CharacterSpec:
+    """
+    Smart Filtered Randomizer: lets users lock/include/exclude any attribute!
+    E.g., randomize ONLY female faces & hairstyles while keeping the exact outfit & footwear!
+    """
+    base = filters.current_spec.model_copy(deep=True) if filters.current_spec is not None else CharacterSpec()
+
+    # Determine gender target
+    if filters.gender_mode == "female":
+        g_ratio = 0.0
+    elif filters.gender_mode == "male":
+        g_ratio = 1.0
+    elif filters.gender_mode == "keep":
+        g_ratio = 1.0 if base.body.gender >= 0.5 else 0.0
+    else:
+        g_ratio = 0.5
+
+    candidate = randomize_character(
+        seed=filters.seed,
+        style_mode=base.style_mode,
+        shading_mode=base.shading_mode,
+        gender_ratio_male=g_ratio,
+        age_min=min(filters.age_min, filters.age_max),
+        age_max=max(filters.age_min, filters.age_max),
+        wardrobe_theme=filters.wardrobe_theme,
+    )
+
+    out = base.model_copy(deep=True)
+    out.seed = filters.seed
+
+    # Apply gender strictly if not keeping current
+    if filters.gender_mode == "female":
+        out.body.gender = float(np.clip(candidate.body.gender, 0.0, 0.12))
+    elif filters.gender_mode == "male":
+        out.body.gender = float(np.clip(candidate.body.gender, 0.88, 1.0))
+    elif filters.gender_mode == "any":
+        out.body.gender = candidate.body.gender
+
+    if filters.randomize_body:
+        keep_gender = out.body.gender
+        out.body = candidate.body.model_copy(deep=True)
+        out.body.gender = keep_gender
+        out.structure = candidate.structure.model_copy(deep=True)
+    else:
+        out.body.age = float(np.clip(candidate.body.age, min(filters.age_min, filters.age_max), max(filters.age_min, filters.age_max)))
+
+    if filters.randomize_face:
+        out.face = candidate.face.model_copy(deep=True)
+
+    if filters.randomize_skin:
+        m_lo = min(filters.melanin_min, filters.melanin_max)
+        m_hi = max(filters.melanin_min, filters.melanin_max)
+        rng = np.random.default_rng(filters.seed + 707)
+        out.skin.melanin = float(rng.uniform(m_lo, m_hi))
+        out.skin.undertone = candidate.skin.undertone
+        out.skin.eye_color = candidate.skin.eye_color
+        out.skin.bindi = candidate.skin.bindi if out.body.gender < 0.5 else "none"
+        out.skin.face_aging = float(np.clip((out.body.age - 0.35) * 1.25, 0.0, 0.95))
+
+    if filters.glasses_mode == "exclude":
+        out.skin.glasses = "none"
+    elif filters.glasses_mode == "allow":
+        out.skin.glasses = candidate.skin.glasses
+
+    if filters.randomize_hair:
+        rng_h = np.random.default_rng(filters.seed + 808)
+        fem_hairs = ["medium_bob", "blunt_bob", "stylized_bob", "long_straight", "long_wavy", "braid_plait", "juda_bun", "juda_gajra"]
+        masc_hairs = ["short_crop", "side_part", "parted_swept", "oiled_slick", "curly_wavy", "receding"]
+        out.hair.style = str(rng_h.choice(masc_hairs if out.body.gender >= 0.5 else fem_hairs))  # type: ignore
+        out.hair.length = candidate.hair.length
+        out.hair.volume = candidate.hair.volume
+        out.hair.color = candidate.hair.color
+        out.hair.graying = candidate.hair.graying
+        out.hair.hair_custom_mhclo = None
+
+    if filters.facial_hair_mode == "exclude":
+        out.hair.facial_hair = "none"
+    elif filters.facial_hair_mode == "auto":
+        out.hair.facial_hair = candidate.hair.facial_hair if out.body.gender >= 0.5 else "none"
+
+    if filters.headwear_mode == "exclude":
+        out.hair.headwear = "none"
+    elif filters.headwear_mode == "allow":
+        out.hair.headwear = candidate.hair.headwear
+        out.hair.headwear_color = candidate.hair.headwear_color
+        out.hair.headwear_accent = candidate.hair.headwear_accent
+
+    if filters.randomize_clothing:
+        keep_fw = (out.clothing.footwear, out.clothing.footwear_color, out.clothing.footwear_accent, out.clothing.footwear_custom_mhclo)
+        out.clothing = candidate.clothing.model_copy(deep=True)
+        if not filters.randomize_footwear:
+            (
+                out.clothing.footwear,
+                out.clothing.footwear_color,
+                out.clothing.footwear_accent,
+                out.clothing.footwear_custom_mhclo,
+            ) = keep_fw
+    elif filters.randomize_footwear:
+        out.clothing.footwear = candidate.clothing.footwear
+        out.clothing.footwear_color = candidate.clothing.footwear_color
+        out.clothing.footwear_custom_mhclo = None
+
+    # Keep user's export settings & custom animations intact!
+    out.export = base.export.model_copy(deep=True)
+    out.name = f"Manas_{'F' if out.body.gender < 0.5 else 'M'}_{filters.seed}"
+    return out
+
+
 # Backward-compat alias
 randomize_indian_character = randomize_character

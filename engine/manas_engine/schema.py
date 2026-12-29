@@ -1,4 +1,4 @@
-"""Pydantic schemas for Manas v3: CC0 MakeHuman .mhclo clothes/shoes, custom textures & clip art decals, Rigify IK helpers, and reusable animation clips."""
+"""Pydantic schemas for Manas v4: CC0 MakeHuman hair/clothes/shoes, universal texture slots, face photo overlay, effortless custom mesh import, smart filtered randomizer, finger IK, and Mixamo import."""
 
 from __future__ import annotations
 
@@ -31,11 +31,15 @@ HairStyle = Literal[
     "bald",
     "short_crop",
     "side_part",
+    "parted_swept",
     "oiled_slick",
     "curly_wavy",
     "receding",
     "medium_bob",
+    "blunt_bob",
+    "stylized_bob",
     "long_straight",
+    "long_wavy",
     "braid_plait",
     "juda_bun",
     "juda_gajra",
@@ -167,9 +171,9 @@ class BodyParams(BaseModel):
 class StructureParams(BaseModel):
     """Neutral cranial & skeletal basis blend (no regional stereotypes)."""
 
-    basis_a: float = Field(0.46, ge=0.0, le=1.0, description="Cranial structure basis A")
-    basis_b: float = Field(0.36, ge=0.0, le=1.0, description="Cranial structure basis B")
-    basis_c: float = Field(0.18, ge=0.0, le=1.0, description="Cranial structure basis C")
+    basis_a: float = Field(0.46, ge=0.0, le=1.0)
+    basis_b: float = Field(0.36, ge=0.0, le=1.0)
+    basis_c: float = Field(0.18, ge=0.0, le=1.0)
 
 
 class FaceParams(BaseModel):
@@ -199,6 +203,20 @@ class FaceParams(BaseModel):
     smile: float = Field(0.15, ge=-1.0, le=1.0)
 
 
+class FaceTextureOverlay(BaseModel):
+    """User-uploaded face photo or painted face texture projected onto the MakeHuman face UV."""
+
+    image_b64: Optional[str] = None
+    offset_x: float = Field(0.0, ge=-0.45, le=0.45)
+    offset_y: float = Field(0.0, ge=-0.45, le=0.45)
+    scale_x: float = Field(1.0, ge=0.35, le=2.2)
+    scale_y: float = Field(1.0, ge=0.35, le=2.2)
+    rotation_deg: float = Field(0.0, ge=-45.0, le=45.0)
+    blend: float = Field(0.92, ge=0.0, le=1.0)
+    feather: float = Field(0.28, ge=0.02, le=0.75)
+    match_skin_tone: bool = True
+
+
 class SkinParams(BaseModel):
     melanin: float = Field(0.55, ge=0.0, le=1.0)
     undertone: float = Field(0.25, ge=-1.0, le=1.0)
@@ -208,6 +226,11 @@ class SkinParams(BaseModel):
     face_aging: float = Field(0.1, ge=0.0, le=1.0)
     glasses: GlassesStyle = "none"
     glasses_color: str = "#1c1c20"
+    # Universal texture slots for Skin, Eyes & Face Photo Projection!
+    custom_skin_texture_b64: Optional[str] = None
+    custom_skin_blend: float = Field(0.9, ge=0.0, le=1.0)
+    custom_eye_texture_b64: Optional[str] = None
+    face_overlay: FaceTextureOverlay = Field(default_factory=FaceTextureOverlay)
 
 
 class HairParams(BaseModel):
@@ -223,13 +246,18 @@ class HairParams(BaseModel):
     headwear: HeadwearStyle = "none"
     headwear_color: str = "#d95b26"
     headwear_accent: str = "#f2c14e"
+    # Universal texture slots & custom hair/headwear mesh support
+    custom_hair_texture_b64: Optional[str] = None
+    custom_hair_blend: float = Field(0.85, ge=0.0, le=1.0)
+    custom_headwear_texture_b64: Optional[str] = None
+    custom_headwear_blend: float = Field(0.9, ge=0.0, le=1.0)
+    hair_custom_mhclo: Optional[str] = None
+    headwear_custom_mhclo: Optional[str] = None
 
 
 class GarmentDecal(BaseModel):
-    """Clip art stamp, emblem, or uploaded PNG sticker placed on a garment's UV texture."""
-
     id: str = "decal_1"
-    clipart: str = "mandala"  # built-in clip art id OR "custom"
+    clipart: str = "mandala"
     custom_image_b64: Optional[str] = None
     x: float = Field(0.5, ge=0.0, le=1.0)
     y: float = Field(0.36, ge=0.0, le=1.0)
@@ -254,15 +282,25 @@ class GarmentTextile(BaseModel):
     decals: List[GarmentDecal] = Field(default_factory=list)
 
 
+class CustomMeshAdjust(BaseModel):
+    """Simple live offset/scale tweaks for user-imported .obj/.glb custom clothes & shoes."""
+
+    scale: float = Field(1.0, ge=0.25, le=3.0)
+    offset_y: float = Field(0.0, ge=-0.5, le=0.5)
+    offset_z: float = Field(0.0, ge=-0.3, le=0.3)
+    auto_conform: bool = True
+
+
 class ClothingParams(BaseModel):
     top: TopStyle = "kurta_long"
     top_neckline: NecklineStyle = "mandarin_collar"
     top_neck_depth: float = Field(0.35, ge=0.0, le=1.0)
-    top_hem_length: float = Field(0.68, ge=0.0, le=1.0, description="0=crop, 0.4=hip, 0.7=mid-thigh, 1.0=knee")
+    top_hem_length: float = Field(0.68, ge=0.0, le=1.0)
     top_sleeve_length: float = Field(0.88, ge=0.0, le=1.0)
     top_ease: float = Field(0.45, ge=0.0, le=1.0)
     top_flare: float = Field(0.35, ge=0.0, le=1.0)
     top_custom_mhclo: Optional[str] = None
+    top_custom_adjust: CustomMeshAdjust = Field(default_factory=CustomMeshAdjust)
     top_textile: GarmentTextile = Field(
         default_factory=lambda: GarmentTextile(
             primary_color="#d97724", accent_color="#f2c94c", pattern="zari_border"
@@ -275,6 +313,7 @@ class ClothingParams(BaseModel):
     bottom_pleat_count: int = Field(7, ge=0, le=16)
     bottom_pleat_depth: float = Field(0.55, ge=0.0, le=1.0)
     bottom_custom_mhclo: Optional[str] = None
+    bottom_custom_adjust: CustomMeshAdjust = Field(default_factory=CustomMeshAdjust)
     bottom_textile: GarmentTextile = Field(
         default_factory=lambda: GarmentTextile(
             primary_color="#ebe4d5", accent_color="#d4b483", pattern="solid_cotton"
@@ -292,12 +331,16 @@ class ClothingParams(BaseModel):
     footwear_color: str = "#383430"
     footwear_accent: str = "#e8e4dc"
     footwear_custom_mhclo: Optional[str] = None
+    footwear_custom_adjust: CustomMeshAdjust = Field(default_factory=CustomMeshAdjust)
+    footwear_custom_texture_b64: Optional[str] = None
+    footwear_custom_texture_scale: float = Field(1.0, ge=0.25, le=6.0)
+    footwear_custom_texture_blend: float = Field(0.92, ge=0.0, le=1.0)
     cull_hidden_body: bool = True
 
 
 class BoneKeyframe(BaseModel):
     time: float = Field(0.0, ge=0.0)
-    rx: float = 0.0  # degrees Euler XYZ
+    rx: float = 0.0
     ry: float = 0.0
     rz: float = 0.0
     tx: Optional[float] = None
@@ -321,7 +364,7 @@ class CustomAnimationClip(BaseModel):
 class ExportOptions(BaseModel):
     rig_type: RigType = "godot_humanoid"
     include_spring_bones: bool = True
-    include_ik_helpers: bool = True  # Rigify-style IK target & pole helper bones!
+    include_ik_helpers: bool = True
     export_mode: ExportMode = "baked_single"
     material_mode: MaterialMode = "orm_atlas"
     include_blendshapes: bool = True
@@ -347,6 +390,28 @@ class CharacterSpec(BaseModel):
     hair: HairParams = Field(default_factory=HairParams)
     clothing: ClothingParams = Field(default_factory=ClothingParams)
     export: ExportOptions = Field(default_factory=ExportOptions)
+
+
+class RandomizeFilters(BaseModel):
+    """Fine-grained inclusion/exclusion filters for the Smart Randomizer."""
+
+    seed: int = 42
+    gender_mode: Literal["any", "female", "male", "keep"] = "any"
+    age_min: float = Field(0.22, ge=0.0, le=1.0)
+    age_max: float = Field(0.75, ge=0.0, le=1.0)
+    melanin_min: float = Field(0.22, ge=0.0, le=1.0)
+    melanin_max: float = Field(0.85, ge=0.0, le=1.0)
+    randomize_body: bool = True
+    randomize_face: bool = True
+    randomize_skin: bool = True
+    randomize_hair: bool = True
+    facial_hair_mode: Literal["auto", "exclude", "keep"] = "auto"
+    headwear_mode: Literal["allow", "exclude", "keep"] = "exclude"
+    glasses_mode: Literal["allow", "exclude", "keep"] = "allow"
+    randomize_clothing: bool = True
+    wardrobe_theme: Literal["mixed", "urban_modern", "traditional_everyday", "festive", "casual_rural"] = "mixed"
+    randomize_footwear: bool = True
+    current_spec: Optional[CharacterSpec] = None
 
 
 class BatchSpec(BaseModel):

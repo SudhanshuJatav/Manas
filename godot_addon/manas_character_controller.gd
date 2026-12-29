@@ -77,6 +77,27 @@ func set_limb_ik_enabled(limb_name: String, active: bool) -> void:
 		ik.stop()
 
 
+func set_hand_grip(side: String, curl: float) -> void:
+	## Open (-0.25) to tight closed fist (1.0) procedural finger grip for "Left" or "Right" palm!
+	if skeleton == null:
+		return
+	var s := "Left" if side.to_lower().begins_with("l") else "Right"
+	var sign := -1.0 if s == "Left" else 1.0
+	var fingers := ["Index", "Middle", "Ring", "Little"]
+	var segs := ["Proximal", "Intermediate", "Distal"]
+	for f in fingers:
+		for seg in segs:
+			var idx := skeleton.find_bone(s + f + seg)
+			if idx >= 0:
+				var deg := clampf(curl, -0.25, 1.0) * (72.0 if seg == "Intermediate" else 58.0)
+				skeleton.set_bone_pose_rotation(idx, Quaternion.from_euler(Vector3(0.0, 0.0, deg_to_rad(deg * sign))))
+	for seg in ["Metacarpal", "Proximal", "Distal"]:
+		var tidx := skeleton.find_bone(s + "Thumb" + seg)
+		if tidx >= 0:
+			var tdeg := clampf(curl, -0.25, 1.0) * 42.0
+			skeleton.set_bone_pose_rotation(tidx, Quaternion.from_euler(Vector3(deg_to_rad(tdeg * 0.6), deg_to_rad(tdeg * sign), 0.0)))
+
+
 func _setup_rigify_ik_helpers(start_immediately: bool) -> void:
 	## Creates editable Marker3D targets positioned at Manas's Rigify-style IK helper bones
 	## and wires Godot 4 SkeletonIK3D chains for both arms and both legs!

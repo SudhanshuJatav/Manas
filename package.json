@@ -1,7 +1,7 @@
 {
   "name": "manas",
   "productName": "Manas",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Manas — Standalone procedural 3D human & Indian character studio for indie games and Godot 4",
   "main": "electron/main.cjs",
   "author": "Sudhanshu Jatav",
@@ -10,7 +10,7 @@
     "dev:engine": "python3 -m manas_engine.server",
     "dev:ui": "npm --prefix app run dev",
     "build:ui": "npm --prefix app run build",
-    "build:engine": "pyinstaller --noconfirm --clean --onedir --name manas-engine --paths engine --distpath engine-bin --workpath build/pyinstaller --specpath build/pyinstaller engine/pyinstaller_entry.py",
+    "build:engine": "pyinstaller --noconfirm --clean --onedir --name manas-engine --paths engine --hidden-import multipart --hidden-import python_multipart --collect-submodules trimesh --distpath engine-bin --workpath build/pyinstaller --specpath build/pyinstaller engine/pyinstaller_entry.py",
     "start": "electron .",
     "package:dir": "npm run build:ui && electron-builder --dir",
     "package:linux": "npm run build:ui && electron-builder --linux",

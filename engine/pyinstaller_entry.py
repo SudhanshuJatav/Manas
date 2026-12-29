@@ -16,9 +16,13 @@ import uvicorn.protocols.http.auto
 import uvicorn.protocols.http.h11_impl
 import uvicorn.protocols.websockets.auto
 import scipy.spatial
+import trimesh
+import trimesh.exchange.obj
+import trimesh.exchange.gltf
 import fast_simplification
 import pygltflib
-from PIL import Image, ImageDraw, ImageFilter
+import multipart
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
 from manas_engine.server import app
 

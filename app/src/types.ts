@@ -22,11 +22,15 @@ export type HairStyle =
   | 'bald'
   | 'short_crop'
   | 'side_part'
+  | 'parted_swept'
   | 'oiled_slick'
   | 'curly_wavy'
   | 'receding'
   | 'medium_bob'
+  | 'blunt_bob'
+  | 'stylized_bob'
   | 'long_straight'
+  | 'long_wavy'
   | 'braid_plait'
   | 'juda_bun'
   | 'juda_gajra';
@@ -128,6 +132,25 @@ export type AnimationClipName =
   | 'wave'
   | 'celebrate';
 
+export interface FaceTextureOverlay {
+  image_b64?: string | null;
+  offset_x: number;
+  offset_y: number;
+  scale_x: number;
+  scale_y: number;
+  rotation_deg: number;
+  blend: number;
+  feather: number;
+  match_skin_tone: boolean;
+}
+
+export interface CustomMeshAdjust {
+  scale: number;
+  offset_y: number;
+  offset_z: number;
+  auto_conform: boolean;
+}
+
 export interface GarmentDecal {
   id: string;
   clipart: string;
@@ -189,7 +212,27 @@ export interface BonePose {
 
 export interface AssetsCatalog {
   cliparts: { id: string; label: string }[];
-  mhclo_assets: { asset_id: string; category: string; label: string; verts: number; tris: number }[];
+  mhclo_assets: { asset_id: string; category: string; label: string; verts: number; tris: number; kind?: string }[];
+}
+
+export interface RandomizeFilters {
+  seed: number;
+  gender_mode: 'any' | 'female' | 'male' | 'keep';
+  age_min: number;
+  age_max: number;
+  melanin_min: number;
+  melanin_max: number;
+  randomize_body: boolean;
+  randomize_face: boolean;
+  randomize_skin: boolean;
+  randomize_hair: boolean;
+  facial_hair_mode: 'auto' | 'exclude' | 'keep';
+  headwear_mode: 'allow' | 'exclude' | 'keep';
+  glasses_mode: 'allow' | 'exclude' | 'keep';
+  randomize_clothing: boolean;
+  wardrobe_theme: 'mixed' | 'urban_modern' | 'traditional_everyday' | 'festive' | 'casual_rural';
+  randomize_footwear: boolean;
+  current_spec?: CharacterSpec | null;
 }
 
 export interface CharacterSpec {
@@ -252,6 +295,10 @@ export interface CharacterSpec {
     face_aging: number;
     glasses: GlassesStyle;
     glasses_color: string;
+    custom_skin_texture_b64?: string | null;
+    custom_skin_blend?: number;
+    custom_eye_texture_b64?: string | null;
+    face_overlay?: FaceTextureOverlay;
   };
   hair: {
     render_mode: HairRenderMode;
@@ -266,6 +313,12 @@ export interface CharacterSpec {
     headwear: HeadwearStyle;
     headwear_color: string;
     headwear_accent: string;
+    custom_hair_texture_b64?: string | null;
+    custom_hair_blend?: number;
+    custom_headwear_texture_b64?: string | null;
+    custom_headwear_blend?: number;
+    hair_custom_mhclo?: string | null;
+    headwear_custom_mhclo?: string | null;
   };
   clothing: {
     top: TopStyle;
@@ -276,6 +329,7 @@ export interface CharacterSpec {
     top_ease: number;
     top_flare: number;
     top_custom_mhclo?: string | null;
+    top_custom_adjust?: CustomMeshAdjust;
     top_textile: GarmentTextile;
     bottom: BottomStyle;
     bottom_waist_rise: number;
@@ -284,6 +338,7 @@ export interface CharacterSpec {
     bottom_pleat_count: number;
     bottom_pleat_depth: number;
     bottom_custom_mhclo?: string | null;
+    bottom_custom_adjust?: CustomMeshAdjust;
     bottom_textile: GarmentTextile;
     drape: DrapeStyle;
     drape_width: number;
@@ -293,6 +348,10 @@ export interface CharacterSpec {
     footwear_color: string;
     footwear_accent?: string;
     footwear_custom_mhclo?: string | null;
+    footwear_custom_adjust?: CustomMeshAdjust;
+    footwear_custom_texture_b64?: string | null;
+    footwear_custom_texture_scale?: number;
+    footwear_custom_texture_blend?: number;
     cull_hidden_body: boolean;
   };
   export: {
