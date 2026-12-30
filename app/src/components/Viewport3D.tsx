@@ -916,7 +916,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         applyPoseToBones({});
         if (st.clothSimRunning && clothSimRef.current && avatarColRef.current && st.clothPatternProject) {
           const sim = clothSimRef.current;
-          sim.step(st.clothPatternProject, avatarColRef.current, 2);
+          sim.step(st.clothPatternProject, avatarColRef.current, 4);
 
           if (clothMeshRef.current) {
             const geo = clothMeshRef.current.geometry;
@@ -934,12 +934,19 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             for (let i = 0; i < seams.length / 2; i++) {
               const ia = seams[i * 2] * 3;
               const ib = seams[i * 2 + 1] * 3;
-              arr[i * 6] = p[ia];
-              arr[i * 6 + 1] = p[ia + 1];
-              arr[i * 6 + 2] = p[ia + 2];
-              arr[i * 6 + 3] = p[ib];
-              arr[i * 6 + 4] = p[ib + 1];
-              arr[i * 6 + 5] = p[ib + 2];
+              const d = Math.hypot(p[ib] - p[ia], p[ib + 1] - p[ia + 1], p[ib + 2] - p[ia + 2]);
+              if (d < 0.005) {
+                arr[i * 6] = arr[i * 6 + 3] = p[ia];
+                arr[i * 6 + 1] = arr[i * 6 + 4] = p[ia + 1];
+                arr[i * 6 + 2] = arr[i * 6 + 5] = p[ia + 2];
+              } else {
+                arr[i * 6] = p[ia];
+                arr[i * 6 + 1] = p[ia + 1];
+                arr[i * 6 + 2] = p[ia + 2];
+                arr[i * 6 + 3] = p[ib];
+                arr[i * 6 + 4] = p[ib + 1];
+                arr[i * 6 + 5] = p[ib + 2];
+              }
             }
             tPos.needsUpdate = true;
           }

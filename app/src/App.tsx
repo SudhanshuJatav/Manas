@@ -206,11 +206,92 @@ export function App() {
   const [savedWardrobe, setSavedWardrobe] = useState<SavedWardrobeItem[]>([]);
   const [savedHairstyles, setSavedHairstyles] = useState<SavedHairstyleItem[]>([]);
 
-  // Marvelous Designer-Style 2D Pattern & Live 3D Sewing State
+  // Marvelous Designer-Style 2D Pattern & Live 3D Sewing State (Blank-first canvas!)
   const [wardrobeSubMode, setWardrobeSubMode] = useState<'designer' | 'textiles'>('designer');
   const [clothPatternProject, setClothPatternProject] = useState<ClothPatternProject>(() =>
-    createStarterPatternProject('kurta')
+    createStarterPatternProject('blank')
   );
+  const [designerSplitPct, setDesignerSplitPct] = useState(50);
+  const [isResizingSplit, setIsResizingSplit] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const patternUndoRef = useRef<ClothPatternProject[]>([]);
+  const patternRedoRef = useRef<ClothPatternProject[]>([]);
+  const lastPatternUndoTsRef = useRef(0);
+  const latestPatternRef = useRef<ClothPatternProject>(clothPatternProject);
+  latestPatternRef.current = clothPatternProject;
+  const [patternHistoryCounts, setPatternHistoryCounts] = useState({ undo: 0, redo: 0 });
+
+  const handleChangeClothPatternProject = useCallback((next: ClothPatternProject) => {
+    const now = Date.now();
+    if (now - lastPatternUndoTsRef.current > 280) {
+      try {
+        const snap = JSON.parse(JSON.stringify(latestPatternRef.current)) as ClothPatternProject;
+        patternUndoRef.current.push(snap);
+        if (patternUndoRef.current.length > 40) patternUndoRef.current.shift();
+        patternRedoRef.current = [];
+        setPatternHistoryCounts({ undo: patternUndoRef.current.length, redo: 0 });
+      } catch {
+        // ignore clone errors
+      }
+    }
+    lastPatternUndoTsRef.current = now;
+    setClothPatternProject(next);
+  }, []);
+
+  const handleUndoPattern = useCallback(() => {
+    const prev = patternUndoRef.current.pop();
+    if (!prev) return;
+    try {
+      patternRedoRef.current.push(JSON.parse(JSON.stringify(latestPatternRef.current)) as ClothPatternProject);
+    } catch {
+      // ignore clone errors
+    }
+    setClothPatternProject(prev);
+    setPatternHistoryCounts({ undo: patternUndoRef.current.length, redo: patternRedoRef.current.length });
+    flashToast('Undo pattern edit');
+  }, []);
+
+  const handleRedoPattern = useCallback(() => {
+    const next = patternRedoRef.current.pop();
+    if (!next) return;
+    try {
+      patternUndoRef.current.push(JSON.parse(JSON.stringify(latestPatternRef.current)) as ClothPatternProject);
+    } catch {
+      // ignore clone errors
+    }
+    setClothPatternProject(next);
+    setPatternHistoryCounts({ undo: patternUndoRef.current.length, redo: patternRedoRef.current.length });
+    flashToast('Redo pattern edit');
+  }, []);
+
+  useEffect(() => {
+    if (!isResizingSplit) return;
+    const origUserSelect = document.body.style.userSelect;
+    const origCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'col-resize';
+
+    const onMove = (e: PointerEvent) => {
+      const el = splitContainerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const rightPct = ((rect.right - e.clientX) / Math.max(rect.width, 1)) * 100;
+      setDesignerSplitPct(Math.max(26, Math.min(74, rightPct)));
+    };
+    const onUp = () => setIsResizingSplit(false);
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      document.body.style.userSelect = origUserSelect;
+      document.body.style.cursor = origCursor;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [isResizingSplit]);
+
   const [clothSimRunning, setClothSimRunning] = useState(false);
   const [clothShowThreads, setClothShowThreads] = useState(true);
   const [clothResetToken, setClothResetToken] = useState(0);
@@ -420,16 +501,25 @@ export function App() {
         return;
       }
 
-      // Global Undo / Redo
+      // Global Undo / Redo (dedicated 2D Pattern stack in Cloth Designer mode!)
       if (mod && lower === 'z') {
         e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
+        if (workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer') {
+          if (e.shiftKey) handleRedoPattern();
+          else handleUndoPattern();
+        } else {
+          if (e.shiftKey) handleRedo();
+          else handleUndo();
+        }
         return;
       }
       if (mod && lower === 'y') {
         e.preventDefault();
-        handleRedo();
+        if (workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer') {
+          handleRedoPattern();
+        } else {
+          handleRedo();
+        }
         return;
       }
 
@@ -1303,7 +1393,7 @@ export function App() {
       </header>
 
       {/* Main Split Workspace */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div ref={splitContainerRef} className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <Viewport3D
             glbBuffer={glbBuffer}
@@ -1470,11 +1560,36 @@ export function App() {
           )}
         </div>
 
-        {/* Right Side Inspector (Expands to 50/50 Split Screen in 2D Pattern & 3D Sewing Designer!) */}
+        {/* Draggable Apple-style Split-Screen Divider in Cloth Studio */}
+        {workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer' && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize 3D viewport and 2D pattern studio"
+            title="Drag to resize · Double-click for 50/50"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setIsResizingSplit(true);
+            }}
+            onDoubleClick={() => setDesignerSplitPct(50)}
+            className="group relative flex w-2 shrink-0 cursor-col-resize items-center justify-center bg-[#18191e] transition-colors hover:bg-[#0a84ff]/25"
+          >
+            <div className="h-10 w-1 rounded-full bg-white/20 transition-colors group-hover:bg-[#0a84ff]" />
+          </div>
+        )}
+
+        {/* Right Side Inspector (Resizable Split Screen in 2D Pattern & 3D Sewing Studio!) */}
         <aside
-          className={`flex shrink-0 border-l border-[#3a3a3a] bg-[#25272b] transition-[width] duration-150 ${
+          style={
             workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer'
-              ? 'w-[54%] min-w-[520px] max-w-[760px]'
+              ? { width: `${designerSplitPct}%`, minWidth: 360 }
+              : undefined
+          }
+          className={`flex shrink-0 border-l border-white/[0.08] bg-[#1e2025] ${
+            workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer'
+              ? isResizingSplit
+                ? ''
+                : 'transition-[width] duration-150'
               : 'w-[380px]'
           }`}
         >
@@ -2070,40 +2185,42 @@ export function App() {
               </div>
             </>
           ) : workspaceMode === 'wardrobe' ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              <div className="flex shrink-0 items-center gap-1 border-b border-[#3a3d46] bg-[#1a1c22] px-2 py-1.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setWardrobeSubMode('designer')}
-                  className={`flex flex-1 items-center justify-center gap-1.5 rounded py-1 font-semibold transition ${
-                    wardrobeSubMode === 'designer'
-                      ? 'bg-emerald-500 text-black shadow-sm'
-                      : 'text-[#aeb7c7] hover:bg-[#272b34] hover:text-white'
-                  }`}
-                >
-                  <Scissors className="h-3.5 w-3.5" /> 2D Pattern &amp; 3D Sewing Studio
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClothSimRunning(false);
-                    setWardrobeSubMode('textiles');
-                  }}
-                  className={`flex flex-1 items-center justify-center gap-1.5 rounded py-1 font-semibold transition ${
-                    wardrobeSubMode === 'textiles'
-                      ? 'bg-[#e87a24] text-black shadow-sm'
-                      : 'text-[#aeb7c7] hover:bg-[#272b34] hover:text-white'
-                  }`}
-                >
-                  <Palette className="h-3.5 w-3.5" /> Textures, UV Paint &amp; Library ({savedWardrobe.length})
-                </button>
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#15171c]">
+              <div className="flex shrink-0 items-center justify-center border-b border-white/[0.06] bg-[#191b22] px-3 py-1.5">
+                <div className="inline-flex w-full max-w-[440px] rounded-xl border border-white/[0.08] bg-[#111216] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setWardrobeSubMode('designer')}
+                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-[9px] py-1 font-medium transition ${
+                      wardrobeSubMode === 'designer'
+                        ? 'bg-[#2a2e39] text-white shadow-sm'
+                        : 'text-[#8e96a6] hover:text-white'
+                    }`}
+                  >
+                    <Scissors className="h-3.5 w-3.5 text-[#0a84ff]" /> Pattern Studio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClothSimRunning(false);
+                      setWardrobeSubMode('textiles');
+                    }}
+                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-[9px] py-1 font-medium transition ${
+                      wardrobeSubMode === 'textiles'
+                        ? 'bg-[#2a2e39] text-white shadow-sm'
+                        : 'text-[#8e96a6] hover:text-white'
+                    }`}
+                  >
+                    <Palette className="h-3.5 w-3.5 text-[#ff9f0a]" /> Textures &amp; Library ({savedWardrobe.length})
+                  </button>
+                </div>
               </div>
 
               {wardrobeSubMode === 'designer' ? (
                 <div className="min-h-0 flex-1 overflow-hidden">
                   <ClothDesignerPanel
                     project={clothPatternProject}
-                    onChangeProject={setClothPatternProject}
+                    onChangeProject={handleChangeClothPatternProject}
                     simRunning={clothSimRunning}
                     onToggleSim={() => setClothSimRunning((r) => !r)}
                     onResetSim={() => {
@@ -2114,6 +2231,10 @@ export function App() {
                     onToggleThreads={() => setClothShowThreads((v) => !v)}
                     baking={bakingPattern}
                     onBakeAndRig={handleBakeClothPattern}
+                    canUndo={patternHistoryCounts.undo > 0}
+                    canRedo={patternHistoryCounts.redo > 0}
+                    onUndo={handleUndoPattern}
+                    onRedo={handleRedoPattern}
                     onError={(m) => setError(m)}
                   />
                 </div>

@@ -133,6 +133,8 @@ export interface FabricSimPreset {
   damping: number; // 0.88..0.97
   shrinkage: number; // 0.92..1.08
   roughness: number;
+  maxStretch: number; // Hard physical strain-limit multiplier (e.g. 1.035 = max +3.5%)
+  surfaceGrip: number; // Coulomb static friction multiplier against skin/underlayers
 }
 
 export const FABRIC_SIM_PRESETS: Record<ClothFabricId, FabricSimPreset> = {
@@ -146,6 +148,8 @@ export const FABRIC_SIM_PRESETS: Record<ClothFabricId, FabricSimPreset> = {
     damping: 0.92,
     shrinkage: 1.0,
     roughness: 0.82,
+    maxStretch: 1.035,
+    surfaceGrip: 1.15,
   },
   silk: {
     id: 'silk',
@@ -157,6 +161,8 @@ export const FABRIC_SIM_PRESETS: Record<ClothFabricId, FabricSimPreset> = {
     damping: 0.93,
     shrinkage: 1.0,
     roughness: 0.34,
+    maxStretch: 1.040,
+    surfaceGrip: 0.85,
   },
   chiffon: {
     id: 'chiffon',
@@ -168,6 +174,8 @@ export const FABRIC_SIM_PRESETS: Record<ClothFabricId, FabricSimPreset> = {
     damping: 0.90,
     shrinkage: 1.0,
     roughness: 0.55,
+    maxStretch: 1.060,
+    surfaceGrip: 0.82,
   },
   khadi: {
     id: 'khadi',
@@ -179,6 +187,8 @@ export const FABRIC_SIM_PRESETS: Record<ClothFabricId, FabricSimPreset> = {
     damping: 0.91,
     shrinkage: 1.0,
     roughness: 0.90,
+    maxStretch: 1.025,
+    surfaceGrip: 1.25,
   },
   linen: {
     id: 'linen',
@@ -190,6 +200,8 @@ export const FABRIC_SIM_PRESETS: Record<ClothFabricId, FabricSimPreset> = {
     damping: 0.92,
     shrinkage: 1.0,
     roughness: 0.84,
+    maxStretch: 1.025,
+    surfaceGrip: 1.15,
   },
   denim: {
     id: 'denim',
@@ -201,6 +213,8 @@ export const FABRIC_SIM_PRESETS: Record<ClothFabricId, FabricSimPreset> = {
     damping: 0.89,
     shrinkage: 1.0,
     roughness: 0.88,
+    maxStretch: 1.020,
+    surfaceGrip: 1.25,
   },
   wool: {
     id: 'wool',
@@ -212,6 +226,8 @@ export const FABRIC_SIM_PRESETS: Record<ClothFabricId, FabricSimPreset> = {
     damping: 0.90,
     shrinkage: 1.0,
     roughness: 0.92,
+    maxStretch: 1.080,
+    surfaceGrip: 1.30,
   },
   leather: {
     id: 'leather',
@@ -223,6 +239,8 @@ export const FABRIC_SIM_PRESETS: Record<ClothFabricId, FabricSimPreset> = {
     damping: 0.88,
     shrinkage: 1.0,
     roughness: 0.42,
+    maxStretch: 1.015,
+    surfaceGrip: 1.35,
   },
 };
 
@@ -243,6 +261,7 @@ export interface ClothPatternProject {
 
 export interface AvatarLandmarks {
   shoulderY: number;
+  shoulderCrestY?: number;
   chestY: number;
   waistY: number;
   hipY: number;
@@ -312,6 +331,7 @@ export interface BuiltClothSimData {
   vertIsPatch: Uint8Array; // N (1 if patch pocket / host-attached piece)
   structEdges: Int32Array; // E * 2
   structRest: Float32Array; // E
+  structIsElastic: Uint8Array; // E (1 if edge is an active elastic gathering band)
   elasticStructIdx: Int32Array; // K indices into structRest
   elasticInitLen: Float32Array; // K
   elasticTargetLen: Float32Array; // K
@@ -797,7 +817,7 @@ export function arrangePieceIn3D(
   }
 
   // Torso / Skirt / Leg / Shoulder zones
-  let anchorY = Math.max(lm.neckY + 0.018, lm.shoulderY + 0.068);
+  let anchorY = Math.max(lm.neckY + 0.008, (lm.shoulderCrestY ?? (lm.shoulderY + 0.055)) + 0.010);
   let anchorX = 0;
   let baseRadX = lm.chestRadiusX + 0.045;
   let baseRadZ = lm.chestRadiusZ + 0.055;
@@ -874,6 +894,104 @@ export function arrangePieceIn3D(
   }
 
   return { positions3D: out, flipWinding: piece.flipNormal ? !flipW : flipW };
+}
+
+export const DEFAULT_AVATAR_LANDMARKS: AvatarLandmarks = {
+  shoulderY: 1.42,
+  shoulderCrestY: 1.47,
+  chestY: 1.26,
+  waistY: 1.07,
+  hipY: 0.94,
+  kneeY: 0.48,
+  ankleY: 0.09,
+  neckY: 1.44,
+  chestRadiusX: 0.17,
+  chestRadiusZ: 0.12,
+  waistRadiusX: 0.145,
+  waistRadiusZ: 0.105,
+  hipRadiusX: 0.17,
+  hipRadiusZ: 0.115,
+  centerZ: 0,
+  leftShoulder: [0.17, 1.38, -0.01],
+  leftElbow: [0.30, 1.15, -0.02],
+  leftHand: [0.40, 0.93, 0.01],
+  rightShoulder: [-0.17, 1.38, -0.01],
+  rightElbow: [-0.30, 1.15, -0.02],
+  rightHand: [-0.40, 0.93, 0.01],
+  leftHip: [0.095, 0.89, 0],
+  leftKnee: [0.10, 0.48, 0],
+  rightHip: [-0.095, 0.89, 0],
+  rightKnee: [-0.10, 0.48, 0],
+};
+
+export function getOppositeBackZone(zone: ArrangementZone): ArrangementZone {
+  const map: Record<ArrangementZone, ArrangementZone> = {
+    front_torso: 'back_torso',
+    back_torso: 'front_torso',
+    front_skirt: 'back_skirt',
+    back_skirt: 'front_skirt',
+    left_sleeve_front: 'left_sleeve_back',
+    left_sleeve_back: 'left_sleeve_front',
+    right_sleeve_front: 'right_sleeve_back',
+    right_sleeve_back: 'right_sleeve_front',
+    left_leg_front: 'left_leg_back',
+    left_leg_back: 'left_leg_front',
+    right_leg_front: 'right_leg_back',
+    right_leg_back: 'right_leg_front',
+    left_shoulder: 'right_shoulder',
+    right_shoulder: 'left_shoulder',
+    custom: 'back_torso',
+  };
+  return map[zone] || 'back_torso';
+}
+
+/**
+ * Smart 3D Auto-Direction Sewing Check: projects Edge A & Edge B endpoints into 3D around the avatar
+ * and chooses direct vs reversed so user-created seams NEVER twist!
+ */
+export function computeAutoSeamReversed(
+  pieceA: PatternPiece2D,
+  edgeA: number,
+  pieceB: PatternPiece2D,
+  edgeB: number,
+  allPieces: PatternPiece2D[],
+  internalLineA?: string,
+  internalLineB?: string,
+  lm?: AvatarLandmarks
+): boolean {
+  const getEndpoints = (
+    piece: PatternPiece2D,
+    edgeIdx: number,
+    intLineId?: string
+  ): [[number, number], [number, number]] | null => {
+    if (intLineId) {
+      const line = piece.internalLines?.find((l) => l.id === intLineId);
+      const p0 = line?.points[edgeIdx];
+      const p1 = line?.points[edgeIdx + 1];
+      if (!p0 || !p1) return null;
+      return [[p0.x, p0.y], [p1.x, p1.y]];
+    }
+    const n = piece.points.length;
+    if (n < 2 || !piece.points[edgeIdx]) return null;
+    const p0 = piece.points[edgeIdx];
+    const p1 = piece.points[(edgeIdx + 1) % n];
+    return [[p0.x, p0.y], [p1.x, p1.y]];
+  };
+
+  const epA = getEndpoints(pieceA, edgeA, internalLineA);
+  const epB = getEndpoints(pieceB, edgeB, internalLineB);
+  if (!epA || !epB) return false;
+
+  const refLm = lm || DEFAULT_AVATAR_LANDMARKS;
+  const projA = arrangePieceIn3D(pieceA, epA, refLm, allPieces).positions3D;
+  const projB = arrangePieceIn3D(pieceB, epB, refLm, allPieces).positions3D;
+
+  const d3 = (p: Float32Array, pi: number, q: Float32Array, qi: number) =>
+    Math.hypot(p[pi * 3] - q[qi * 3], p[pi * 3 + 1] - q[qi * 3 + 1], p[pi * 3 + 2] - q[qi * 3 + 2]);
+
+  const dDirect = d3(projA, 0, projB, 0) + d3(projA, 1, projB, 1);
+  const dFlipped = d3(projA, 0, projB, 1) + d3(projA, 1, projB, 0);
+  return dFlipped < dDirect;
 }
 
 /**
@@ -992,6 +1110,7 @@ export function buildClothSimDataFromProject(
 
   const structEdgeList: number[] = [];
   const structRestList: number[] = [];
+  const structIsElasticList: number[] = [];
   const elasticStructIdxList: number[] = [];
   const elasticInitLenList: number[] = [];
   const elasticTargetLenList: number[] = [];
@@ -1095,9 +1214,12 @@ export function buildClothSimDataFromProject(
           structRestList.push(d2d);
           const elRatio = elasticRatioMap.get(key);
           if (elRatio !== undefined) {
+            structIsElasticList.push(1);
             elasticStructIdxList.push(sIdx);
             elasticInitLenList.push(d2d);
             elasticTargetLenList.push(Math.max(0.003, d2d * elRatio));
+          } else {
+            structIsElasticList.push(0);
           }
         }
         const prevOpp = edgeToOppVert.get(key);
@@ -1249,6 +1371,7 @@ export function buildClothSimDataFromProject(
     vertIsPatch,
     structEdges: new Int32Array(structEdgeList),
     structRest: new Float32Array(structRestList),
+    structIsElastic: new Uint8Array(structIsElasticList),
     elasticStructIdx: new Int32Array(elasticStructIdxList),
     elasticInitLen: new Float32Array(elasticInitLenList),
     elasticTargetLen: new Float32Array(elasticTargetLenList),

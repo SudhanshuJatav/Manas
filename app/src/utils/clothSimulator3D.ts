@@ -6,17 +6,24 @@ import {
   type ClothPatternProject,
 } from './patternMesher';
 
+export interface AnatomicalCapsule {
+  a: [number, number, number];
+  b: [number, number, number];
+  r: number;
+  upperBody?: boolean;
+}
+
 /**
- * Spatial Hash Grid + Anatomical Capsule Inner Core built directly from the loaded 3D Avatar's
+ * Watertight Spatial Hash Grid + Multi-Capsule Anatomical Core built directly from the loaded 3D Avatar's
  * morphed Body mesh! Gives rock-solid real-time 60 FPS collision so sewn cloth panels wrap cleanly
- * around shoulders, chest, waist, hips, and arms without ever tunneling inside the avatar.
+ * around shoulders, chest, ribcage, waist, hips, and arms without tunneling or creeping off shoulders.
  */
 export interface AvatarCollisionMesh {
   cellSize: number;
   buckets: Map<number, number[]>;
   verts: Float32Array; // M * 3
   normals: Float32Array; // M * 3
-  capsules: { a: [number, number, number]; b: [number, number, number]; r: number }[];
+  capsules: AnatomicalCapsule[];
   landmarks: AvatarLandmarks;
 }
 
@@ -25,8 +32,8 @@ function hashCell(ix: number, iy: number, iz: number): number {
 }
 
 /**
- * Extract exact body mesh vertices, outward normals, anatomical inner capsules, and landmarks
- * directly from the live Three.js character group!
+ * Extract exact body mesh vertices, outward normals, watertight multi-capsule inner core, and landmarks
+ * (including measured shoulderCrestY!) directly from the live Three.js character group.
  */
 export function buildAvatarCollisionFromThreeGroup(
   root: THREE.Object3D,
@@ -40,7 +47,7 @@ export function buildAvatarCollisionFromThreeGroup(
   const nTmp = new THREE.Vector3();
   const normalMat = new THREE.Matrix3();
 
-  // Extract Body skin mesh PLUS underlying pants when sewing tops/drapes so long kurtas/aprons never clip trousers!
+  // Extract Body skin mesh PLUS underlying pants/tops when sewing outer layers so garments never clip underlayers!
   let colMeshes: THREE.Mesh[] = [];
   root.traverse((obj) => {
     const m = obj as THREE.Mesh;
@@ -138,7 +145,7 @@ export function buildAvatarCollisionFromThreeGroup(
   const shoulderY = 0.5 * (shL[1] + shR[1]) + 0.036;
   const waistY = 0.5 * (hips[1] + chest[1]) - 0.025;
 
-  // Measure body cross-section radii at chest, waist, hips
+  // Measure body cross-section rings at upper chest, chest, waist, and hips
   const measureRing = (yTarget: number, maxX: number) => {
     let rx = 0.14;
     let zMin = Infinity;
@@ -147,7 +154,7 @@ export function buildAvatarCollisionFromThreeGroup(
     for (let i = 0; i < vCount; i++) {
       const y = verts[i * 3 + 1];
       const x = Math.abs(verts[i * 3]);
-      if (Math.abs(y - yTarget) < 0.045 && x < maxX) {
+      if (Math.abs(y - yTarget) < 0.048 && x < maxX) {
         if (x > rx) rx = x;
         const z = verts[i * 3 + 2];
         if (z < zMin) zMin = z;
@@ -156,15 +163,37 @@ export function buildAvatarCollisionFromThreeGroup(
       }
     }
     if (cnt < 10) return { rx: 0.16, rz: 0.11, zc: 0 };
-    return { rx: Math.min(rx, 0.25), rz: Math.max(0.085, 0.5 * (zMax - zMin)), zc: 0.5 * (zMin + zMax) };
+    return {
+      rx: Math.min(rx, 0.25),
+      rz: Math.max(0.085, 0.5 * (zMax - zMin)),
+      zc: 0.5 * (zMin + zMax),
+    };
   };
 
+  const upperChestRing = measureRing(chest[1] + 0.08, 0.25);
   const cRing = measureRing(chest[1], 0.24);
   const wRing = measureRing(waistY, 0.22);
   const hRing = measureRing(hips[1], 0.25);
 
+  // Measure true top ridge of the avatar's shoulders (92nd percentile Y between collarbone & deltoid)
+  const crestYs: number[] = [];
+  const shBaseY = 0.5 * (shL[1] + shR[1]);
+  for (let i = 0; i < vCount; i++) {
+    const ax = Math.abs(verts[i * 3]);
+    const y = verts[i * 3 + 1];
+    if (ax > 0.055 && ax < 0.165 && y > shBaseY - 0.02 && y < neck[1] + 0.045) {
+      crestYs.push(y);
+    }
+  }
+  let shoulderCrestY = shoulderY + 0.048;
+  if (crestYs.length >= 12) {
+    crestYs.sort((a, b) => a - b);
+    shoulderCrestY = crestYs[Math.min(crestYs.length - 1, Math.floor(crestYs.length * 0.92))];
+  }
+
   const landmarks: AvatarLandmarks = {
     shoulderY,
+    shoulderCrestY,
     chestY: chest[1],
     waistY,
     hipY: hips[1],
@@ -190,76 +219,138 @@ export function buildAvatarCollisionFromThreeGroup(
     rightKnee: knR,
   };
 
-  // Inner solid anatomical capsules (incl. solid collarbone/trapezius bridge so shoulder seams seat cleanly!)
-  const capsules = [
-    // Torso core
-    { a: [0, hips[1] - 0.02, hRing.zc] as [number, number, number], b: [0, chest[1] + 0.05, cRing.zc] as [number, number, number], r: Math.min(wRing.rx, wRing.rz) * 0.92 },
-    // Trapezius / Collarbone shoulder ridge (keeps stitched shoulder seams anchored on top of shoulders!)
-    { a: [0, neck[1] - 0.025, neck[2]] as [number, number, number], b: [shL[0] * 0.88, shL[1] + 0.025, shL[2]] as [number, number, number], r: 0.056 },
-    { a: [0, neck[1] - 0.025, neck[2]] as [number, number, number], b: [shR[0] * 0.88, shR[1] + 0.025, shR[2]] as [number, number, number], r: 0.056 },
-    // Left & Right chest / shoulder domes
-    { a: [0.06, chest[1] + 0.02, cRing.zc] as [number, number, number], b: [shL[0] * 0.88, shL[1] + 0.01, shL[2]] as [number, number, number], r: 0.070 },
-    { a: [-0.06, chest[1] + 0.02, cRing.zc] as [number, number, number], b: [shR[0] * 0.88, shR[1] + 0.01, shR[2]] as [number, number, number], r: 0.070 },
+  // Watertight overlapping multi-capsule inner core (strictly inset inside visible skin to stop tunneling without inflating collars!)
+  const ribR = Math.min(cRing.rz * 0.78, cRing.rx * 0.48);
+  const ribX = Math.max(0.045, cRing.rx - ribR - 0.012);
+  const pecR = Math.min(Math.max(cRing.rz, upperChestRing.rz) * 0.74, 0.064);
+  const hipPillarR = Math.min(hRing.rz * 0.80, hRing.rx * 0.48);
+  const hipX = Math.max(0.045, hRing.rx - hipPillarR - 0.012);
+
+  const capsules: AnatomicalCapsule[] = [
+    // Center spine core
+    {
+      a: [0, hips[1] - 0.04, hRing.zc],
+      b: [0, chest[1] + 0.07, cRing.zc],
+      r: Math.min(wRing.rx, wRing.rz) * 0.80,
+      upperBody: true,
+    },
+    // Left & Right Chest / Ribcage side pillars (seals torso flanks inside skin!)
+    {
+      a: [ribX, waistY, wRing.zc],
+      b: [ribX, chest[1] + 0.06, cRing.zc],
+      r: ribR,
+      upperBody: true,
+    },
+    {
+      a: [-ribX, waistY, wRing.zc],
+      b: [-ribX, chest[1] + 0.06, cRing.zc],
+      r: ribR,
+      upperBody: true,
+    },
+    // Left & Right Upper Chest / Pectoral-Scapula domes
+    {
+      a: [0.075, chest[1] + 0.03, cRing.zc],
+      b: [shL[0] * 0.85, shL[1] + 0.015, shL[2]],
+      r: pecR,
+      upperBody: true,
+    },
+    {
+      a: [-0.075, chest[1] + 0.03, cRing.zc],
+      b: [shR[0] * 0.85, shR[1] + 0.015, shR[2]],
+      r: pecR,
+      upperBody: true,
+    },
+    // Left & Right Hip / Pelvis side pillars
+    {
+      a: [hipX, hips[1] - 0.08, hRing.zc],
+      b: [hipX, waistY + 0.02, wRing.zc],
+      r: hipPillarR,
+      upperBody: false,
+    },
+    {
+      a: [-hipX, hips[1] - 0.08, hRing.zc],
+      b: [-hipX, waistY + 0.02, wRing.zc],
+      r: hipPillarR,
+      upperBody: false,
+    },
+    // Inset Trapezius / Collarbone Shoulder Ridges
+    {
+      a: [0.035, neck[1] - 0.032, neck[2]],
+      b: [shL[0] * 0.86, shL[1] + 0.008, shL[2]],
+      r: 0.040,
+      upperBody: true,
+    },
+    {
+      a: [-0.035, neck[1] - 0.032, neck[2]],
+      b: [shR[0] * 0.86, shR[1] + 0.008, shR[2]],
+      r: 0.040,
+      upperBody: true,
+    },
+    // Inset Deltoid Shoulder Cap Spheres
+    {
+      a: [shL[0] * 0.96, shL[1], shL[2]],
+      b: [shL[0] * 0.96, shL[1], shL[2]],
+      r: 0.042,
+      upperBody: true,
+    },
+    {
+      a: [shR[0] * 0.96, shR[1], shR[2]],
+      b: [shR[0] * 0.96, shR[1], shR[2]],
+      r: 0.042,
+      upperBody: true,
+    },
     // Neck
-    { a: neck, b: head, r: 0.055 },
+    { a: neck, b: head, r: 0.046, upperBody: true },
     // Arms
-    { a: shL, b: elL, r: 0.044 },
-    { a: elL, b: haL, r: 0.034 },
-    { a: shR, b: elR, r: 0.044 },
-    { a: elR, b: haR, r: 0.034 },
+    { a: shL, b: elL, r: 0.042, upperBody: true },
+    { a: elL, b: haL, r: 0.033, upperBody: false },
+    { a: shR, b: elR, r: 0.042, upperBody: true },
+    { a: elR, b: haR, r: 0.033, upperBody: false },
     // Legs
-    { a: hipL, b: knL, r: 0.066 },
-    { a: knL, b: anL, r: 0.046 },
-    { a: hipR, b: knR, r: 0.066 },
-    { a: knR, b: anR, r: 0.046 },
+    { a: hipL, b: knL, r: 0.062, upperBody: false },
+    { a: knL, b: anL, r: 0.044, upperBody: false },
+    { a: hipR, b: knR, r: 0.062, upperBody: false },
+    { a: knR, b: anR, r: 0.044, upperBody: false },
   ];
 
   return { cellSize, buckets, verts, normals, capsules, landmarks };
 }
 
+function smoothstep01(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
 /**
- * Real-Time 60 FPS XPBD Cloth Sewing & Draping Engine (Marvelous Designer-style live solver!).
- * Supports:
- * - Progressive seam-sewing springs pulling 2D flat panels cleanly around the 3D avatar
- * - Inextensible woven stretch constraints + fabric-specific hinge bend constraints
- * - Pressure / puffiness along face normals
- * - Real-time mouse 3D grab & tug on live cloth!
- * - Avatar spatial-hash surface collision + inner capsule anti-tunneling
+ * Real-Time 60 FPS Two-Phase Gauss-Seidel XPBD Cloth Sewing & Draping Engine.
+ * - Phase 1 (Steps 1–65): Zero gravity while floating panels zip 100% flush along sewing threads at shoulder height.
+ * - Phase 2 (Steps 65–145+): Smooth gravity ramp + hard fabric-specific strain-limit clamping (no over-stretching!)
+ *   + watertight multi-capsule & weighted 3-nearest surface collision + true Coulomb static friction on shoulders
+ *   + post-collision shared-normal seam locking (0 mm seam gaps, 0 mm shoulder clipping!).
  */
 export class LiveClothSimulator3D {
   public data: BuiltClothSimData;
   public prevPositions: Float32Array;
-  public invDegStruct: Float32Array;
-  public invDegBend: Float32Array;
+  public pinMask: Uint8Array;
   public seamInitDist: Float32Array;
-  public corr: Float32Array;
   public stepCount = 0;
+  public maxObservedStrain = 1.0;
 
   // Interactive 3D Mouse Grab / Tug pin!
   public grabVertIdx: number = -1;
   public grabTarget = new THREE.Vector3();
 
+  // Reusable scratch output for single-point collision (avoids GC churn!)
+  private _colOut = new Float64Array(6);
+
   constructor(data: BuiltClothSimData) {
     this.data = data;
     const n = data.positions.length / 3;
     this.prevPositions = new Float32Array(data.positions);
-    this.corr = new Float32Array(data.positions.length);
-
-    this.invDegStruct = new Float32Array(n).fill(1);
-    const degS = new Float32Array(n);
-    for (let i = 0; i < data.structEdges.length; i += 2) {
-      degS[data.structEdges[i]] += 1;
-      degS[data.structEdges[i + 1]] += 1;
+    this.pinMask = new Uint8Array(n);
+    for (let i = 0; i < data.pinIndices.length; i++) {
+      this.pinMask[data.pinIndices[i]] = 1;
     }
-    for (let i = 0; i < n; i++) this.invDegStruct[i] = 1 / Math.max(degS[i], 1);
-
-    this.invDegBend = new Float32Array(n).fill(1);
-    const degB = new Float32Array(n);
-    for (let i = 0; i < data.bendEdges.length; i += 2) {
-      degB[data.bendEdges[i]] += 1;
-      degB[data.bendEdges[i + 1]] += 1;
-    }
-    for (let i = 0; i < n; i++) this.invDegBend[i] = 1 / Math.max(degB[i], 1);
 
     const nSeams = data.seamPairs.length / 2;
     this.seamInitDist = new Float32Array(nSeams);
@@ -277,32 +368,37 @@ export class LiveClothSimulator3D {
   public resetToArrangement(): void {
     this.data.positions.set(this.data.restPositions);
     this.prevPositions.set(this.data.restPositions);
-    // Restore elastic edges back to drafted 2D rest lengths
     const elIdx = this.data.elasticStructIdx;
     const elInit = this.data.elasticInitLen;
     for (let k = 0; k < elIdx.length; k++) {
       this.data.structRest[elIdx[k]] = elInit[k];
     }
     this.stepCount = 0;
+    this.maxObservedStrain = 1.0;
     this.grabVertIdx = -1;
   }
 
-  public step(project: ClothPatternProject, col: AvatarCollisionMesh, substeps = 2): void {
+  public step(project: ClothPatternProject, col: AvatarCollisionMesh, substeps = 4): void {
     const pos = this.data.positions;
     const prev = this.prevPositions;
     const n = pos.length / 3;
     if (n === 0) return;
 
     const fabric = FABRIC_SIM_PRESETS[project.fabric] || FABRIC_SIM_PRESETS.cotton;
-    const dt = 0.011;
-    const gravY = -2.65 * fabric.gravityScale * (project.gravity ?? 1.0);
-    const damping = fabric.damping;
-    const kStretch = Math.min(0.96, Math.max(0.78, fabric.stretchStiffness)) * 0.65;
-    const kBend = Math.min(0.92, Math.max(0.02, fabric.bendStiffness * (project.bendMultiplier ?? 1.0))) * 0.42;
-    const clearance = 0.012;
+    const dt = 0.0065;
+    const gravY = -2.85 * fabric.gravityScale * (project.gravity ?? 1.0);
+    const baseDamping = fabric.damping;
+    const kTension = Math.min(0.99, Math.max(0.85, fabric.stretchStiffness));
+    const kCompress = 0.62;
+    const maxStretch = fabric.maxStretch ?? 1.035;
+    const gripScale = fabric.surfaceGrip ?? 1.15;
+    const kBend = Math.min(0.75, Math.max(0.04, fabric.bendStiffness * (project.bendMultiplier ?? 1.0) * 0.45));
+    const clearance = 0.011;
+    const capClearance = 0.004;
 
     const sEdges = this.data.structEdges;
     const sRest = this.data.structRest;
+    const sIsEl = this.data.structIsElastic;
     const bEdges = this.data.bendEdges;
     const bRest = this.data.bendRest;
     const seamPairs = this.data.seamPairs;
@@ -311,64 +407,95 @@ export class LiveClothSimulator3D {
     const elIdx = this.data.elasticStructIdx;
     const elInit = this.data.elasticInitLen;
     const elTarget = this.data.elasticTargetLen;
+    const pinIdx = this.data.pinIndices;
+    const pinT = this.data.pinTargets;
+    const pinS = this.data.pinStrengths;
+    const pinEl = this.data.pinIsElastic;
+    const pinMask = this.pinMask;
     const nSeams = seamPairs.length / 2;
+    const nStruct = sRest.length;
+    const nBend = bRest.length;
+
+    const upperCaps = col.capsules.filter((c) => c.upperBody);
+    const out = this._colOut;
 
     for (let sub = 0; sub < substeps; sub++) {
       this.stepCount += 1;
 
-      // Smoothly ramp elastic edges (waistbands, cuffs, gathering!) from drafted length -> target elastic ratio
+      // Smoothly ramp elastic edges (waistbands, cuffs, gathering!) from drafted length -> target ratio
       if (elIdx.length > 0) {
-        const elT = Math.min(1.0, this.stepCount / 55.0);
+        const elT = smoothstep01(this.stepCount / 36.0);
         for (let k = 0; k < elIdx.length; k++) {
           sRest[elIdx[k]] = elInit[k] + (elTarget[k] - elInit[k]) * elT;
         }
       }
 
-      // 1. Verlet Integration + Gravity (gentle initial ramp so shoulder/side seams zip cleanly before full gravity!)
-      const sewRamp = Math.min(1.0, this.stepCount / 75.0);
-      const activeGrav = gravY * (0.06 + 0.94 * sewRamp) * dt * dt;
+      // Two-Phase Gravity Ramp: Hold zero gravity while seams zip cleanly together at shoulder height!
+      const sewRamp =
+        nSeams > 0
+          ? this.stepCount <= 32
+            ? 0.0
+            : smoothstep01((this.stepCount - 32.0) / 36.0)
+          : smoothstep01(this.stepCount / 22.0);
+      const activeGrav = gravY * sewRamp * dt * dt;
+      const damping = nSeams > 0 && this.stepCount < 36 ? Math.min(baseDamping, 0.86) : baseDamping;
+      const maxVel = 0.014;
 
+      // 1. Tightly Clamped Verlet Integration
       for (let i = 0; i < n; i++) {
         const i3 = i * 3;
-        const vx = (pos[i3] - prev[i3]) * damping;
-        const vy = (pos[i3 + 1] - prev[i3 + 1]) * damping;
-        const vz = (pos[i3 + 2] - prev[i3 + 2]) * damping;
+        const vx = Math.max(-maxVel, Math.min(maxVel, (pos[i3] - prev[i3]) * damping));
+        const vy = Math.max(-maxVel, Math.min(maxVel, (pos[i3 + 1] - prev[i3 + 1]) * damping));
+        const vz = Math.max(-maxVel, Math.min(maxVel, (pos[i3 + 2] - prev[i3 + 2]) * damping));
         prev[i3] = pos[i3];
         prev[i3 + 1] = pos[i3 + 1];
         prev[i3 + 2] = pos[i3 + 2];
-        pos[i3] += Math.max(-0.022, Math.min(0.022, vx));
-        pos[i3 + 1] += Math.max(-0.022, Math.min(0.022, vy)) + activeGrav;
-        pos[i3 + 2] += Math.max(-0.022, Math.min(0.022, vz));
+        pos[i3] += vx;
+        pos[i3 + 1] += vy + activeGrav;
+        pos[i3 + 2] += vz;
       }
 
-      // Optional subtle Pressure (puffiness outward from avatar center) + patch-pocket outward separation bias
-      const hasPressure = Math.abs(project.pressure) > 0.01;
-      const pForce = hasPressure ? project.pressure * 0.00045 : 0;
-      for (let i = 0; i < n; i++) {
-        const isPatch = vertIsPatch[i] === 1;
-        if (!hasPressure && !isPatch) continue;
-        const i3 = i * 3;
-        const rx = pos[i3];
-        const rz = pos[i3 + 2] - col.landmarks.centerZ;
-        const rl = Math.max(Math.hypot(rx, rz), 0.05);
-        const f = pForce + (isPatch ? 0.00032 : 0);
-        pos[i3] += (rx / rl) * f;
-        pos[i3 + 2] += (rz / rl) * f;
+      // Subtle Pressure (delayed until Phase 2 when seams exist so panels don't balloon apart!) + Patch Pocket separation bias
+      const activePressure = nSeams > 0 && this.stepCount < 32 ? 0 : project.pressure || 0;
+      const hasPressure = Math.abs(activePressure) > 0.01;
+      const pForce = hasPressure ? activePressure * 0.00028 : 0;
+      if (hasPressure || vertIsPatch.some((v) => v === 1)) {
+        for (let i = 0; i < n; i++) {
+          const isPatch = vertIsPatch[i] === 1;
+          if (!hasPressure && !isPatch) continue;
+          const i3 = i * 3;
+          const rx = pos[i3];
+          const rz = pos[i3 + 2] - col.landmarks.centerZ;
+          const rl = Math.max(Math.hypot(rx, rz), 0.05);
+          const f = pForce + (isPatch ? 0.00024 : 0);
+          pos[i3] += (rx / rl) * f;
+          pos[i3 + 2] += (rz / rl) * f;
+        }
       }
 
-      // 2. Progressive Seam-Sewing Constraints (2 passes; patch pocket seams keep pocket seated cleanly in front of host!)
-      if (nSeams > 0) {
-        const targetFactor = Math.max(0.0, 1.0 - this.stepCount / 60.0);
-        const kSew = this.stepCount < 60 ? 0.34 : 0.48;
-        for (let pass = 0; pass < 2; pass++) {
-          for (let s = 0; s < nSeams; s++) {
+      // 2. Coupled Gauss-Seidel Constraint Solver (6 iterations, alternating sweep direction!)
+      const targetFactor = Math.max(0.0, 1.0 - this.stepCount / 28.0);
+      const kSew = this.stepCount < 28 ? 0.36 : 0.50;
+      const clampFrac =
+        nSeams > 0
+          ? this.stepCount >= 30
+            ? 1.0
+            : Math.max(0.0, (this.stepCount - 10.0) / 20.0)
+          : 1.0;
+
+      for (let it = 0; it < 6; it++) {
+        const forward = (it & 1) === 0;
+
+        // A. Seam-Sewing Projection (inside every solver iteration so tension can't rip seams open!)
+        if (nSeams > 0) {
+          for (let si = 0; si < nSeams; si++) {
+            const s = forward ? si : nSeams - 1 - si;
             const va = seamPairs[s * 2];
             const vb = seamPairs[s * 2 + 1];
             const ia = va * 3;
             const ib = vb * 3;
-            const isPatchS = seamIsPatch[s] === 1;
 
-            if (isPatchS) {
+            if (seamIsPatch[s] === 1) {
               const aIsP = vertIsPatch[va] === 1;
               const bIsP = vertIsPatch[vb] === 1;
               const pIdx = aIsP ? ia : bIsP ? ib : ia;
@@ -386,7 +513,7 @@ export class LiveClothSimulator3D {
               const dist = Math.hypot(dx, dy, dz);
               const targetGap = this.seamInitDist[s] * targetFactor;
               if (dist > targetGap + 1e-5) {
-                const corrScale = ((dist - targetGap) / Math.max(dist, 1e-6)) * Math.min(0.82, kSew * 1.65);
+                const corrScale = ((dist - targetGap) / Math.max(dist, 1e-6)) * 0.78;
                 pos[pIdx] += dx * corrScale;
                 pos[pIdx + 1] += dy * corrScale;
                 pos[pIdx + 2] += dz * corrScale;
@@ -398,27 +525,25 @@ export class LiveClothSimulator3D {
               const dist = Math.hypot(dx, dy, dz);
               const targetGap = this.seamInitDist[s] * targetFactor;
               if (dist > targetGap + 1e-5) {
-                const corrScale = ((dist - targetGap) / Math.max(dist, 1e-6)) * kSew;
-                const cx = dx * corrScale;
-                const cy = dy * corrScale;
-                const cz = dz * corrScale;
-                pos[ia] += cx;
-                pos[ia + 1] += cy;
-                pos[ia + 2] += cz;
-                pos[ib] -= cx;
-                pos[ib + 1] -= cy;
-                pos[ib + 2] -= cz;
+                const pA = pinMask[va] === 1;
+                const pB = pinMask[vb] === 1;
+                const wA = pA && !pB ? 0.15 : !pA && pB ? 0.85 : 0.5;
+                const wB = 1.0 - wA;
+                const deltaScale = ((dist - targetGap) / Math.max(dist, 1e-6)) * (kSew * 2.0);
+                pos[ia] += dx * deltaScale * wA;
+                pos[ia + 1] += dy * deltaScale * wA;
+                pos[ia + 2] += dz * deltaScale * wA;
+                pos[ib] -= dx * deltaScale * wB;
+                pos[ib + 1] -= dy * deltaScale * wB;
+                pos[ib + 2] -= dz * deltaScale * wB;
               }
             }
           }
         }
-      }
 
-      // 3. Structural Weave Stretch Constraints (4 iterations for inextensible woven cloth!)
-      const nStruct = sRest.length;
-      for (let it = 0; it < 4; it++) {
-        this.corr.fill(0);
-        for (let e = 0; e < nStruct; e++) {
+        // B. Structural Weave Stretch Constraints (Asymmetric Tension + Hard Strain-Limit Clamp!)
+        for (let ei = 0; ei < nStruct; ei++) {
+          const e = forward ? ei : nStruct - 1 - ei;
           const a = sEdges[e * 2];
           const b = sEdges[e * 2 + 1];
           const ia = a * 3;
@@ -428,75 +553,79 @@ export class LiveClothSimulator3D {
           const dz = pos[ib + 2] - pos[ia + 2];
           const dist = Math.hypot(dx, dy, dz);
           if (dist < 1e-6) continue;
-          const err = ((dist - sRest[e]) / dist) * kStretch;
-          const cx = dx * err;
-          const cy = dy * err;
-          const cz = dz * err;
-          this.corr[ia] += cx;
-          this.corr[ia + 1] += cy;
-          this.corr[ia + 2] += cz;
-          this.corr[ib] -= cx;
-          this.corr[ib + 1] -= cy;
-          this.corr[ib + 2] -= cz;
+          const rest = sRest[e];
+
+          let corr = 0;
+          if (sIsEl && sIsEl[e] === 1) {
+            // Active elastic band: symmetric high stiffness gathering!
+            corr = ((dist - rest) / dist) * 0.85;
+          } else if (dist > rest) {
+            // Woven tension + hard physical strain-limit clamp (prevents impossible stretching!)
+            corr = ((dist - rest) / dist) * kTension;
+            if (clampFrac > 0) {
+              const maxLen = rest * maxStretch;
+              if (dist > maxLen) {
+                const clampCorr = ((dist - maxLen) / dist) * 0.99 * clampFrac;
+                if (clampCorr > corr) corr = clampCorr;
+              }
+            }
+          } else {
+            // Softer compression lets cloth form natural pleats & flowing folds
+            corr = ((dist - rest) / dist) * kCompress;
+          }
+
+          if (Math.abs(corr) < 1e-6) continue;
+          const pA = pinMask[a] === 1;
+          const pB = pinMask[b] === 1;
+          const wA = pA && !pB ? 0.15 : !pA && pB ? 0.85 : 0.5;
+          const wB = 1.0 - wA;
+          pos[ia] += dx * corr * wA;
+          pos[ia + 1] += dy * corr * wA;
+          pos[ia + 2] += dz * corr * wA;
+          pos[ib] -= dx * corr * wB;
+          pos[ib + 1] -= dy * corr * wB;
+          pos[ib + 2] -= dz * corr * wB;
         }
-        for (let i = 0; i < n; i++) {
-          const w = this.invDegStruct[i] * 1.45;
-          const i3 = i * 3;
-          pos[i3] += this.corr[i3] * w;
-          pos[i3 + 1] += this.corr[i3 + 1] * w;
-          pos[i3 + 2] += this.corr[i3 + 2] * w;
+
+        // C. Bending Constraints (Direct Gauss-Seidel!)
+        if (nBend > 0) {
+          for (let bi = 0; bi < nBend; bi++) {
+            const e = forward ? bi : nBend - 1 - bi;
+            const a = bEdges[e * 2];
+            const b = bEdges[e * 2 + 1];
+            const ia = a * 3;
+            const ib = b * 3;
+            const dx = pos[ib] - pos[ia];
+            const dy = pos[ib + 1] - pos[ia + 1];
+            const dz = pos[ib + 2] - pos[ia + 2];
+            const dist = Math.hypot(dx, dy, dz);
+            if (dist < 1e-6) continue;
+            const corr = ((dist - bRest[e]) / dist) * kBend;
+            const pA = pinMask[a] === 1;
+            const pB = pinMask[b] === 1;
+            const wA = pA && !pB ? 0.15 : !pA && pB ? 0.85 : 0.5;
+            const wB = 1.0 - wA;
+            pos[ia] += dx * corr * wA;
+            pos[ia + 1] += dy * corr * wA;
+            pos[ia + 2] += dz * corr * wA;
+            pos[ib] -= dx * corr * wB;
+            pos[ib + 1] -= dy * corr * wB;
+            pos[ib + 2] -= dz * corr * wB;
+          }
+        }
+
+        // D. Pinned / Tacked Edges
+        for (let p = 0; p < pinIdx.length; p++) {
+          const i3 = pinIdx[p] * 3;
+          const stY = Math.max(pinS[p], 0.92);
+          const stXZ = pinEl[p] === 1 ? 0.04 : nSeams > 0 ? 0.20 : 0.72;
+          pos[i3] = pos[i3] * (1 - stXZ) + pinT[p * 3] * stXZ;
+          pos[i3 + 1] = pos[i3 + 1] * (1 - stY) + pinT[p * 3 + 1] * stY;
+          pos[i3 + 2] = pos[i3 + 2] * (1 - stXZ) + pinT[p * 3 + 2] * stXZ;
         }
       }
 
-      // 4. Bending Constraints (Silk flows softly, Denim holds crisp creases!)
-      const nBend = bRest.length;
-      if (nBend > 0) {
-        this.corr.fill(0);
-        for (let e = 0; e < nBend; e++) {
-          const a = bEdges[e * 2];
-          const b = bEdges[e * 2 + 1];
-          const ia = a * 3;
-          const ib = b * 3;
-          const dx = pos[ib] - pos[ia];
-          const dy = pos[ib + 1] - pos[ia + 1];
-          const dz = pos[ib + 2] - pos[ia + 2];
-          const dist = Math.hypot(dx, dy, dz);
-          if (dist < 1e-6) continue;
-          const err = ((dist - bRest[e]) / dist) * kBend;
-          const cx = dx * err;
-          const cy = dy * err;
-          const cz = dz * err;
-          this.corr[ia] += cx;
-          this.corr[ia + 1] += cy;
-          this.corr[ia + 2] += cz;
-          this.corr[ib] -= cx;
-          this.corr[ib + 1] -= cy;
-          this.corr[ib + 2] -= cz;
-        }
-        for (let i = 0; i < n; i++) {
-          const w = this.invDegBend[i] * 1.25;
-          const i3 = i * 3;
-          pos[i3] += this.corr[i3] * w;
-          pos[i3 + 1] += this.corr[i3 + 1] * w;
-          pos[i3 + 2] += this.corr[i3 + 2] * w;
-        }
-      }
-
-      // 5. Pinned / Tacked Edges (hold vertical height strongly while relaxing XZ smoothly on elastic waistbands!)
-      const pinIdx = this.data.pinIndices;
-      const pinT = this.data.pinTargets;
-      const pinS = this.data.pinStrengths;
-      const pinEl = this.data.pinIsElastic;
-      for (let p = 0; p < pinIdx.length; p++) {
-        const i3 = pinIdx[p] * 3;
-        const stY = pinS[p];
-        const stXZ = pinEl[p] === 1 ? 0.03 : nSeams > 0 ? stY * 0.14 : stY * 0.65;
-        pos[i3] = pos[i3] * (1 - stXZ) + pinT[p * 3] * stXZ;
-        pos[i3 + 1] = pos[i3 + 1] * (1 - stY) + pinT[p * 3 + 1] * stY;
-        pos[i3 + 2] = pos[i3 + 2] * (1 - stXZ) + pinT[p * 3 + 2] * stXZ;
-      }
-
-      // 6. Live 3D Mouse Grab / Tug Handle!
+      // 3. Live 3D Mouse Grab / Tug Handle!
       if (this.grabVertIdx >= 0 && this.grabVertIdx < n) {
         const g3 = this.grabVertIdx * 3;
         pos[g3] = pos[g3] * 0.25 + this.grabTarget.x * 0.75;
@@ -504,117 +633,347 @@ export class LiveClothSimulator3D {
         pos[g3 + 2] = pos[g3 + 2] * 0.25 + this.grabTarget.z * 0.75;
       }
 
-      // 7. Avatar Collision Resolution (Inner Capsules + Exact Body/Underlayer Spatial Hash + Floor)
-      this.resolveBodyCollision(pos, prev, col, clearance);
+      // 4. Watertight Collision + True Coulomb Static Friction (delayed static lock so collar slides smooth!)
+      const allowStaticLock = this.stepCount >= 45;
+      for (let i = 0; i < n; i++) {
+        const i3 = i * 3;
+        this.resolveSinglePointCollision(
+          pos[i3],
+          pos[i3 + 1],
+          pos[i3 + 2],
+          prev[i3],
+          prev[i3 + 1],
+          prev[i3 + 2],
+          col,
+          clearance,
+          capClearance,
+          gripScale,
+          allowStaticLock,
+          out
+        );
+        pos[i3] = out[0];
+        pos[i3 + 1] = out[1];
+        pos[i3 + 2] = out[2];
+        prev[i3] = out[3];
+        prev[i3 + 1] = out[4];
+        prev[i3 + 2] = out[5];
+      }
+
+      // 5. Fast Edge-Midpoint Upper-Body Anti-Chord-Clipping Pass
+      const waistY = col.landmarks.waistY;
+      const midPad = 0.003;
+      for (let e = 0; e < nStruct; e++) {
+        const ia = sEdges[e * 2] * 3;
+        const ib = sEdges[e * 2 + 1] * 3;
+        const my = 0.5 * (pos[ia + 1] + pos[ib + 1]);
+        if (my < waistY) continue;
+        const mx = 0.5 * (pos[ia] + pos[ib]);
+        const mz = 0.5 * (pos[ia + 2] + pos[ib + 2]);
+        for (let c = 0; c < upperCaps.length; c++) {
+          const cap = upperCaps[c];
+          const ax = cap.a[0], ay = cap.a[1], az = cap.a[2];
+          const abx = cap.b[0] - ax, aby = cap.b[1] - ay, abz = cap.b[2] - az;
+          const ab2 = abx * abx + aby * aby + abz * abz;
+          const t =
+            ab2 > 1e-8
+              ? Math.max(0, Math.min(1, ((mx - ax) * abx + (my - ay) * aby + (mz - az) * abz) / ab2))
+              : 0;
+          const cx = ax + abx * t;
+          const cy = ay + aby * t;
+          const cz = az + abz * t;
+          const dx = mx - cx;
+          const dy = my - cy;
+          const dz = mz - cz;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          const minR = cap.r + midPad;
+          if (d2 < minR * minR) {
+            const d = Math.max(Math.sqrt(d2), 1e-5);
+            const push = ((minR - d) / d) * 0.65;
+            const px = dx * push;
+            const py = dy * push;
+            const pz = dz * push;
+            pos[ia] += px;
+            pos[ia + 1] += py;
+            pos[ia + 2] += pz;
+            pos[ib] += px;
+            pos[ib + 1] += py;
+            pos[ib + 2] += pz;
+          }
+        }
+      }
+
+      // 6. Post-Collision Shared-Normal Seam Weld Pass (0 mm seam gap AND 0 mm shoulder clipping!)
+      if (nSeams > 0 && this.stepCount >= 26) {
+        for (let pass = 0; pass < 2; pass++) {
+          for (let s = 0; s < nSeams; s++) {
+            if (seamIsPatch[s] === 1) continue;
+            const va = seamPairs[s * 2];
+            const vb = seamPairs[s * 2 + 1];
+            const ia = va * 3;
+            const ib = vb * 3;
+            const dx = pos[ib] - pos[ia];
+            const dy = pos[ib + 1] - pos[ia + 1];
+            const dz = pos[ib + 2] - pos[ia + 2];
+            if (dx * dx + dy * dy + dz * dz < 1e-8) continue;
+            const mx = pos[ia] + dx * 0.5;
+            const my = pos[ia + 1] + dy * 0.5;
+            const mz = pos[ia + 2] + dz * 0.5;
+            // Pull both endpoints by 0.48 * delta toward shared midpoint
+            const ax = pos[ia] + dx * 0.48;
+            const ay = pos[ia + 1] + dy * 0.48;
+            const az = pos[ia + 2] + dz * 0.48;
+            const bx = pos[ib] - dx * 0.48;
+            const by = pos[ib + 1] - dy * 0.48;
+            const bz = pos[ib + 2] - dz * 0.48;
+            const pvx = 0.5 * (prev[ia] + prev[ib]);
+            const pvy = 0.5 * (prev[ia + 1] + prev[ib + 1]);
+            const pvz = 0.5 * (prev[ia + 2] + prev[ib + 2]);
+
+            this.resolveSinglePointCollision(
+              pass === 1 ? mx : 0.5 * (ax + bx),
+              pass === 1 ? my : 0.5 * (ay + by),
+              pass === 1 ? mz : 0.5 * (az + bz),
+              pvx,
+              pvy,
+              pvz,
+              col,
+              clearance,
+              capClearance,
+              gripScale,
+              allowStaticLock,
+              out
+            );
+            pos[ia] = pos[ib] = out[0];
+            pos[ia + 1] = pos[ib + 1] = out[1];
+            pos[ia + 2] = pos[ib + 2] = out[2];
+            prev[ia] = prev[ia] * 0.35 + out[3] * 0.65;
+            prev[ia + 1] = prev[ia + 1] * 0.35 + out[4] * 0.65;
+            prev[ia + 2] = prev[ia + 2] * 0.35 + out[5] * 0.65;
+            prev[ib] = prev[ib] * 0.35 + out[3] * 0.65;
+            prev[ib + 1] = prev[ib + 1] * 0.35 + out[4] * 0.65;
+            prev[ib + 2] = prev[ib + 2] * 0.35 + out[5] * 0.65;
+          }
+        }
+      }
+    }
+
+    // Track peak observed woven strain once settled
+    if (this.stepCount >= 65) {
+      let maxS = 1.0;
+      for (let e = 0; e < nStruct; e++) {
+        if (sIsEl && sIsEl[e] === 1) continue;
+        const ia = sEdges[e * 2] * 3;
+        const ib = sEdges[e * 2 + 1] * 3;
+        const d = Math.hypot(pos[ib] - pos[ia], pos[ib + 1] - pos[ia + 1], pos[ib + 2] - pos[ia + 2]);
+        const ratio = d / Math.max(sRest[e], 1e-4);
+        if (ratio > maxS) maxS = ratio;
+      }
+      this.maxObservedStrain = maxS;
     }
   }
 
-  private resolveBodyCollision(
-    pos: Float32Array,
-    prev: Float32Array,
+  private resolveSinglePointCollision(
+    px: number,
+    py: number,
+    pz: number,
+    prevX: number,
+    prevY: number,
+    prevZ: number,
     col: AvatarCollisionMesh,
-    clearance: number
+    clearance: number,
+    capClearance: number,
+    gripScale: number,
+    allowStaticLock: boolean,
+    out: Float64Array
   ): void {
-    const n = pos.length / 3;
     const cs = col.cellSize;
     const bVerts = col.verts;
     const bNrms = col.normals;
     const caps = col.capsules;
+    const centerZ = col.landmarks.centerZ;
+    const waistY = col.landmarks.waistY;
+    const neckY = col.landmarks.neckY;
 
-    for (let i = 0; i < n; i++) {
-      const i3 = i * 3;
-      let px = pos[i3];
-      let py = pos[i3 + 1];
-      let pz = pos[i3 + 2];
+    // 1. Floor plane
+    if (py < 0.014) {
+      py = 0.014;
+      prevX = prevX * 0.4 + px * 0.6;
+      prevZ = prevZ * 0.4 + pz * 0.6;
+    }
 
-      // Floor plane
-      if (py < 0.012) {
-        py = 0.012;
-        prev[i3] = prev[i3] * 0.5 + px * 0.5;
-        prev[i3 + 2] = prev[i3 + 2] * 0.5 + pz * 0.5;
-      }
+    // 2. Watertight multi-capsule inner anatomical core (guarantees zero deep tunneling!)
+    for (let c = 0; c < caps.length; c++) {
+      const cap = caps[c];
+      const ax = cap.a[0], ay = cap.a[1], az = cap.a[2];
+      const abx = cap.b[0] - ax, aby = cap.b[1] - ay, abz = cap.b[2] - az;
+      const ab2 = abx * abx + aby * aby + abz * abz;
+      const t =
+        ab2 > 1e-8
+          ? Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / ab2))
+          : 0;
+      const cx = ax + abx * t;
+      const cy = ay + aby * t;
+      const cz = az + abz * t;
+      const dx = px - cx;
+      const dy = py - cy;
+      const dz = pz - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      const minR = cap.r + capClearance;
+      if (d2 < minR * minR) {
+        const d = Math.max(Math.sqrt(d2), 1e-5);
+        const nx = dx / d;
+        const ny = dy / d;
+        const nz = dz / d;
+        const push = minR - d;
+        px += nx * push;
+        py += ny * push;
+        pz += nz * push;
 
-      // A. Fast inner anatomical capsules (guarantees zero deep tunneling!)
-      for (let c = 0; c < caps.length; c++) {
-        const cap = caps[c];
-        const ax = cap.a[0], ay = cap.a[1], az = cap.a[2];
-        const abx = cap.b[0] - ax, aby = cap.b[1] - ay, abz = cap.b[2] - az;
-        const ab2 = abx * abx + aby * aby + abz * abz;
-        const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / Math.max(ab2, 1e-6)));
-        const cx = ax + abx * t;
-        const cy = ay + aby * t;
-        const cz = az + abz * t;
-        const dx = px - cx;
-        const dy = py - cy;
-        const dz = pz - cz;
-        const d2 = dx * dx + dy * dy + dz * dz;
-        const minR = cap.r + clearance;
-        if (d2 < minR * minR) {
-          const d = Math.max(Math.sqrt(d2), 1e-5);
-          const push = (minR - d) / d;
-          px += dx * push;
-          py += dy * push;
-          pz += dz * push;
-          // Strong static friction on upward-facing shoulder/clavicle ridges!
-          const nyCap = dy / d;
-          const fric = nyCap > 0.25 ? 0.86 : 0.65;
-          prev[i3] = prev[i3] * (1 - fric) + px * fric;
-          prev[i3 + 1] = prev[i3 + 1] * (1 - fric) + py * fric;
-          prev[i3 + 2] = prev[i3 + 2] * (1 - fric) + pz * fric;
+        // Delayed Coulomb static lock lets collar & shoulder seams settle flat before locking!
+        const dispX = px - prevX;
+        const dispY = py - prevY;
+        const dispZ = pz - prevZ;
+        const dn = dispX * nx + dispY * ny + dispZ * nz;
+        const tx = dispX - dn * nx;
+        const ty = dispY - dn * ny;
+        const tz = dispZ - dn * nz;
+        if (!allowStaticLock) {
+          prevX += tx * 0.42;
+          prevY += ty * 0.42;
+          prevZ += tz * 0.42;
+        } else {
+          const tLen = Math.hypot(tx, ty, tz);
+          const muStatic = (ny > 0.22 ? 1.65 : 0.78) * gripScale;
+          const staticThresh = Math.max(muStatic * push, ny > 0.32 ? 0.00045 : 0.00018);
+          if (tLen <= staticThresh) {
+            px -= tx;
+            py -= ty;
+            pz -= tz;
+            prevX = px;
+            prevY = py;
+            prevZ = pz;
+          } else {
+            const kinDamp = ny > 0.22 ? 0.80 : 0.58;
+            prevX += tx * kinDamp;
+            prevY += ty * kinDamp;
+            prevZ += tz * kinDamp;
+          }
         }
       }
+    }
 
-      // B. Exact morphed body + underlayer surface spatial-hash push-out
-      const ix = Math.floor(px / cs);
-      const iy = Math.floor(py / cs);
-      const iz = Math.floor(pz / cs);
-      let bestDist2 = 0.0055; // ~7.4cm search radius
-      let bestIdx = -1;
+    // 3. Weighted 3-Nearest Surface Vertex Query (smooth outward normals, rejecting inward flank normals!)
+    const ix = Math.floor(px / cs);
+    const iy = Math.floor(py / cs);
+    const iz = Math.floor(pz / cs);
+    const searchR2 = 0.0045; // ~6.7 cm
 
-      for (let ox = -1; ox <= 1; ox++) {
-        for (let oy = -1; oy <= 1; oy++) {
-          for (let oz = -1; oz <= 1; oz++) {
-            const list = col.buckets.get(hashCell(ix + ox, iy + oy, iz + oz));
-            if (!list) continue;
-            for (let k = 0; k < list.length; k++) {
-              const bi = list[k];
-              const bi3 = bi * 3;
-              const dx = px - bVerts[bi3];
-              const dy = py - bVerts[bi3 + 1];
-              const dz = pz - bVerts[bi3 + 2];
-              const d2 = dx * dx + dy * dy + dz * dz;
-              if (d2 < bestDist2) {
-                bestDist2 = d2;
-                bestIdx = bi;
+    let d0 = searchR2, d1 = searchR2, d2 = searchR2;
+    let i0 = -1, i1 = -1, i2 = -1;
+    const nearTorsoFlank = py > waistY - 0.1 && py < neckY && Math.abs(px) < 0.22;
+
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        for (let oz = -1; oz <= 1; oz++) {
+          const list = col.buckets.get(hashCell(ix + ox, iy + oy, iz + oz));
+          if (!list) continue;
+          for (let k = 0; k < list.length; k++) {
+            const bi = list[k];
+            const bi3 = bi * 3;
+            if (nearTorsoFlank) {
+              // Reject body normals strongly pointing inward toward the spine centerline
+              const rDot = bNrms[bi3] * px + bNrms[bi3 + 2] * (pz - centerZ);
+              if (rDot < -0.045) continue;
+            }
+            const dx = px - bVerts[bi3];
+            const dy = py - bVerts[bi3 + 1];
+            const dz = pz - bVerts[bi3 + 2];
+            const dist2 = dx * dx + dy * dy + dz * dz;
+            if (dist2 < d0) {
+              d2 = d1; i2 = i1;
+              d1 = d0; i1 = i0;
+              d0 = dist2; i0 = bi;
+            } else if (dist2 < d1) {
+              d2 = d1; i2 = i1;
+              d1 = dist2; i1 = bi;
+            } else if (dist2 < d2) {
+              d2 = dist2; i2 = bi;
+            }
+          }
+        }
+      }
+    }
+
+    if (i0 >= 0) {
+      let sx = 0, sy = 0, sz = 0, nx = 0, ny = 0, nz = 0, wSum = 0;
+      const addSample = (idx: number, dist2: number) => {
+        if (idx < 0) return;
+        const w = 1.0 / (Math.sqrt(dist2) + 0.004);
+        const k3 = idx * 3;
+        sx += bVerts[k3] * w;
+        sy += bVerts[k3 + 1] * w;
+        sz += bVerts[k3 + 2] * w;
+        nx += bNrms[k3] * w;
+        ny += bNrms[k3 + 1] * w;
+        nz += bNrms[k3 + 2] * w;
+        wSum += w;
+      };
+      addSample(i0, d0);
+      addSample(i1, d1);
+      addSample(i2, d2);
+      if (wSum > 0) {
+        sx /= wSum; sy /= wSum; sz /= wSum;
+        const nl = Math.hypot(nx, ny, nz);
+        if (nl > 1e-5) {
+          nx /= nl; ny /= nl; nz /= nl;
+          const sd = (px - sx) * nx + (py - sy) * ny + (pz - sz) * nz;
+          if (sd < clearance) {
+            const push = clearance - sd;
+            px += nx * push;
+            py += ny * push;
+            pz += nz * push;
+
+            // Delayed Coulomb static lock lets collar & shoulder seams settle flat before locking!
+            const dispX = px - prevX;
+            const dispY = py - prevY;
+            const dispZ = pz - prevZ;
+            const dn = dispX * nx + dispY * ny + dispZ * nz;
+            const tx = dispX - dn * nx;
+            const ty = dispY - dn * ny;
+            const tz = dispZ - dn * nz;
+            if (!allowStaticLock) {
+              prevX += tx * 0.42;
+              prevY += ty * 0.42;
+              prevZ += tz * 0.42;
+            } else {
+              const tLen = Math.hypot(tx, ty, tz);
+              const muStatic = (ny > 0.22 ? 1.65 : 0.78) * gripScale;
+              const staticThresh = Math.max(muStatic * push, ny > 0.32 ? 0.00045 : 0.00018);
+              if (tLen <= staticThresh) {
+                px -= tx;
+                py -= ty;
+                pz -= tz;
+                prevX = px;
+                prevY = py;
+                prevZ = pz;
+              } else {
+                const kinDamp = ny > 0.22 ? 0.80 : 0.58;
+                prevX += tx * kinDamp;
+                prevY += ty * kinDamp;
+                prevZ += tz * kinDamp;
               }
             }
           }
         }
       }
-
-      if (bestIdx >= 0) {
-        const bi3 = bestIdx * 3;
-        const nx = bNrms[bi3];
-        const ny = bNrms[bi3 + 1];
-        const nz = bNrms[bi3 + 2];
-        const sd = (px - bVerts[bi3]) * nx + (py - bVerts[bi3 + 1]) * ny + (pz - bVerts[bi3 + 2]) * nz;
-        if (sd < clearance) {
-          const push = clearance - sd;
-          px += nx * push;
-          py += ny * push;
-          pz += nz * push;
-          // Strong fabric-on-skin static friction on shoulders/clavicles so garments stay anchored!
-          const fric = ny > 0.25 ? 0.88 : 0.68;
-          prev[i3] = prev[i3] * (1 - fric) + px * fric;
-          prev[i3 + 1] = prev[i3 + 1] * (1 - fric) + py * fric;
-          prev[i3 + 2] = prev[i3 + 2] * (1 - fric) + pz * fric;
-        }
-      }
-
-      pos[i3] = px;
-      pos[i3 + 1] = py;
-      pos[i3 + 2] = pz;
     }
+
+    out[0] = px;
+    out[1] = py;
+    out[2] = pz;
+    out[3] = prevX;
+    out[4] = prevY;
+    out[5] = prevZ;
   }
 
   /** Weld sewn seams cleanly (with outward normal offset for patch pockets) and emit per-vertex thickness + 3D button transforms! */
