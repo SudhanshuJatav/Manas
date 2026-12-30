@@ -190,15 +190,145 @@ function sampleInternalLinePx(
   return { pts: raw, nrms };
 }
 
+const _textureImageCache = new Map<string, HTMLImageElement>();
+
+/** Synchronously return a loaded HTMLImageElement if cached, or load & invoke onReady once ready. */
+export function getCachedPatternImage(
+  dataUrl: string | null | undefined,
+  onReady?: () => void
+): HTMLImageElement | null {
+  if (!dataUrl) return null;
+  const cached = _textureImageCache.get(dataUrl);
+  if (cached) {
+    if (cached.complete && cached.naturalWidth > 0) return cached;
+    if (onReady) cached.addEventListener('load', onReady, { once: true });
+    return null;
+  }
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  if (onReady) img.addEventListener('load', onReady, { once: true });
+  img.src = dataUrl;
+  _textureImageCache.set(dataUrl, img);
+  return img.complete && img.naturalWidth > 0 ? img : null;
+}
+
+function drawPreBakeSurfaceTexture(
+  ctx: CanvasRenderingContext2D,
+  project: ClothPatternProject,
+  size: number,
+  customImg: HTMLImageElement | null
+): void {
+  const mode = project.textilePattern || 'none';
+  const accent = project.textileAccentColor || '#f2c94c';
+  const scale = Math.max(0.25, Math.min(4.0, project.textureScale ?? 1.0));
+  const rotRad = ((project.textureRotation ?? 0) * Math.PI) / 180;
+  const offX = (project.textureOffsetX ?? 0) * size;
+  const offY = (project.textureOffsetY ?? 0) * size;
+  const opacity = Math.max(0, Math.min(1, project.textureOpacity ?? 0.95));
+
+  // 1. Procedural Pre-Bake Textile Pattern
+  if (mode !== 'none') {
+    ctx.save();
+    ctx.translate(size * 0.5 + offX, size * 0.5 + offY);
+    ctx.rotate(rotRad);
+    ctx.globalAlpha = Math.min(0.85, opacity);
+    const step = Math.max(10, Math.round((size / 16) / scale));
+    const half = size * 1.1;
+
+    if (mode === 'stripes') {
+      ctx.fillStyle = accent;
+      for (let x = -half; x < half; x += step) {
+        ctx.fillRect(x, -half, step * 0.32, half * 2);
+      }
+    } else if (mode === 'checks') {
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = Math.min(0.45, opacity * 0.55);
+      for (let x = -half; x < half; x += step) {
+        ctx.fillRect(x, -half, step * 0.28, half * 2);
+      }
+      for (let y = -half; y < half; y += step) {
+        ctx.fillRect(-half, y, half * 2, step * 0.28);
+      }
+    } else if (mode === 'dots') {
+      ctx.fillStyle = accent;
+      const r = Math.max(2, step * 0.16);
+      for (let y = -half; y < half; y += step) {
+        const shift = (Math.round(y / step) % 2) * (step * 0.5);
+        for (let x = -half; x < half; x += step) {
+          ctx.beginPath();
+          ctx.arc(x + shift, y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } else if (mode === 'block_print') {
+      ctx.strokeStyle = accent;
+      ctx.fillStyle = accent;
+      ctx.lineWidth = Math.max(1.2, step * 0.06);
+      const r = step * 0.26;
+      for (let y = -half; y < half; y += step) {
+        const shift = (Math.round(y / step) % 2) * (step * 0.5);
+        for (let x = -half; x < half; x += step) {
+          const cx = x + shift;
+          const cy = y;
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - r);
+          ctx.lineTo(cx + r, cy);
+          ctx.lineTo(cx, cy + r);
+          ctx.lineTo(cx - r, cy);
+          ctx.closePath();
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(cx, cy, r * 0.28, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    } else if (mode === 'zari_border') {
+      ctx.fillStyle = accent;
+      const bandH = Math.max(8, size * 0.045 / scale);
+      ctx.fillRect(-half, size * 0.32, half * 2, bandH);
+      ctx.fillRect(-half, size * 0.32 - bandH * 0.55, half * 2, bandH * 0.22);
+    }
+    ctx.restore();
+  }
+
+  // 2. Uploaded Custom Image Texture (tiled/scaled cleanly across UV space!)
+  if (customImg && customImg.complete && customImg.naturalWidth > 0) {
+    ctx.save();
+    ctx.globalAlpha = opacity;
+    const tileW = Math.max(32, size / scale);
+    const aspect = customImg.naturalHeight / Math.max(1, customImg.naturalWidth);
+    const tileH = Math.max(32, tileW * aspect);
+
+    ctx.translate(size * 0.5 + offX, size * 0.5 + offY);
+    ctx.rotate(rotRad);
+    const span = size * 1.6;
+    const nx = Math.ceil(span / tileW) + 1;
+    const ny = Math.ceil(span / tileH) + 1;
+    for (let iy = -ny; iy <= ny; iy++) {
+      for (let ix = -nx; ix <= nx; ix++) {
+        ctx.drawImage(
+          customImg,
+          ix * tileW - tileW * 0.5,
+          iy * tileH - tileH * 0.5,
+          tileW,
+          tileH
+        );
+      }
+    }
+    ctx.restore();
+  }
+}
+
 /**
- * Bake 2D CAD pattern borders/bindings, topstitching, seam puckering, and fabric weave
- * directly into UV-aligned Albedo, Trim-Overlay (transparent RGBA), and Tangent-Space Normal Maps!
- * Matches `patternMesher.ts` UV packing formula pixel-for-pixel (`flipY = false`).
+ * Bake 2D CAD pattern pre-bake UV textures, borders/bindings, topstitching, seam puckering,
+ * and fabric weave directly into UV-aligned Albedo, Trim-Overlay (transparent RGBA), and
+ * Tangent-Space Normal Maps! Matches `patternMesher.ts` UV packing pixel-for-pixel (`flipY = false`).
  */
 export function bakePatternTextures(
   project: ClothPatternProject,
   uvBounds: UVBounds2D,
-  size: number = 512
+  size: number = 512,
+  onImageLoaded?: () => void
 ): BakedPatternTextures {
   const previewAlbedoCanvas = document.createElement('canvas');
   previewAlbedoCanvas.width = size;
@@ -223,6 +353,9 @@ export function bakePatternTextures(
   hCtx.fillStyle = 'rgb(128,128,128)';
   hCtx.fillRect(0, 0, size, size);
 
+  const customImg = getCachedPatternImage(project.customTextureB64, onImageLoaded);
+  const hasPreBakeSurface = Boolean(customImg) || (project.textilePattern && project.textilePattern !== 'none');
+
   const toPx = (x: number, y: number): [number, number] => [
     (0.04 + ((x - uvBounds.minX) / uvBounds.span) * 0.92) * size,
     (0.04 + ((y - uvBounds.minY) / uvBounds.span) * 0.92) * size,
@@ -241,12 +374,16 @@ export function bakePatternTextures(
     if (piece.points.length < 3) continue;
     const cwInward = signedArea2D(piece) >= 0;
 
-    // 1. Fill base piece color + subtle woven cloth micro-texture
+    // 1. Fill base piece color + pre-bake UV texture + subtle woven cloth micro-texture
     albCtx.save();
     tracePiecePathPx(albCtx, piece, toPx);
     albCtx.fillStyle = piece.color;
     albCtx.fill();
     albCtx.clip();
+
+    if (hasPreBakeSurface) {
+      drawPreBakeSurfaceTexture(albCtx, project, size, customImg);
+    }
 
     // Subtle fabric cross-weave grid
     const weaveStep = project.fabric === 'khadi' || project.fabric === 'linen' ? 3 : project.fabric === 'denim' ? 4 : 5;
@@ -259,7 +396,7 @@ export function bakePatternTextures(
       albCtx.fillRect(0, y, size, 1);
     }
 
-    // Secondary piece color goes onto trimOverlay too so pockets/contrast panels retain their tint on bake!
+    // Secondary piece color AND pre-bake UV surface texture go onto trimOverlay so baked GLB matches 1:1!
     trimCtx.save();
     tracePiecePathPx(trimCtx, piece, toPx);
     if (pIdx > 0 && piece.color.toLowerCase() !== baseColor.toLowerCase()) {
@@ -269,6 +406,9 @@ export function bakePatternTextures(
       trimCtx.globalAlpha = 1.0;
     }
     trimCtx.clip();
+    if (hasPreBakeSurface) {
+      drawPreBakeSurfaceTexture(trimCtx, project, size, customImg);
+    }
 
     hCtx.save();
     tracePiecePathPx(hCtx, piece, toPx);
@@ -448,5 +588,102 @@ export function bakePatternTextures(
 }
 
 export function canvasToPngBase64(canvas: HTMLCanvasElement): string {
+  return canvas.toDataURL('image/png');
+}
+
+/**
+ * Render an exact 1:1 UV-unwrapped PNG template of all pattern panels (before baking!)
+ * with panel names, edge indices (E0, E1...), cm measurements, and color-coded seam markers.
+ * Users can paint over this PNG in Photoshop / Krita / Procreate and re-upload directly onto the unbaked cloth!
+ */
+export function renderUvTemplatePng(
+  project: ClothPatternProject,
+  uvBounds: UVBounds2D,
+  size: number = 1024
+): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  // Clean dark-neutral drafting grid background
+  ctx.fillStyle = '#0e0e11';
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+  ctx.lineWidth = 1;
+  const step = size / 16;
+  for (let i = 0; i <= 16; i++) {
+    const p = i * step;
+    ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, size); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(size, p); ctx.stroke();
+  }
+
+  const toPx = (x: number, y: number): [number, number] => [
+    (0.04 + ((x - uvBounds.minX) / uvBounds.span) * 0.92) * size,
+    (0.04 + ((y - uvBounds.minY) / uvBounds.span) * 0.92) * size,
+  ];
+
+  // Draw each UV island
+  for (const piece of project.pieces) {
+    if (piece.points.length < 3) continue;
+    ctx.save();
+    tracePiecePathPx(ctx, piece, toPx);
+    ctx.fillStyle = 'rgba(255,255,255,0.10)';
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Centroid label
+    let cx = 0, cy = 0;
+    for (const pt of piece.points) {
+      const [px, py] = toPx(pt.x, pt.y);
+      cx += px; cy += py;
+    }
+    cx /= piece.points.length;
+    cy /= piece.points.length;
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(piece.name, cx, cy);
+
+    // Edge index + cm labels
+    ctx.font = '13px monospace';
+    for (let i = 0; i < piece.points.length; i++) {
+      const [mx, my] = evalPatternEdge(piece.points, i, 0.5);
+      const [px, py] = toPx(mx, my);
+      const len = measurePatternEdgeCm(piece.points, i);
+      ctx.fillStyle = 'rgba(255,255,255,0.75)';
+      ctx.fillText(`E${i} (${len.toFixed(0)}cm)`, px, py - 8);
+    }
+    ctx.restore();
+  }
+
+  // Highlight seam edges with their assigned color
+  const pMap = new Map(project.pieces.map((p) => [p.id, p]));
+  for (const s of project.seams) {
+    const pA = pMap.get(s.pieceA);
+    const pB = pMap.get(s.pieceB);
+    ctx.save();
+    ctx.strokeStyle = s.color || '#38bdf8';
+    ctx.lineWidth = 4;
+    if (pA && !s.internalLineA) {
+      traceEdgePathPx(ctx, pA, s.edgeA, toPx);
+      ctx.stroke();
+    }
+    if (pB && !s.internalLineB) {
+      traceEdgePathPx(ctx, pB, s.edgeB, toPx);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  ctx.fillStyle = 'rgba(255,255,255,0.45)';
+  ctx.font = '14px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(`Manas UV Template — ${project.name} (${size}x${size})`, 18, size - 16);
+
   return canvas.toDataURL('image/png');
 }

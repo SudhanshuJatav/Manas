@@ -161,9 +161,9 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
   };
 
   return (
-    <div className="space-y-2.5 p-2.5">
+    <div className="space-y-3.5 p-3.5">
       {/* Sub-Tabs */}
-      <div className="grid grid-cols-3 gap-1 rounded border border-[#3d414a] bg-[#1b1d22] p-1 text-[10px]">
+      <div className="grid grid-cols-3 gap-1 rounded border border-white/[0.10] bg-[#111114] p-1 text-[10px]">
         {(
           [
             { id: 'designer', label: '3D Modular Sculpt' },
@@ -177,8 +177,8 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
             onClick={() => setSubTab(tab.id)}
             className={`rounded py-1.5 font-medium transition ${
               subTab === tab.id
-                ? 'bg-[#e87a24] font-semibold text-black'
-                : 'text-[#bfc6d4] hover:bg-[#2a2d35] hover:text-white'
+                ? 'bg-white font-semibold text-black'
+                : 'text-[#bfc6d4] hover:bg-[#18181b] hover:text-white'
             }`}
           >
             {tab.label}
@@ -229,7 +229,7 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
             <button
               type="button"
               onClick={resetSculpt}
-              className="flex w-full items-center justify-center gap-1 rounded border border-[#444] bg-[#24272d] py-1 text-[10px] text-[#ccc] hover:text-white"
+              className="flex w-full items-center justify-center gap-1 rounded border border-white/[0.12] bg-[#24272d] py-1 text-[10px] text-[#ccc] hover:text-white"
             >
               <RotateCcw className="h-3 w-3" /> Reset Sculpt Deforms
             </button>
@@ -297,7 +297,7 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
               onChange={(v) => onChangeHair({ oiled_sheen: v })}
             />
 
-            <div className="space-y-2 border-t border-[#3b3f48] pt-2">
+            <div className="space-y-2 border-t border-white/[0.10] pt-2">
               <SliderRow
                 label="Ombre Tip Blend"
                 value={h.ombre_blend ?? 0}
@@ -316,7 +316,7 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
               )}
             </div>
 
-            <div className="space-y-2 border-t border-[#3b3f48] pt-2">
+            <div className="space-y-2 border-t border-white/[0.10] pt-2">
               <SliderRow
                 label="Highlight Streaks"
                 value={h.highlight_blend ?? 0}
@@ -335,7 +335,7 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
               )}
             </div>
 
-            <div className="space-y-2 border-t border-[#3b3f48] pt-2">
+            <div className="space-y-2 border-t border-white/[0.10] pt-2">
               <SliderRow
                 label="Salt & Pepper Graying"
                 value={h.graying}
@@ -396,17 +396,17 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
               value={saveName}
               onChange={(e) => setSaveName(e.target.value)}
               placeholder="e.g. Festive Gajra Juda + Curtain Bangs..."
-              className="w-full rounded border border-[#454a54] bg-[#1a1c20] px-2 py-1.5 text-[11px] text-white outline-none focus:border-[#e87a24]"
+              className="w-full rounded border border-white/[0.12] bg-[#09090b] px-2 py-1.5 text-[11px] text-white outline-none focus:border-white"
             />
             <div className="flex gap-1.5">
               <button
                 type="button"
                 onClick={handleSave}
-                className="flex flex-1 items-center justify-center gap-1.5 rounded bg-emerald-600 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                className="flex flex-1 items-center justify-center gap-1.5 rounded bg-white text-black py-1.5 text-[11px] font-semibold  hover:bg-zinc-200"
               >
                 <BookmarkPlus className="h-3.5 w-3.5" /> Save with 3D Snapshot
               </button>
-              <label className="flex cursor-pointer items-center gap-1 rounded border border-[#4a4e58] bg-[#252830] px-2.5 py-1.5 text-[10px] text-[#dce2ee] hover:border-[#4772b3]">
+              <label className="flex cursor-pointer items-center gap-1 rounded border border-white/[0.12] bg-[#16161a] px-2.5 py-1.5 text-[10px] text-[#dce2ee] hover:border-white/[0.12]">
                 <Upload className="h-3 w-3" /> Import
                 <input type="file" accept=".json" onChange={handleImportJson} className="hidden" />
               </label>
@@ -415,7 +415,7 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
 
           <Section title={`Saved Hairstyles (${savedHairstyles.length})`} defaultOpen>
             {savedHairstyles.length === 0 ? (
-              <div className="rounded border border-dashed border-[#444] py-6 text-center text-[11px] text-[#8d95a5]">
+              <div className="rounded border border-dashed border-white/[0.12] py-6 text-center text-[11px] text-[#8d95a5]">
                 <FolderOpen className="mx-auto mb-1.5 h-5 w-5 opacity-50" />
                 No saved hairstyles yet. Mix bangs, back bun/braid, and highlights, then click <strong>Save</strong>!
               </div>
@@ -424,9 +424,9 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
                 {savedHairstyles.map((item) => (
                   <div
                     key={item.name}
-                    className="flex flex-col overflow-hidden rounded border border-[#3e424c] bg-[#1e2026]"
+                    className="flex flex-col overflow-hidden rounded border border-white/[0.10] bg-[#141417]"
                   >
-                    <div className="relative aspect-square w-full bg-[#24272f]">
+                    <div className="relative aspect-square w-full bg-[#141417]">
                       {item.thumbnail_b64 ? (
                         <img src={item.thumbnail_b64} alt={item.name} className="h-full w-full object-cover" />
                       ) : (
@@ -435,7 +435,7 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
                         </div>
                       )}
                       {item.hair.accessory && item.hair.accessory !== 'none' && (
-                        <span className="absolute left-1 top-1 flex items-center gap-0.5 rounded bg-black/70 px-1.5 py-0.5 text-[8px] font-semibold uppercase text-amber-300">
+                        <span className="absolute left-1 top-1 flex items-center gap-0.5 rounded bg-black/70 px-1.5 py-0.5 text-[8px] font-semibold uppercase text-zinc-200">
                           <Sparkles className="h-2.5 w-2.5" /> {item.hair.accessory}
                         </span>
                       )}
@@ -448,7 +448,7 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => onEquipSavedHair(item)}
-                          className="flex-1 rounded bg-[#4772b3] py-1 text-[10px] font-semibold text-white hover:bg-[#5a86c9]"
+                          className="flex-1 rounded bg-white text-black py-1 text-[10px] font-semibold  hover:bg-zinc-200"
                         >
                           Equip
                         </button>
@@ -456,7 +456,7 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
                           type="button"
                           onClick={() => handleExportJson(item)}
                           title="Export JSON"
-                          className="rounded border border-[#444] bg-[#2a2d34] p-1 text-[#bbb] hover:text-white"
+                          className="rounded border border-white/[0.12] bg-[#18181b] p-1 text-[#bbb] hover:text-white"
                         >
                           <Download className="h-3 w-3" />
                         </button>
@@ -464,7 +464,7 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
                           type="button"
                           onClick={() => onDeleteSavedHair(item.name)}
                           title="Delete"
-                          className="rounded border border-[#444] bg-[#2a2d34] p-1 text-rose-400 hover:bg-rose-950/60"
+                          className="rounded border border-white/[0.12] bg-[#18181b] p-1 text-rose-400 hover:bg-rose-950/60"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>

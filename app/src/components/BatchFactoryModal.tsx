@@ -43,7 +43,7 @@ export const BatchFactoryModal: React.FC<BatchFactoryModalProps> = ({ open, base
 
   const handleDownloadZip = async () => {
     setBusy(true);
-    setStatus(`Generating ${count} unique characters...`);
+    setStatus(`Generating ${count} unique characters…`);
     try {
       const fname = await downloadBatchExport(buildBatchPayload());
       setStatus(`Downloaded ${fname} successfully!`);
@@ -59,7 +59,7 @@ export const BatchFactoryModal: React.FC<BatchFactoryModalProps> = ({ open, base
     const dir = await window.manasDesktop.pickDirectory('Select Godot Crowd Output Folder');
     if (!dir) return;
     setBusy(true);
-    setStatus(`Generating ${count} characters into ${dir}...`);
+    setStatus(`Generating ${count} characters into ${dir}…`);
     try {
       const res = await exportBatchDisk(buildBatchPayload(dir));
       setStatus(`Exported ${res.count} characters + manifest to ${res.output_dir}`);
@@ -72,38 +72,52 @@ export const BatchFactoryModal: React.FC<BatchFactoryModalProps> = ({ open, base
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-      <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded border border-[#4a4a4a] bg-[#282828] shadow-2xl">
-        <div className="flex items-center justify-between border-b border-[#3d3d3d] bg-[#303030] px-4 py-2.5">
-          <div className="flex items-center gap-2">
-            <Users className="h-4 w-4 text-[#e87a24]" />
-            <h2 className="text-xs font-semibold text-white">Batch Character Crowd Factory</h2>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-white/[0.14] bg-[#121215] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-white text-black">
+              <Users className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="text-[13px] font-semibold text-white">Batch Character Crowd Factory</h2>
+              <p className="text-[10.5px] text-zinc-400">Generate procedural NPC crowds for Godot 4</p>
+            </div>
           </div>
-          <button onClick={onClose} className="rounded p-1 text-[#aaa] hover:bg-[#3d3d3d] hover:text-white">
+          <button
+            onClick={onClose}
+            className="rounded-xl p-1.5 text-zinc-400 transition hover:bg-white/[0.08] hover:text-white"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="space-y-3 overflow-y-auto p-4">
+        <div className="space-y-4 overflow-y-auto p-5">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="mb-1 block text-[11px] text-[#ccc]">Character Count (1–200)</label>
+              <label className="mb-1.5 block text-[11px] font-medium text-zinc-300">Character Count (1–200)</label>
               <input
                 type="number"
                 min={1}
                 max={200}
                 value={count}
                 onChange={(e) => setCount(Math.max(1, Math.min(200, Number(e.target.value) || 1)))}
-                className="w-full rounded border border-[#444] bg-[#1e1e1e] px-2 py-1 text-xs text-white outline-none focus:border-[#4772b3]"
+                className="w-full rounded-xl border border-white/[0.12] bg-[#09090b] px-3 py-2 text-xs text-white outline-none focus:border-white/50"
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-[#ccc]">Base Seed</label>
+              <label className="mb-1.5 block text-[11px] font-medium text-zinc-300">Base Seed</label>
               <input
                 type="number"
                 value={baseSeed}
                 onChange={(e) => setBaseSeed(Number(e.target.value) || 1)}
-                className="w-full rounded border border-[#444] bg-[#1e1e1e] px-2 py-1 text-xs text-white outline-none focus:border-[#4772b3]"
+                className="w-full rounded-xl border border-white/[0.12] bg-[#09090b] px-3 py-2 text-xs text-white outline-none focus:border-white/50"
               />
             </div>
           </div>
@@ -132,7 +146,7 @@ export const BatchFactoryModal: React.FC<BatchFactoryModalProps> = ({ open, base
             ]}
           />
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-3 gap-3 rounded-2xl border border-white/[0.08] bg-[#16161a] p-3.5">
             <SliderRow label="Gender Mix" value={genderRatio} leftHint="Fem" rightHint="Masc" onChange={setGenderRatio} />
             <SliderRow label="Min Age" value={ageMin} onChange={setAgeMin} />
             <SliderRow label="Max Age" value={ageMax} onChange={setAgeMax} />
@@ -146,22 +160,25 @@ export const BatchFactoryModal: React.FC<BatchFactoryModalProps> = ({ open, base
           />
 
           {status && (
-            <div className="flex items-center gap-2 rounded border border-[#4a4a4a] bg-[#1e1e1e] px-3 py-2 text-[11px] text-[#e6c896]">
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin text-[#e87a24]" /> : <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />}
+            <div className="flex items-center gap-2 rounded-xl border border-white/[0.12] bg-[#09090b] px-3.5 py-2.5 text-[11px] text-zinc-200">
+              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin text-white" /> : <CheckCircle2 className="h-3.5 w-3.5 text-white" />}
               <span>{status}</span>
             </div>
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[#3d3d3d] bg-[#2c2c2c] px-4 py-2.5">
-          <button onClick={onClose} className="rounded border border-[#4a4a4a] px-3 py-1.5 text-xs text-[#ccc] hover:bg-[#3a3a3a]">
+        <div className="flex items-center justify-end gap-2 border-t border-white/[0.08] bg-[#111114] px-5 py-3.5">
+          <button
+            onClick={onClose}
+            className="rounded-xl border border-white/[0.12] px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-white/[0.06] hover:text-white"
+          >
             Close
           </button>
           {window.manasDesktop?.isElectron && (
             <button
               disabled={busy}
               onClick={handleExportFolder}
-              className="flex items-center gap-1.5 rounded bg-[#4772b3] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#5b86c7] disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-xl border border-white/30 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20 disabled:opacity-50"
             >
               <FolderOutput className="h-3.5 w-3.5" /> Export to Godot Folder
             </button>
@@ -169,9 +186,9 @@ export const BatchFactoryModal: React.FC<BatchFactoryModalProps> = ({ open, base
           <button
             disabled={busy}
             onClick={handleDownloadZip}
-            className="flex items-center gap-1.5 rounded bg-[#e87a24] px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-[#f2964b] disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-xs font-semibold text-black hover:bg-zinc-200 disabled:opacity-50"
           >
-            <Download className="h-3.5 w-3.5" /> Generate & Download ZIP
+            <Download className="h-3.5 w-3.5" /> Generate &amp; Download ZIP
           </button>
         </div>
       </div>

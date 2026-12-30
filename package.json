@@ -1,7 +1,7 @@
 {
   "name": "manas",
   "productName": "Manas",
-  "version": "3.3.0",
+  "version": "4.0.0",
   "description": "Manas — Standalone procedural 3D human & Indian character studio for indie games and Godot 4",
   "main": "electron/main.cjs",
   "author": "Sudhanshu Jatav",

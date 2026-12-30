@@ -225,6 +225,29 @@ interface Viewport3DProps {
   clothColor?: string;
   clothResetToken?: number;
   clothBakeRef?: React.MutableRefObject<(() => ClothBakePayload | null) | null>;
+  selectedClothPieceId?: string | null;
+  onUpdateClothPiece3D?: (
+    pieceId: string,
+    patch: {
+      offsetX?: number;
+      offsetY?: number;
+      offsetZ?: number;
+      rotateX?: number;
+      rotateY?: number;
+      rotateZ?: number;
+      flipNormal?: boolean;
+    }
+  ) => void;
+  // Blender-style modal mouse Grab (G) & Rotate (R) trigger ref
+  modalTriggerRef?: React.MutableRefObject<((mode: 'grab' | 'rotate') => void) | null>;
+  modalActiveRef?: React.MutableRefObject<boolean>;
+}
+
+interface ModalTransformHudState {
+  mode: 'grab' | 'rotate';
+  targetLabel: string;
+  axis: 'FREE' | 'X' | 'Y' | 'Z';
+  readout: string;
 }
 
 export const Viewport3D: React.FC<Viewport3DProps> = ({
@@ -267,6 +290,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   clothColor = '#d97724',
   clothResetToken = 0,
   clothBakeRef,
+  selectedClothPieceId = null,
+  onUpdateClothPiece3D,
+  modalTriggerRef,
+  modalActiveRef,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -289,6 +316,23 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   // Zero-latency mutable drag buffer so React NEVER stalls 60 FPS gizmo dragging!
   const pendingDragPatchRef = useRef<Record<string, BonePose>>({});
 
+  // Blender-style modal Grab (G) / Rotate (R) + Axis Lock (X/Y/Z) live mouse transform state
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
+  const modalOpRef = useRef<{
+    mode: 'grab' | 'rotate';
+    axis: 'FREE' | 'X' | 'Y' | 'Z';
+    startX: number | null;
+    startY: number | null;
+    targetBoneId: string;
+    targetIKHandle: IKHandleId | null;
+    origBonePoses: Record<string, BonePose>;
+    origEuler: { rx: number; ry: number; rz: number };
+    origWorldPos: THREE.Vector3;
+    origHipsLocal: { tx: number; ty: number; tz: number };
+    lastPatch: Record<string, BonePose>;
+  } | null>(null);
+  const [modalHud, setModalHud] = useState<ModalTransformHudState | null>(null);
+
   // Live 3D Cloth Sewing refs
   const clothGroupRef = useRef<THREE.Group | null>(null);
   const clothMeshRef = useRef<THREE.Mesh | null>(null);
@@ -303,6 +347,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const clothGrabPlaneRef = useRef<THREE.Plane>(new THREE.Plane());
   const isGrabbingClothRef = useRef<boolean>(false);
   const [avatarMeshVersion, setAvatarMeshVersion] = useState(0);
+  const [clothTexVersion, setClothTexVersion] = useState(0);
 
   const [wireframe, setWireframe] = useState(false);
   const [solidClay, setSolidClay] = useState(false);
@@ -333,6 +378,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     onSelectIKHandle,
     onPoseModeChange,
     onGizmoModeChange,
+    onAxisLockChange,
     onPoseDragEnd,
   });
   stateRef.current = {
@@ -358,6 +404,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     onSelectIKHandle,
     onPoseModeChange,
     onGizmoModeChange,
+    onAxisLockChange,
     onPoseDragEnd,
   };
 
@@ -383,6 +430,315 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       }
     }
   };
+
+  // Blender-style Modal Grab (G) & Rotate (R) + Axis Lock (X/Y/Z) via direct 60 FPS mouse movement!
+  useEffect(() => {
+    const mapBoneToIK = (b: string): IKHandleId => {
+      if (b.startsWith('Left') && (b.includes('Arm') || b.includes('Hand') || b.includes('Shoulder'))) return 'IK_Hand_L';
+      if (b.startsWith('Right') && (b.includes('Arm') || b.includes('Hand') || b.includes('Shoulder'))) return 'IK_Hand_R';
+      if (b.startsWith('Left') && (b.includes('Leg') || b.includes('Foot'))) return 'IK_Foot_L';
+      if (b.startsWith('Right') && (b.includes('Leg') || b.includes('Foot'))) return 'IK_Foot_R';
+      return 'CTRL_COG';
+    };
+
+    const mapIKToBone = (h: IKHandleId): string => {
+      if (h === 'IK_Hand_L') return 'LeftUpperArm';
+      if (h === 'IK_Hand_R') return 'RightUpperArm';
+      if (h === 'IK_Foot_L') return 'LeftUpperLeg';
+      if (h === 'IK_Foot_R') return 'RightUpperLeg';
+      return 'Hips';
+    };
+
+    const applyModalAtPointer = (clientX: number, clientY: number, fine: boolean) => {
+      const op = modalOpRef.current;
+      const bmap = bonesMapRef.current;
+      const rpos = restPosMapRef.current;
+      const cam = cameraRef.current;
+      if (!op || !cam) return;
+
+      if (op.startX === null || op.startY === null) {
+        op.startX = clientX;
+        op.startY = clientY;
+      }
+      const scale = fine ? 0.22 : 1.0;
+      const dx = (clientX - op.startX) * scale;
+      const dy = (clientY - op.startY) * scale;
+
+      if (op.mode === 'rotate') {
+        const node = bmap[op.targetBoneId];
+        if (!node) return;
+        const degPerPx = 0.48;
+        let rx = op.origEuler.rx;
+        let ry = op.origEuler.ry;
+        let rz = op.origEuler.rz;
+        let readout = '';
+
+        if (op.axis === 'X') {
+          const delta = Math.round((dx - dy * 0.5) * degPerPx * 10) / 10;
+          rx = Math.round((op.origEuler.rx + delta) * 10) / 10;
+          readout = `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}°`;
+        } else if (op.axis === 'Y') {
+          const delta = Math.round(dx * degPerPx * 10) / 10;
+          ry = Math.round((op.origEuler.ry + delta) * 10) / 10;
+          readout = `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}°`;
+        } else if (op.axis === 'Z') {
+          const delta = Math.round((dx - dy * 0.4) * degPerPx * 10) / 10;
+          rz = Math.round((op.origEuler.rz + delta) * 10) / 10;
+          readout = `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}°`;
+        } else {
+          const dRy = Math.round(dx * degPerPx * 10) / 10;
+          const dRx = Math.round(dy * degPerPx * 10) / 10;
+          rx = Math.round((op.origEuler.rx + dRx) * 10) / 10;
+          ry = Math.round((op.origEuler.ry + dRy) * 10) / 10;
+          readout = `X:${dRx >= 0 ? '+' : ''}${dRx.toFixed(0)}° Y:${dRy >= 0 ? '+' : ''}${dRy.toFixed(0)}°`;
+        }
+
+        node.rotation.set(rx * DEG2RAD, ry * DEG2RAD, rz * DEG2RAD, 'XYZ');
+        node.updateMatrixWorld(true);
+        const curOrig = op.origBonePoses[op.targetBoneId] || { rx: 0, ry: 0, rz: 0 };
+        op.lastPatch = { [op.targetBoneId]: { ...curOrig, rx, ry, rz } };
+        setModalHud({
+          mode: 'rotate',
+          targetLabel: op.targetBoneId,
+          axis: op.axis,
+          readout,
+        });
+        return;
+      }
+
+      // GRAB (G) mode — direct camera-aligned or axis-locked 3D movement!
+      const hid = op.targetIKHandle || 'CTRL_COG';
+      const metersPerPx = 0.0028;
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion).normalize();
+      const up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion).normalize();
+      const deltaW = new THREE.Vector3();
+
+      if (op.axis === 'X') {
+        deltaW.set(dx * metersPerPx, 0, 0);
+      } else if (op.axis === 'Y') {
+        deltaW.set(0, -dy * metersPerPx, 0);
+      } else if (op.axis === 'Z') {
+        deltaW.set(0, 0, (dx - dy * 0.5) * metersPerPx);
+      } else {
+        deltaW.addScaledVector(right, dx * metersPerPx);
+        deltaW.addScaledVector(up, -dy * metersPerPx);
+      }
+
+      const targetW = op.origWorldPos.clone().add(deltaW);
+      if (ikGizmoDummyRef.current) ikGizmoDummyRef.current.position.copy(targetW);
+
+      if (hid === 'CTRL_COG') {
+        const hips = bmap['Hips'];
+        const rp = rpos['Hips'];
+        if (!hips || !rp) return;
+        const parentInv = hips.parent ? hips.parent.matrixWorld.clone().invert() : new THREE.Matrix4();
+        const localTarget = targetW.clone().applyMatrix4(parentInv);
+        hips.position.copy(localTarget);
+        hips.updateMatrixWorld(true);
+        const curOrig = op.origBonePoses['Hips'] || { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 };
+        op.lastPatch = {
+          Hips: {
+            ...curOrig,
+            tx: Math.round((localTarget.x - rp.x) * 1000) / 1000,
+            ty: Math.round((localTarget.y - rp.y) * 1000) / 1000,
+            tz: Math.round((localTarget.z - rp.z) * 1000) / 1000,
+          },
+        };
+      } else {
+        const chain = RIGIFY_IK_CHAINS.find((c) => c.id === hid);
+        if (!chain) return;
+        const uNode = bmap[chain.upperBone];
+        const lNode = bmap[chain.lowerBone];
+        const tNode = bmap[chain.tipBone];
+        if (!uNode || !lNode || !tNode) return;
+        const upperW = new THREE.Vector3();
+        uNode.getWorldPosition(upperW);
+        const poleW = upperW.clone().addScaledVector(chain.poleHintDir, 0.55);
+        const solved = solveTwoBoneIK(uNode, lNode, tNode, targetW, poleW);
+        uNode.rotation.set(solved.upperPose.rx * DEG2RAD, solved.upperPose.ry * DEG2RAD, solved.upperPose.rz * DEG2RAD, 'XYZ');
+        lNode.rotation.set(solved.lowerPose.rx * DEG2RAD, solved.lowerPose.ry * DEG2RAD, solved.lowerPose.rz * DEG2RAD, 'XYZ');
+        uNode.updateMatrixWorld(true);
+        op.lastPatch = {
+          [chain.upperBone]: solved.upperPose,
+          [chain.lowerBone]: solved.lowerPose,
+        };
+      }
+
+      const readout =
+        op.axis === 'X'
+          ? `ΔX ${(deltaW.x >= 0 ? '+' : '') + deltaW.x.toFixed(2)}m`
+          : op.axis === 'Y'
+            ? `ΔY ${(deltaW.y >= 0 ? '+' : '') + deltaW.y.toFixed(2)}m`
+            : op.axis === 'Z'
+              ? `ΔZ ${(deltaW.z >= 0 ? '+' : '') + deltaW.z.toFixed(2)}m`
+              : `Δ(${deltaW.x.toFixed(2)}, ${deltaW.y.toFixed(2)}, ${deltaW.z.toFixed(2)})m`;
+      setModalHud({
+        mode: 'grab',
+        targetLabel: hid,
+        axis: op.axis,
+        readout,
+      });
+    };
+
+    const endModalTransform = (confirm: boolean) => {
+      const op = modalOpRef.current;
+      if (!op) return;
+      modalOpRef.current = null;
+      if (modalActiveRef) modalActiveRef.current = false;
+      setModalHud(null);
+      if (controlsRef.current) controlsRef.current.enabled = true;
+
+      if (confirm) {
+        if (Object.keys(op.lastPatch).length > 0) {
+          stateRef.current.onBatchBonePoseChange(op.lastPatch);
+          stateRef.current.onPoseDragEnd?.(op.lastPatch);
+        }
+      } else {
+        // Restore exact pre-transform pose immediately!
+        applyPoseToBones(op.origBonePoses);
+        modelGroupRef.current?.updateMatrixWorld(true);
+      }
+    };
+
+    const startModalTransform = (mode: 'grab' | 'rotate') => {
+      const st = stateRef.current;
+      if (st.workspaceMode !== 'animation') return;
+      // If already in a modal transform, cancel previous cleanly before starting the new one
+      if (modalOpRef.current) endModalTransform(false);
+
+      st.onPoseModeChange(true);
+      const bmap = bonesMapRef.current;
+      const origBonePoses = JSON.parse(JSON.stringify(st.bonePoses || {})) as Record<string, BonePose>;
+      // Ensure live bone transforms match current pose before snapshotting
+      applyPoseToBones(origBonePoses);
+      modelGroupRef.current?.updateMatrixWorld(true);
+
+      let targetBoneId = st.selectedBone || 'RightUpperArm';
+      let targetIKHandle: IKHandleId | null = st.selectedIKHandle;
+
+      if (mode === 'grab') {
+        if (!targetIKHandle) {
+          targetIKHandle = mapBoneToIK(targetBoneId);
+          st.onSelectIKHandle(targetIKHandle);
+        }
+        st.onGizmoModeChange('translate');
+      } else {
+        if (targetIKHandle) {
+          targetBoneId = mapIKToBone(targetIKHandle);
+          st.onSelectBone(targetBoneId);
+          st.onSelectIKHandle(null);
+        }
+        targetIKHandle = null;
+        st.onGizmoModeChange('rotate');
+      }
+      st.onAxisLockChange?.('XYZ');
+
+      const bonePose = origBonePoses[targetBoneId] || { rx: 0, ry: 0, rz: 0 };
+      const origEuler = { rx: bonePose.rx || 0, ry: bonePose.ry || 0, rz: bonePose.rz || 0 };
+      const origWorldPos = new THREE.Vector3();
+      const ikTargetMap: Record<IKHandleId, string> = {
+        IK_Hand_L: 'LeftHand',
+        IK_Hand_R: 'RightHand',
+        IK_Foot_L: 'LeftFoot',
+        IK_Foot_R: 'RightFoot',
+        CTRL_COG: 'Hips',
+      };
+      const wNode = targetIKHandle ? bmap[ikTargetMap[targetIKHandle]] : bmap[targetBoneId];
+      if (wNode) wNode.getWorldPosition(origWorldPos);
+
+      const hipsOrig = origBonePoses['Hips'] || { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 };
+      const startPt = lastPointerPosRef.current;
+
+      modalOpRef.current = {
+        mode,
+        axis: 'FREE',
+        startX: startPt ? startPt.x : null,
+        startY: startPt ? startPt.y : null,
+        targetBoneId,
+        targetIKHandle,
+        origBonePoses,
+        origEuler,
+        origWorldPos,
+        origHipsLocal: { tx: hipsOrig.tx ?? 0, ty: hipsOrig.ty ?? 0, tz: hipsOrig.tz ?? 0 },
+        lastPatch: {},
+      };
+      if (modalActiveRef) modalActiveRef.current = true;
+      if (controlsRef.current) controlsRef.current.enabled = false;
+
+      setModalHud({
+        mode,
+        targetLabel: mode === 'grab' ? (targetIKHandle || 'CTRL_COG') : targetBoneId,
+        axis: 'FREE',
+        readout: mode === 'grab' ? 'Move mouse…' : '0.0°',
+      });
+    };
+
+    if (modalTriggerRef) {
+      modalTriggerRef.current = startModalTransform;
+    }
+
+    const onWinPointerMove = (e: PointerEvent) => {
+      lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
+      if (!modalOpRef.current) return;
+      applyModalAtPointer(e.clientX, e.clientY, e.shiftKey);
+    };
+
+    const onWinPointerDown = (e: PointerEvent) => {
+      if (!modalOpRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.button === 0) endModalTransform(true);
+      else if (e.button === 2) endModalTransform(false);
+    };
+
+    const onWinContextMenu = (e: MouseEvent) => {
+      if (!modalOpRef.current) return;
+      e.preventDefault();
+      endModalTransform(false);
+    };
+
+    const onWinKeyDown = (e: KeyboardEvent) => {
+      if (!modalOpRef.current) return;
+      const lower = e.key.toLowerCase();
+      if (lower === 'x' || lower === 'y' || lower === 'z') {
+        e.preventDefault();
+        e.stopPropagation();
+        const ax = lower.toUpperCase() as 'X' | 'Y' | 'Z';
+        const nextAx = modalOpRef.current.axis === ax ? 'FREE' : ax;
+        modalOpRef.current.axis = nextAx;
+        stateRef.current.onAxisLockChange?.(nextAx === 'FREE' ? 'XYZ' : nextAx);
+        // Reset bone to original before recalculating on the newly locked axis!
+        applyPoseToBones(modalOpRef.current.origBonePoses);
+        modelGroupRef.current?.updateMatrixWorld(true);
+        const lp = lastPointerPosRef.current;
+        if (lp) applyModalAtPointer(lp.x, lp.y, e.shiftKey);
+        else {
+          setModalHud((prev) => (prev ? { ...prev, axis: nextAx } : prev));
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        endModalTransform(false);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        endModalTransform(true);
+      }
+    };
+
+    window.addEventListener('pointermove', onWinPointerMove);
+    window.addEventListener('pointerdown', onWinPointerDown, true);
+    window.addEventListener('contextmenu', onWinContextMenu, true);
+    window.addEventListener('keydown', onWinKeyDown, true);
+    return () => {
+      window.removeEventListener('pointermove', onWinPointerMove);
+      window.removeEventListener('pointerdown', onWinPointerDown, true);
+      window.removeEventListener('contextmenu', onWinContextMenu, true);
+      window.removeEventListener('keydown', onWinKeyDown, true);
+      if (modalTriggerRef) modalTriggerRef.current = null;
+      if (modalActiveRef) modalActiveRef.current = false;
+    };
+  }, [modalTriggerRef, modalActiveRef]);
 
   const syncRigMarkers = () => {
     const overlay = rigOverlayGroupRef.current;
@@ -596,8 +952,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     if (!el) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#232528');
-    scene.fog = new THREE.Fog('#232528', 8.0, 20.0);
+    scene.background = new THREE.Color('#121215');
+    scene.fog = new THREE.Fog('#121215', 8.5, 22.0);
     sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(36, el.clientWidth / el.clientHeight, 0.05, 60);
@@ -1180,7 +1536,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           oy: p.offsetY,
           oz: p.offsetZ,
           wc: p.wrapCurvature,
+          rx: p.rotateX ?? 0,
           ry: p.rotateY,
+          rz: p.rotateZ ?? 0,
           fn: p.flipNormal,
           el: p.elasticEdges,
           il: p.internalLines?.map((l) => ({ id: l.id, k: l.kind, p: l.points })),
@@ -1195,6 +1553,15 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     ? JSON.stringify({
         f: clothPatternProject.fabric,
         c: clothColor,
+        tex: clothPatternProject.customTextureB64 ? clothPatternProject.customTextureB64.slice(0, 64) + ':' + clothPatternProject.customTextureB64.length : '',
+        ts: clothPatternProject.textureScale ?? 1,
+        trot: clothPatternProject.textureRotation ?? 0,
+        tox: clothPatternProject.textureOffsetX ?? 0,
+        toy: clothPatternProject.textureOffsetY ?? 0,
+        top: clothPatternProject.textureOpacity ?? 0.95,
+        tp: clothPatternProject.textilePattern ?? 'none',
+        ta: clothPatternProject.textileAccentColor ?? '#f2c94c',
+        v: clothTexVersion,
         tr: clothPatternProject.pieces.map((p) => ({
           id: p.id,
           col: p.color,
@@ -1314,8 +1681,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const sim = new LiveClothSimulator3D(built);
     clothSimRef.current = sim;
 
-    // 1. Bake live 2D UV Albedo (bindings, borders, topstitches, weave) + Tangent-Space Normal Map!
-    const bakedTex = bakePatternTextures(clothPatternProject, built.uvBounds, 512);
+    // 1. Bake live 2D UV Albedo (pre-bake custom texture, bindings, borders, topstitches, weave) + Tangent-Space Normal Map!
+    const bakedTex = bakePatternTextures(clothPatternProject, built.uvBounds, 512, () =>
+      setClothTexVersion((v) => v + 1)
+    );
     const albedoTex = new THREE.CanvasTexture(bakedTex.previewAlbedoCanvas);
     albedoTex.flipY = false;
     albedoTex.colorSpace = THREE.SRGBColorSpace;
@@ -1422,10 +1791,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     }
   }, [clothSimActive, clothResetToken, avatarMeshVersion, clothGeomKey]);
 
-  // Live update textures (bindings, topstitching, piece colors, fabric sheen) WITHOUT resetting draped folds!
+  // Live update textures (pre-bake UV images, bindings, topstitching, piece colors, fabric sheen) WITHOUT resetting draped folds!
   useEffect(() => {
     if (!clothMeshRef.current || !clothSimRef.current || !clothPatternProject) return;
-    const bakedTex = bakePatternTextures(clothPatternProject, clothSimRef.current.data.uvBounds, 512);
+    const bakedTex = bakePatternTextures(clothPatternProject, clothSimRef.current.data.uvBounds, 512, () =>
+      setClothTexVersion((v) => v + 1)
+    );
     const nextAlb = new THREE.CanvasTexture(bakedTex.previewAlbedoCanvas);
     nextAlb.flipY = false;
     nextAlb.colorSpace = THREE.SRGBColorSpace;
@@ -1521,7 +1892,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     if (clothThreadsRef.current) clothThreadsRef.current.visible = clothShowThreads;
   }, [clothShowThreads]);
 
-  // Expose full Tier-1 live baked payload (mesh + thickness + buttons + trim overlay + normal map)
+  // Expose full Tier-1 live baked payload (mesh + thickness + buttons + pre-bake UV texture + trim overlay + normal map)
   useEffect(() => {
     if (!clothBakeRef) return;
     clothBakeRef.current = () => {
@@ -1576,58 +1947,68 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     if (skeletonHelperRef.current) skeletonHelperRef.current.visible = showSkeleton;
   }, [showSkeleton]);
 
+  const activeClothPiece =
+    clothSimActive && clothPatternProject
+      ? clothPatternProject.pieces.find((p) => p.id === selectedClothPieceId) || clothPatternProject.pieces[0] || null
+      : null;
+
   return (
-    <div className="relative flex flex-1 flex-col overflow-hidden bg-[#232528]">
-      {/* Top Viewport Header Bar */}
-      <div className="z-10 flex h-8 shrink-0 items-center justify-between border-b border-[#383838] bg-[#2a2c30] px-2 text-[11px]">
-        <div className="flex items-center gap-1.5">
+    <div className="relative flex flex-1 flex-col overflow-hidden bg-[#121215]">
+      {/* Spacious Black & White Top Viewport Header Bar */}
+      <div className="z-10 flex h-10 shrink-0 items-center justify-between border-b border-white/[0.09] bg-[#111114] px-3 text-[11px]">
+        <div className="flex items-center gap-2">
           {workspaceMode === 'animation' ? (
             <>
-              <span className="rounded bg-[#0e7490]/30 px-2 py-0.5 text-[10px] font-semibold text-cyan-300">
-                Rigify IK/FK Viewport (Instant 60 FPS)
-              </span>
-              <div className="flex rounded border border-[#444] bg-[#1e1e1e] p-0.5 text-[10px]">
+              <div className="flex rounded-xl border border-white/[0.10] bg-[#09090b] p-0.5 text-[10.5px]">
                 <button
                   onClick={() => {
                     onPoseModeChange(true);
                     onGizmoModeChange('translate');
                     if (!selectedIKHandle) onSelectIKHandle('IK_Hand_R');
+                    modalTriggerRef?.current?.('grab');
                   }}
-                  className={`flex items-center gap-1 rounded px-2 py-0.5 ${
-                    selectedIKHandle && poseMode ? 'bg-cyan-600 text-white' : 'text-[#b5b5b5] hover:text-white'
+                  title="Press G then move mouse (X/Y/Z locks axis, Click confirms, Esc cancels)"
+                  className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+                    modalHud?.mode === 'grab' || (selectedIKHandle && poseMode)
+                      ? 'bg-white text-black font-semibold'
+                      : 'text-zinc-400 hover:text-white'
                   }`}
                 >
-                  <Move className="h-3 w-3" /> IK Move (G)
+                  <Move className="h-3 w-3" /> Grab (G)
                 </button>
                 <button
                   onClick={() => {
                     onPoseModeChange(true);
                     onSelectIKHandle(null);
                     onGizmoModeChange('rotate');
+                    modalTriggerRef?.current?.('rotate');
                   }}
-                  className={`flex items-center gap-1 rounded px-2 py-0.5 ${
-                    !selectedIKHandle && poseMode ? 'bg-[#e87a24] text-black font-semibold' : 'text-[#b5b5b5] hover:text-white'
+                  title="Press R then move mouse (X/Y/Z locks axis, Click confirms, Esc cancels)"
+                  className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+                    modalHud?.mode === 'rotate' || (!selectedIKHandle && poseMode)
+                      ? 'bg-white text-black font-semibold'
+                      : 'text-zinc-400 hover:text-white'
                   }`}
                 >
-                  <RefreshCw className="h-3 w-3" /> FK Rotate (R)
+                  <RefreshCw className="h-3 w-3" /> Rotate (R)
                 </button>
               </div>
-              <div className="flex items-center gap-0.5 rounded border border-[#444] bg-[#1e1e1e] p-0.5 text-[10px]">
+              <div className="flex items-center gap-0.5 rounded-xl border border-white/[0.10] bg-[#09090b] p-0.5 text-[10px]">
                 {(['XYZ', 'X', 'Y', 'Z'] as const).map((ax) => (
                   <button
                     key={ax}
                     onClick={() => onAxisLockChange?.(ax)}
                     title={`Axis Lock: ${ax} (Press X/Y/Z)`}
-                    className={`rounded px-1.5 py-0.5 font-mono font-semibold ${
+                    className={`rounded-lg px-2 py-0.5 font-mono font-semibold transition ${
                       axisLock === ax
                         ? ax === 'X'
-                          ? 'bg-rose-600 text-white'
+                          ? 'bg-rose-500 text-white'
                           : ax === 'Y'
-                            ? 'bg-emerald-600 text-white'
+                            ? 'bg-emerald-500 text-black'
                             : ax === 'Z'
-                              ? 'bg-sky-600 text-white'
-                              : 'bg-[#4a4f5a] text-white'
-                        : 'text-[#9aa0ac] hover:text-white'
+                              ? 'bg-sky-500 text-black'
+                              : 'bg-white text-black'
+                        : 'text-zinc-400 hover:text-white'
                     }`}
                   >
                     {ax}
@@ -1636,10 +2017,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
               </div>
               <button
                 onClick={() => setShowRigWidgets((v) => !v)}
-                className={`rounded border px-2 py-0.5 text-[10px] ${
+                className={`rounded-xl border px-2.5 py-1 text-[10px] font-medium transition ${
                   showRigWidgets
-                    ? 'border-cyan-500/60 bg-cyan-900/40 text-cyan-200'
-                    : 'border-[#444] bg-[#222] text-[#999]'
+                    ? 'border-white/40 bg-white/10 text-white'
+                    : 'border-white/[0.08] bg-[#09090b] text-zinc-400'
                 }`}
               >
                 {showRigWidgets ? 'Handles On' : 'Handles Off'}
@@ -1647,26 +2028,26 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             </>
           ) : (
             <>
-              <div className="flex rounded border border-[#444] bg-[#1e1e1e] p-0.5 text-[10px]">
+              <div className="flex rounded-xl border border-white/[0.10] bg-[#09090b] p-0.5 text-[10.5px]">
                 {(['stylized_lowpoly', 'semi_realistic_midpoly', 'high_detail'] as StyleMode[]).map((m) => (
                   <button
                     key={m}
                     onClick={() => onStyleModeChange(m)}
-                    className={`rounded px-2 py-0.5 ${
-                      styleMode === m ? 'bg-[#4772b3] font-medium text-white' : 'text-[#aaa] hover:text-white'
+                    className={`rounded-lg px-2.5 py-1 font-medium transition ${
+                      styleMode === m ? 'bg-white font-semibold text-black' : 'text-zinc-400 hover:text-white'
                     }`}
                   >
                     {m === 'stylized_lowpoly' ? 'Low-Poly' : m === 'semi_realistic_midpoly' ? 'Mid-Poly' : 'High-Poly'}
                   </button>
                 ))}
               </div>
-              <div className="flex rounded border border-[#444] bg-[#1e1e1e] p-0.5 text-[10px]">
+              <div className="flex rounded-xl border border-white/[0.10] bg-[#09090b] p-0.5 text-[10.5px]">
                 {(['smooth', 'flat_faceted'] as ShadingMode[]).map((s) => (
                   <button
                     key={s}
                     onClick={() => onShadingModeChange(s)}
-                    className={`rounded px-2 py-0.5 ${
-                      shadingMode === s ? 'bg-[#5a5a5a] text-white' : 'text-[#999] hover:text-white'
+                    className={`rounded-lg px-2.5 py-1 font-medium transition ${
+                      shadingMode === s ? 'bg-white font-semibold text-black' : 'text-zinc-400 hover:text-white'
                     }`}
                   >
                     {s === 'smooth' ? 'Smooth' : 'Faceted'}
@@ -1678,66 +2059,175 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         </div>
 
         {/* Camera Views & Overlays */}
-        <div className="flex items-center gap-1">
-          <div className="flex items-center gap-0.5 rounded border border-[#3f3f3f] bg-[#1f2023] px-1 py-0.5 text-[10px] text-[#bbb]">
-            <Camera className="mr-0.5 h-3 w-3 text-[#888]" />
-            <button onClick={() => setCameraPreset([0.35, 1.0, 3.45], [0, 0.9, 0])} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Full</button>
-            <button onClick={() => setCameraPreset([0, 1.50, 0.85], [0, 1.47, 0])} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Face</button>
-            <button onClick={focusHandsCamera} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Hands</button>
-            <button onClick={() => setCameraPreset([0.32, 0.24, 0.98], [0, 0.14, 0.04])} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Shoes</button>
-            <button onClick={() => setCameraPreset([2.6, 1.0, 0.2], [0, 0.9, 0])} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Side</button>
-            <button onClick={() => setCameraPreset([0, 1.05, -3.2], [0, 0.9, 0])} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Back</button>
+        <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-0.5 rounded-xl border border-white/[0.10] bg-[#09090b] px-1.5 py-0.5 text-[10px] text-zinc-300">
+            <Camera className="mr-0.5 h-3 w-3 text-zinc-500" />
+            <button onClick={() => setCameraPreset([0.35, 1.0, 3.45], [0, 0.9, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Full</button>
+            <button onClick={() => setCameraPreset([0, 1.50, 0.85], [0, 1.47, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Face</button>
+            <button onClick={focusHandsCamera} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Hands</button>
+            <button onClick={() => setCameraPreset([0.32, 0.24, 0.98], [0, 0.14, 0.04])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Shoes</button>
+            <button onClick={() => setCameraPreset([2.6, 1.0, 0.2], [0, 0.9, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Side</button>
+            <button onClick={() => setCameraPreset([0, 1.05, -3.2], [0, 0.9, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Back</button>
           </div>
 
-          <button onClick={() => setWireframe((w) => !w)} title="Wireframe (Z)" className={`rounded p-1 ${wireframe ? 'bg-[#4772b3] text-white' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}>
+          <button onClick={() => setWireframe((w) => !w)} title="Wireframe (Z)" className={`rounded-xl p-1.5 transition ${wireframe ? 'bg-white text-black' : 'text-zinc-400 hover:bg-white/[0.08] hover:text-white'}`}>
             <Grid className="h-3.5 w-3.5" />
           </button>
-          <button onClick={() => setSolidClay((c) => !c)} title="Clay Shading" className={`rounded p-1 ${solidClay ? 'bg-[#4772b3] text-white' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}>
+          <button onClick={() => setSolidClay((c) => !c)} title="Clay Shading" className={`rounded-xl p-1.5 transition ${solidClay ? 'bg-white text-black' : 'text-zinc-400 hover:bg-white/[0.08] hover:text-white'}`}>
             <Box className="h-3.5 w-3.5" />
           </button>
-          <button onClick={() => setShowSkeleton((s) => !s)} title="Skeleton" className={`rounded p-1 ${showSkeleton ? 'bg-[#e87a24] text-black' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}>
+          <button onClick={() => setShowSkeleton((s) => !s)} title="Skeleton" className={`rounded-xl p-1.5 transition ${showSkeleton ? 'bg-white text-black' : 'text-zinc-400 hover:bg-white/[0.08] hover:text-white'}`}>
             <Bone className="h-3.5 w-3.5" />
           </button>
-          <button onClick={() => setAutoRotate((r) => !r)} title="Turntable" className={`rounded p-1 ${autoRotate ? 'bg-[#4772b3] text-white' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}>
+          <button onClick={() => setAutoRotate((r) => !r)} title="Turntable" className={`rounded-xl p-1.5 transition ${autoRotate ? 'bg-white text-black' : 'text-zinc-400 hover:bg-white/[0.08] hover:text-white'}`}>
             <RotateCw className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
 
       {/* 3D Canvas */}
-      <div ref={containerRef} className="relative flex-1 cursor-grab active:cursor-grabbing" />
+      <div
+        ref={containerRef}
+        className={`relative flex-1 ${modalHud ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'}`}
+      />
 
-      {/* Top-Left HUD */}
-      <div className="pointer-events-none absolute left-2.5 top-10 flex flex-col gap-0.5 rounded bg-[#18191c]/80 px-2.5 py-1.5 font-mono text-[10px] text-[#c8ccd2] backdrop-blur-sm">
-        <div className="flex items-center gap-1.5 text-[10px] font-semibold text-[#e6e9ee]">
-          <Layers className="h-3 w-3 text-[#e87a24]" />
+      {/* Active Blender-Style Modal Transform HUD Banner */}
+      {modalHud && (
+        <div
+          data-testid="modal-transform-hud"
+          className="pointer-events-none absolute left-1/2 top-12 z-30 flex max-w-[94%] -translate-x-1/2 items-center gap-2.5 whitespace-nowrap rounded-2xl border border-white/40 bg-[#09090b]/95 px-4 py-2 text-[11px] text-white shadow-2xl backdrop-blur-xl"
+        >
+          <span className="shrink-0 whitespace-nowrap rounded-lg bg-white px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-black">
+            {modalHud.mode === 'grab' ? 'GRAB (G)' : 'ROTATE (R)'}
+          </span>
+          <span className="shrink-0 font-semibold">{modalHud.targetLabel}</span>
+          <span
+            className={`shrink-0 whitespace-nowrap rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+              modalHud.axis === 'X'
+                ? 'bg-rose-500 text-white'
+                : modalHud.axis === 'Y'
+                  ? 'bg-emerald-500 text-black'
+                  : modalHud.axis === 'Z'
+                    ? 'bg-sky-500 text-black'
+                    : 'bg-white/15 text-zinc-200'
+            }`}
+          >
+            Axis: {modalHud.axis}
+          </span>
+          <span className="shrink-0 font-mono text-zinc-200">{modalHud.readout}</span>
+          <span className="hidden text-[10px] text-zinc-400 xl:inline">
+            X/Y/Z Lock · Shift Fine · Click Confirm · Esc Cancel
+          </span>
+        </div>
+      )}
+
+      {/* 3D Cloth Shape Quick Rotate & Placement Overlay (visible in Pattern Studio when paused) */}
+      {clothSimActive && !clothSimRunning && activeClothPiece && onUpdateClothPiece3D && (
+        <div className="pointer-events-auto absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-2xl border border-white/[0.14] bg-[#0e0e11]/92 px-3 py-1.5 text-[10px] text-zinc-200 shadow-2xl backdrop-blur-xl">
+          <span className="font-semibold text-white">{activeClothPiece.name}</span>
+          <span className="h-3 w-px bg-white/[0.12]" />
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateClothPiece3D(activeClothPiece.id, {
+                rotateX: (activeClothPiece.rotateX ?? 0) - 15,
+              })
+            }
+            className="rounded-lg bg-white/[0.08] px-1.5 py-0.5 hover:bg-white hover:text-black"
+          >
+            Tilt X -15°
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateClothPiece3D(activeClothPiece.id, {
+                rotateX: (activeClothPiece.rotateX ?? 0) + 15,
+              })
+            }
+            className="rounded-lg bg-white/[0.08] px-1.5 py-0.5 hover:bg-white hover:text-black"
+          >
+            +15°
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateClothPiece3D(activeClothPiece.id, {
+                rotateY: (activeClothPiece.rotateY ?? 0) - 15,
+              })
+            }
+            className="rounded-lg bg-white/[0.08] px-1.5 py-0.5 hover:bg-white hover:text-black"
+          >
+            Yaw Y -15°
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateClothPiece3D(activeClothPiece.id, {
+                rotateY: (activeClothPiece.rotateY ?? 0) + 15,
+              })
+            }
+            className="rounded-lg bg-white/[0.08] px-1.5 py-0.5 hover:bg-white hover:text-black"
+          >
+            +15°
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateClothPiece3D(activeClothPiece.id, {
+                rotateZ: (activeClothPiece.rotateZ ?? 0) + 15,
+              })
+            }
+            className="rounded-lg bg-white/[0.08] px-1.5 py-0.5 hover:bg-white hover:text-black"
+          >
+            Roll Z +15°
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateClothPiece3D(activeClothPiece.id, {
+                rotateX: 0,
+                rotateY: 0,
+                rotateZ: 0,
+              })
+            }
+            className="rounded-lg border border-white/[0.15] px-1.5 py-0.5 text-zinc-400 hover:bg-white hover:text-black"
+          >
+            0°
+          </button>
+        </div>
+      )}
+
+      {/* Top-Left Monochrome HUD Card */}
+      <div className="pointer-events-none absolute left-3 top-12 flex flex-col gap-0.5 rounded-2xl border border-white/[0.09] bg-[#0e0e11]/85 px-3 py-2 font-mono text-[10px] text-zinc-400 backdrop-blur-md">
+        <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-white">
+          <Layers className="h-3 w-3 text-white" />
           {workspaceMode === 'animation'
             ? poseMode
               ? selectedIKHandle
-                ? `IK Handle: ${selectedIKHandle}${axisLock !== 'XYZ' ? ` [${axisLock}]` : ''}`
-                : `FK Bone: ${selectedBone}${axisLock !== 'XYZ' ? ` [${axisLock}]` : ''}`
-              : `Playback: ${activeClip}`
+                ? `IK: ${selectedIKHandle}${axisLock !== 'XYZ' ? ` [${axisLock}]` : ''}`
+                : `FK: ${selectedBone}${axisLock !== 'XYZ' ? ` [${axisLock}]` : ''}`
+              : `Clip: ${activeClip}`
             : workspaceMode === 'wardrobe'
-              ? 'Wardrobe Studio (Physics Sewing)'
+              ? 'Cloth & Wardrobe Studio'
               : workspaceMode === 'hair'
-                ? 'Hair Studio (Modular Sculpt)'
+                ? 'Hair Studio'
                 : 'Character Studio'}
         </div>
         {stats && (
           <>
-            <div>Tris: {stats.triangles.toLocaleString()} | Verts: {stats.vertices.toLocaleString()}</div>
+            <div>Tris: {stats.triangles.toLocaleString()} · Verts: {stats.vertices.toLocaleString()}</div>
             <div>
               Bones: {stats.bones}
-              {stats.ik_helper_bones ? ` (+${stats.ik_helper_bones} IK)` : ''} | Height: {stats.height_m.toFixed(2)}m
+              {stats.ik_helper_bones ? ` (+${stats.ik_helper_bones} IK)` : ''} · {stats.height_m.toFixed(2)}m
             </div>
           </>
         )}
       </div>
 
       {loading && (
-        <div className="pointer-events-none absolute right-3 top-10 flex items-center gap-1.5 rounded border border-[#4772b3]/60 bg-[#1c2330]/90 px-2.5 py-1 text-[11px] text-[#cfe0ff]">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-[#6fa1f2]" />
-          Updating 3D Mesh...
+        <div className="pointer-events-none absolute right-3 top-12 flex items-center gap-1.5 rounded-2xl border border-white/[0.14] bg-[#0e0e11]/92 px-3 py-1.5 text-[11px] font-medium text-white shadow-xl backdrop-blur-md">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-white" />
+          Updating 3D Mesh…
         </div>
       )}
     </div>

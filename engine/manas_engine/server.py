@@ -392,22 +392,23 @@ def preview_glb(spec: CharacterSpec):
 class ExportDiskRequest(BaseModel):
     spec: CharacterSpec
     output_dir: str
+    custom_filename: Optional[str] = None
 
 
 @app.post("/api/export/disk")
 def export_to_disk(req: ExportDiskRequest):
     assets = load_assets()
     out_dir = pathlib.Path(req.output_dir).expanduser().resolve()
-    res = export_character_package(req.spec, out_dir, assets=assets)
+    res = export_character_package(req.spec, out_dir, assets=assets, custom_filename=req.custom_filename)
     return res
 
 
 @app.post("/api/export/download")
-def export_download(spec: CharacterSpec):
+def export_download(spec: CharacterSpec, filename: Optional[str] = None):
     assets = load_assets()
     with tempfile.TemporaryDirectory(prefix="manas_exp_") as tmp:
         out_dir = pathlib.Path(tmp)
-        res = export_character_package(spec, out_dir, assets=assets)
+        res = export_character_package(spec, out_dir, assets=assets, custom_filename=filename)
         glb_files = [pathlib.Path(f) for f in res["files"] if f.endswith(".glb")]
 
         if len(glb_files) == 1 and not spec.export.generate_lods and spec.export.animation_export_mode == "embedded":
@@ -430,7 +431,10 @@ def export_download(spec: CharacterSpec):
             godot_gd = pathlib.Path(__file__).resolve().parents[2] / "godot_addon" / "manas_character_controller.gd"
             if godot_gd.exists():
                 zf.write(godot_gd, arcname="manas_character_controller.gd")
-        safe_name = _safe_slug(spec.name)
+        raw_stem = (filename or spec.name or "Manas_Character").strip()
+        if raw_stem.lower().endswith(".glb"):
+            raw_stem = raw_stem[:-4]
+        safe_name = _safe_slug(raw_stem)
         return Response(
             content=bio.getvalue(),
             media_type="application/zip",

@@ -195,15 +195,15 @@ export const UVPatternCanvas: React.FC<UVPatternCanvasProps> = ({
   const uvScale = textile.custom_texture_scale ?? 1.0;
 
   return (
-    <div className="space-y-2 rounded border border-[#3c414d] bg-[#1c1e23] p-2">
+    <div className="space-y-2 rounded border border-white/[0.10] bg-[#1c1e23] p-2">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-1">
-        <div className="flex rounded border border-[#444] bg-[#15171b] p-0.5 text-[10px]">
+        <div className="flex rounded border border-white/[0.12] bg-[#15171b] p-0.5 text-[10px]">
           <button
             type="button"
             onClick={() => setTool('brush')}
             className={`flex items-center gap-1 rounded px-2 py-0.5 ${
-              tool === 'brush' ? 'bg-[#e87a24] font-semibold text-black' : 'text-[#bbb] hover:text-white'
+              tool === 'brush' ? 'bg-white font-semibold text-black' : 'text-[#bbb] hover:text-white'
             }`}
           >
             <Brush className="h-3 w-3" /> Paint
@@ -212,7 +212,7 @@ export const UVPatternCanvas: React.FC<UVPatternCanvasProps> = ({
             type="button"
             onClick={() => setTool('eraser')}
             className={`flex items-center gap-1 rounded px-2 py-0.5 ${
-              tool === 'eraser' ? 'bg-[#4772b3] font-semibold text-white' : 'text-[#bbb] hover:text-white'
+              tool === 'eraser' ? 'bg-white text-black font-semibold ' : 'text-[#bbb] hover:text-white'
             }`}
           >
             <Eraser className="h-3 w-3" /> Erase
@@ -221,7 +221,7 @@ export const UVPatternCanvas: React.FC<UVPatternCanvasProps> = ({
             type="button"
             onClick={() => setTool('decal')}
             className={`flex items-center gap-1 rounded px-2 py-0.5 ${
-              tool === 'decal' ? 'bg-emerald-600 font-semibold text-white' : 'text-[#bbb] hover:text-white'
+              tool === 'decal' ? 'bg-white text-black font-semibold ' : 'text-[#bbb] hover:text-white'
             }`}
           >
             <Move className="h-3 w-3" /> Drag Decals
@@ -234,7 +234,7 @@ export const UVPatternCanvas: React.FC<UVPatternCanvasProps> = ({
             value={brushColor}
             onChange={(e) => setBrushColor(e.target.value)}
             title="Brush Color"
-            className="h-5 w-6 cursor-pointer rounded border border-[#4a4a4a] bg-[#222]"
+            className="h-5 w-6 cursor-pointer rounded border border-white/[0.12] bg-[#222]"
           />
           <button
             type="button"
@@ -242,8 +242,8 @@ export const UVPatternCanvas: React.FC<UVPatternCanvasProps> = ({
             title="X-Mirror Paint Symmetry"
             className={`flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[9px] ${
               mirrorX
-                ? 'border-cyan-400 bg-cyan-950/60 text-cyan-200'
-                : 'border-[#444] bg-[#23252a] text-[#aaa]'
+                ? 'border-white bg-white text-black text-cyan-200'
+                : 'border-white/[0.12] bg-[#23252a] text-[#aaa]'
             }`}
           >
             <FlipHorizontal2 className="h-3 w-3" /> Sym
@@ -252,7 +252,7 @@ export const UVPatternCanvas: React.FC<UVPatternCanvasProps> = ({
             type="button"
             onClick={handleClearPaint}
             title="Clear 2D UV Paint"
-            className="rounded border border-[#444] bg-[#23252a] p-1 text-rose-400 hover:bg-rose-950/50"
+            className="rounded border border-white/[0.12] bg-[#23252a] p-1 text-rose-400 hover:bg-rose-950/50"
           >
             <Trash2 className="h-3 w-3" />
           </button>
@@ -261,7 +261,7 @@ export const UVPatternCanvas: React.FC<UVPatternCanvasProps> = ({
 
       {/* Interactive 2D UV Map & Sewing Pattern Viewport */}
       <div
-        className="relative mx-auto aspect-square w-full max-w-[260px] overflow-hidden rounded border border-[#464b57] select-none"
+        className="relative mx-auto aspect-square w-full max-w-[260px] overflow-hidden rounded border border-white/[0.12] select-none"
         style={{ backgroundColor: textile.primary_color || '#334155' }}
       >
         {/* Custom Texture Preview Layer */}
@@ -362,7 +362,7 @@ export const UVPatternCanvas: React.FC<UVPatternCanvasProps> = ({
       )}
 
       {/* UV Unwrap Transform Controls */}
-      <details className="rounded border border-[#323640] bg-[#16181c] p-2">
+      <details className="rounded border border-white/[0.10] bg-[#16181c] p-2">
         <summary className="cursor-pointer text-[10px] font-medium text-[#b8c4d9]">
           UV Transform Controls (Offset, Rotation, Mirror)
         </summary>
@@ -374,7 +374,7 @@ export const UVPatternCanvas: React.FC<UVPatternCanvasProps> = ({
           <button
             type="button"
             onClick={() => onChange({ uv_offset_x: 0, uv_offset_y: 0, uv_rotation_deg: 0, uv_mirror_x: false })}
-            className="flex w-full items-center justify-center gap-1 rounded border border-[#444] bg-[#24272d] py-1 text-[10px] text-[#ccc] hover:text-white"
+            className="flex w-full items-center justify-center gap-1 rounded border border-white/[0.12] bg-[#24272d] py-1 text-[10px] text-[#ccc] hover:text-white"
           >
             <RotateCcw className="h-3 w-3" /> Reset UV Transform
           </button>

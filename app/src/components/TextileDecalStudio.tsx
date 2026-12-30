@@ -119,7 +119,7 @@ export const TextileDecalStudio: React.FC<TextileDecalStudioProps> = ({
   return (
     <div className="space-y-3">
       {/* Procedural Base Pattern & Colors */}
-      <div className="space-y-2 rounded border border-[#3a3c42] bg-[#24262a] p-2.5">
+      <div className="space-y-2 rounded border border-white/[0.10] bg-[#24262a] p-2.5">
         <div className="text-[10px] font-semibold uppercase tracking-wider text-[#9ea4ae]">
           {label} Base Fabric
         </div>
@@ -170,7 +170,7 @@ export const TextileDecalStudio: React.FC<TextileDecalStudioProps> = ({
       </div>
 
       {/* Custom Fabric Texture Upload */}
-      <div className="space-y-2 rounded border border-[#3a3c42] bg-[#24262a] p-2.5">
+      <div className="space-y-2 rounded border border-white/[0.10] bg-[#24262a] p-2.5">
         <div className="flex items-center justify-between">
           <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#9ea4ae]">
             <ImagePlus className="h-3.5 w-3.5 text-sky-400" /> Custom Fabric Texture
@@ -185,7 +185,7 @@ export const TextileDecalStudio: React.FC<TextileDecalStudioProps> = ({
           )}
         </div>
 
-        <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded border border-dashed border-[#4d5360] bg-[#1d1f23] py-2 text-[11px] text-[#cfd5de] hover:border-sky-400 hover:text-white">
+        <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded border border-dashed border-white/[0.12] bg-[#09090b] py-2 text-[11px] text-[#cfd5de] hover:border-sky-400 hover:text-white">
           <Upload className="h-3.5 w-3.5 text-sky-400" />
           {textile.custom_texture_b64 ? 'Replace Fabric Image (PNG/JPG)' : 'Upload Custom Texture (PNG/JPG)'}
           <input type="file" accept="image/*" onChange={handleUploadTexture} className="hidden" />
@@ -214,10 +214,10 @@ export const TextileDecalStudio: React.FC<TextileDecalStudioProps> = ({
       </div>
 
       {/* Clip Art & Sticker Decal Layers */}
-      <div className="space-y-2 rounded border border-[#3a3c42] bg-[#24262a] p-2.5">
+      <div className="space-y-2 rounded border border-white/[0.10] bg-[#24262a] p-2.5">
         <div className="flex items-center justify-between">
           <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#9ea4ae]">
-            <Sticker className="h-3.5 w-3.5 text-[#e87a24]" /> Clip Art & Graphic Decals ({decals.length})
+            <Sticker className="h-3.5 w-3.5 text-white" /> Clip Art & Graphic Decals ({decals.length})
           </span>
         </div>
 
@@ -225,7 +225,7 @@ export const TextileDecalStudio: React.FC<TextileDecalStudioProps> = ({
           <select
             value={selectedClipart}
             onChange={(e) => setSelectedClipart(e.target.value)}
-            className="flex-1 rounded border border-[#4a4d55] bg-[#1a1c1f] px-2 py-1 text-[11px] text-[#eee] outline-none"
+            className="flex-1 rounded border border-white/[0.12] bg-[#1a1c1f] px-2 py-1 text-[11px] text-[#eee] outline-none"
           >
             {cliparts.map((c) => (
               <option key={c.id} value={c.id}>
@@ -235,19 +235,19 @@ export const TextileDecalStudio: React.FC<TextileDecalStudioProps> = ({
           </select>
           <button
             onClick={handleAddBuiltInClipart}
-            className="flex items-center gap-1 rounded bg-[#e87a24] px-2.5 py-1 text-[10px] font-semibold text-black hover:bg-[#f2964b]"
+            className="flex items-center gap-1 rounded bg-white px-2.5 py-1 text-[10px] font-semibold text-black hover:bg-zinc-200"
           >
             <Sparkles className="h-3 w-3" /> Stamp
           </button>
         </div>
 
-        <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded border border-dashed border-[#4d5360] bg-[#1d1f23] py-1.5 text-[10px] text-[#cfd5de] hover:border-[#e87a24] hover:text-white">
-          <Upload className="h-3 w-3 text-[#e87a24]" /> Upload Custom PNG Logo / Clip Art
+        <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded border border-dashed border-white/[0.12] bg-[#09090b] py-1.5 text-[10px] text-[#cfd5de] hover:border-white hover:text-white">
+          <Upload className="h-3 w-3 text-white" /> Upload Custom PNG Logo / Clip Art
           <input type="file" accept="image/*" onChange={handleUploadSticker} className="hidden" />
         </label>
 
         {decals.map((d, idx) => (
-          <div key={d.id} className="space-y-1.5 rounded border border-[#3e4148] bg-[#1d1f23] p-2">
+          <div key={d.id} className="space-y-1.5 rounded border border-white/[0.10] bg-[#09090b] p-2">
             <div className="flex items-center justify-between text-[10px] font-medium text-[#e0e4eb]">
               <span>
                 #{idx + 1}{' '}

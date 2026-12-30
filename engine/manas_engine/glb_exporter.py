@@ -620,7 +620,12 @@ def export_glb_bytes(
     return b"".join(doc.save_to_bytes())
 
 
-def export_character_package(spec: CharacterSpec, output_dir: pathlib.Path, assets: Optional[ManasAssets] = None) -> dict:
+def export_character_package(
+    spec: CharacterSpec,
+    output_dir: pathlib.Path,
+    assets: Optional[ManasAssets] = None,
+    custom_filename: Optional[str] = None,
+) -> dict:
     """
     Export full Godot-ready package to disk respecting all 'give both' options:
     - Baked single-mesh AND/OR modular parts
@@ -629,7 +634,12 @@ def export_character_package(spec: CharacterSpec, output_dir: pathlib.Path, asse
     - Metadata JSON manifest
     """
     output_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = "".join(c if (c.isalnum() or c in "_-") else "_" for c in spec.name).strip("_") or "Manas_Character"
+    raw_name = (custom_filename or spec.name or "Manas_Character").strip()
+    if raw_name.lower().endswith(".glb"):
+        raw_name = raw_name[:-4]
+    elif raw_name.lower().endswith(".zip"):
+        raw_name = raw_name[:-4]
+    safe_name = "".join(c if (c.isalnum() or c in "_- ") else "_" for c in raw_name).strip(" _.") or "Manas_Character"
     exported_files: List[str] = []
 
     modes = ["baked_single", "modular_parts"] if spec.export.export_mode == "both" else [spec.export.export_mode]

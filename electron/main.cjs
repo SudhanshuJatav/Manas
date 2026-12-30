@@ -157,16 +157,15 @@ const SPLASH_HTML = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctyp
 <head><meta charset="utf-8"><title>Manas</title>
 <style>
   body { margin:0; height:100vh; display:flex; align-items:center; justify-content:center;
-    background:#0c0e13; color:#f1f5f9; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; }
-  .box { text-align:center; }
-  .badge { width:64px; height:64px; margin:0 auto 18px; border-radius:16px;
-    background:linear-gradient(135deg,#f2b84b,#e87a24); color:#0c0e13;
-    font-size:32px; font-weight:800; display:flex; align-items:center; justify-content:center;
-    box-shadow:0 12px 32px rgba(232,122,36,.35); }
-  h1 { margin:0 0 6px; font-size:20px; letter-spacing:2px; }
-  p { margin:0; font-size:13px; color:#94a3b8; }
+    background:#09090b; color:#fafafa; font-family:-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',sans-serif; }
+  .card { text-align:center; padding:40px 48px; border-radius:24px; background:#141417; border:1px solid rgba(255,255,255,0.10); box-shadow:0 24px 64px rgba(0,0,0,0.65); }
+  .badge { width:68px; height:68px; margin:0 auto 20px; border-radius:18px;
+    background:#ffffff; color:#09090b; font-size:34px; font-weight:800;
+    display:flex; align-items:center; justify-content:center; letter-spacing:-1px; }
+  h1 { margin:0 0 8px; font-size:20px; letter-spacing:3px; font-weight:700; color:#ffffff; }
+  p { margin:0; font-size:13px; color:#a1a1aa; }
 </style></head>
-<body><div class="box"><div class="badge">M</div><h1>MANAS</h1><p>Starting 3D character engine & loading CC0 morph targets...</p></div></body>
+<body><div class="card"><div class="badge">M</div><h1>MANAS</h1><p>Starting 3D character engine &amp; loading assets…</p></div></body>
 </html>`)}`;
 
 async function createWindow() {
@@ -177,7 +176,7 @@ async function createWindow() {
     minWidth: 1120,
     minHeight: 720,
     title: 'Manas — Procedural 3D Character Studio for Godot 4',
-    backgroundColor: '#0c0e13',
+    backgroundColor: '#09090b',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -216,6 +215,27 @@ ipcMain.handle('manas:pickDirectory', async (_evt, title) => {
   });
   if (res.canceled || !res.filePaths.length) return null;
   return res.filePaths[0];
+});
+
+ipcMain.handle('manas:pickSaveFile', async (_evt, defaultFilename, title) => {
+  const safeDefault = (defaultFilename || 'Manas_Character.glb').endsWith('.glb')
+    ? (defaultFilename || 'Manas_Character.glb')
+    : `${defaultFilename || 'Manas_Character'}.glb`;
+  const res = await dialog.showSaveDialog(mainWindow, {
+    title: title || 'Save Character as .GLB',
+    defaultPath: safeDefault,
+    filters: [
+      { name: 'glTF Binary (.glb)', extensions: ['glb'] },
+      { name: 'All Files', extensions: ['*'] },
+    ],
+  });
+  if (res.canceled || !res.filePath) return null;
+  const parsed = path.parse(res.filePath);
+  return {
+    filePath: res.filePath,
+    dir: parsed.dir,
+    baseName: parsed.name,
+  };
 });
 
 ipcMain.handle('manas:openFolder', async (_evt, folderPath) => {

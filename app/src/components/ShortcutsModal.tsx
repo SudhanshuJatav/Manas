@@ -8,14 +8,16 @@ interface ShortcutsModalProps {
 
 const GROUPS = [
   {
-    title: 'Posing & Rigify Controls (Blender Keys)',
+    title: 'Blender Modal Posing & Rigify Controls',
     items: [
-      ['G', 'Grab / Move active IK Handle (or switch to IK Hand)'],
-      ['R', 'Rotate active FK Bone'],
-      ['X / Y / Z', 'Lock Gizmo transform to X, Y, or Z axis (press again to unlock)'],
-      ['I', 'Insert Keyframe on current bone (Shift+I = Keyframe ALL Bones)'],
-      ['Alt + R', 'Reset selected bone rotation to zero'],
-      ['Alt + G', 'Reset selected bone / Hips position to zero'],
+      ['G + Mouse', 'Modal Grab / Move active IK Handle with live mouse movement'],
+      ['R + Mouse', 'Modal Rotate active FK Bone with live mouse movement'],
+      ['X / Y / Z', 'Lock modal Grab or Rotate to X, Y, or Z axis (press again for Free)'],
+      ['Shift (Hold)', 'Fine precision mode during modal Grab or Rotate'],
+      ['LMB / Enter', 'Confirm modal Grab or Rotate and commit pose'],
+      ['RMB / Esc', 'Cancel modal Grab or Rotate and restore previous pose'],
+      ['I', 'Insert Keyframe on current pose'],
+      ['Alt + R / Alt + G', 'Reset selected bone rotation / position to zero'],
       ['Ctrl + C / V', 'Copy / Paste current full-body pose'],
       ['Ctrl + Shift + V', 'Mirror full pose Left ↔ Right'],
     ],
@@ -23,12 +25,12 @@ const GROUPS = [
   {
     title: 'Timeline & Playback',
     items: [
-      ['Space', 'Play / Pause animation'],
+      ['Space', 'Play / Pause animation (or Cloth Simulation in Pattern Studio)'],
       ['← / →', 'Step 1 frame backward / forward'],
       ['Shift + ←', 'Jump playhead to start (0.00s)'],
-      ['Drag Diamond', 'Retime individual bone keyframe or entire pose column (Summary Row)'],
+      ['Drag Diamond', 'Retime individual bone keyframe or full pose column'],
       ['Shift + D', 'Duplicate keyframe column at playhead (+0.25s)'],
-      ['Del / X', 'Delete keyframe at playhead (when in Animation Studio)'],
+      ['Del / Backspace', 'Delete keyframe column at playhead'],
     ],
   },
   {
@@ -36,10 +38,10 @@ const GROUPS = [
     items: [
       ['Numpad 1 / 3 / 7', 'Front / Right Side / Top camera view'],
       ['Numpad 9', 'Back camera view'],
-      ['Z', 'Toggle Wireframe overlay'],
-      ['Ctrl + Z', 'Global Undo (Character, Wardrobe, Hair, or Pose)'],
-      ['Ctrl + Shift + Z', 'Global Redo (or Ctrl + Y)'],
-      ['?', 'Toggle this Blender Shortcuts Cheatsheet'],
+      ['Z', 'Toggle Wireframe overlay (outside Pose Mode)'],
+      ['Ctrl + Z', 'Undo (Character, Pattern Studio, Wardrobe, Hair, or Pose)'],
+      ['Ctrl + Shift + Z', 'Redo (or Ctrl + Y)'],
+      ['?', 'Toggle this Keyboard Shortcuts Cheatsheet'],
     ],
   },
 ];
@@ -48,43 +50,45 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose })
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-md"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl overflow-hidden rounded-lg border border-[#454a56] bg-[#22242a] shadow-2xl"
+        className="w-full max-w-2xl overflow-hidden rounded-2xl border border-white/[0.14] bg-[#121215] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[#383c46] bg-[#2a2d35] px-4 py-3">
-          <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <Keyboard className="h-4 w-4 text-[#e87a24]" />
-            Blender Keyboard Shortcuts — Manas Studio v3.0
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4">
+          <div className="flex items-center gap-2.5 text-[13px] font-semibold text-white">
+            <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-white text-black">
+              <Keyboard className="h-4 w-4" />
+            </div>
+            Blender Keyboard Shortcuts — Manas v4.0
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-[#aaa] hover:bg-[#3a3e48] hover:text-white"
+            className="rounded-xl p-1.5 text-zinc-400 transition hover:bg-white/[0.08] hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="grid max-h-[75vh] gap-3 overflow-y-auto p-4 md:grid-cols-1">
+        <div className="grid max-h-[75vh] gap-3.5 overflow-y-auto p-5">
           {GROUPS.map((g) => (
-            <div key={g.title} className="rounded border border-[#363a44] bg-[#1a1c21] p-3">
-              <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[#e87a24]">
+            <div key={g.title} className="rounded-2xl border border-white/[0.09] bg-[#16161a] p-4">
+              <div className="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-300">
                 {g.title}
               </div>
-              <div className="grid gap-1.5 sm:grid-cols-2">
+              <div className="grid gap-2 sm:grid-cols-2">
                 {g.items.map(([key, desc]) => (
                   <div
                     key={key}
-                    className="flex items-center justify-between gap-2 rounded bg-[#23262e] px-2 py-1.5 text-[11px]"
+                    className="flex items-center justify-between gap-2.5 rounded-xl border border-white/[0.06] bg-[#09090b] px-3 py-2 text-[11px]"
                   >
-                    <kbd className="shrink-0 rounded border border-[#4b5160] bg-[#15171c] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-300">
+                    <kbd className="shrink-0 rounded-lg border border-white/[0.16] bg-white/[0.08] px-2 py-0.5 font-mono text-[10px] font-semibold text-white">
                       {key}
                     </kbd>
-                    <span className="text-right text-[10px] text-[#cfd5e0]">{desc}</span>
+                    <span className="text-right text-[10.5px] text-zinc-300">{desc}</span>
                   </div>
                 ))}
               </div>

@@ -480,6 +480,10 @@ declare global {
       isElectron: boolean;
       getEngineUrl: () => Promise<string>;
       pickDirectory: (title?: string) => Promise<string | null>;
+      pickSaveFile?: (
+        defaultFilename?: string,
+        title?: string
+      ) => Promise<{ filePath: string; dir: string; baseName: string } | null>;
       openFolder: (folderPath: string) => Promise<void>;
     };
   }

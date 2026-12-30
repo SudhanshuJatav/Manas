@@ -5,7 +5,9 @@ import {
   ChevronUp,
   CircleDot,
   Copy,
+  Download,
   FlipHorizontal2,
+  Image as ImageIcon,
   Link2,
   Maximize2,
   MousePointer2,
@@ -13,12 +15,14 @@ import {
   Pin,
   Plus,
   Redo2,
+  RotateCw,
   Scissors,
   Sparkles,
   Spline,
   Square,
   Trash2,
   Undo2,
+  Upload,
   UserCheck,
   Waves,
   ZoomIn,
@@ -26,6 +30,7 @@ import {
 } from 'lucide-react';
 import {
   computeAutoSeamReversed,
+  computePatternUvBounds,
   evalPatternEdge,
   FABRIC_SIM_PRESETS,
   getOppositeBackZone,
@@ -39,8 +44,10 @@ import {
   type PatternButton2D,
   type PatternPiece2D,
   type PatternPoint2D,
+  type PatternTextileMode,
   type SeamLink,
 } from '../utils/patternMesher';
+import { renderUvTemplatePng } from '../utils/patternTextureBaker';
 import { SliderRow } from './Controls';
 
 export type PatternTool = 'edit' | 'draw' | 'internal' | 'sew' | 'pin' | 'elastic' | 'button' | 'trim';
@@ -67,7 +74,7 @@ const SEAM_PALETTE = [
   '#ff6961',
   '#ffd60a',
 ];
-const PIECE_PALETTE = ['#0a84ff', '#d97724', '#0f766e', '#be185d', '#6d28d9', '#2563eb', '#b45309'];
+const PIECE_PALETTE = ['#d97724', '#2563eb', '#0f766e', '#be185d', '#6d28d9', '#b45309', '#475569'];
 
 const BUTTON_STYLES: { id: ButtonStyleId; label: string; defaultColor: string }[] = [
   { id: 'brass', label: 'Brass', defaultColor: '#d4a338' },
@@ -128,6 +135,31 @@ function buildEdgePath(points: PatternPoint2D[], edgeIdx: number): string {
     return `M ${a.x.toFixed(2)} ${a.y.toFixed(2)} Q ${a.cx.toFixed(2)} ${a.cy.toFixed(2)} ${b.x.toFixed(2)} ${b.y.toFixed(2)}`;
   }
   return `M ${a.x.toFixed(2)} ${a.y.toFixed(2)} L ${b.x.toFixed(2)} ${b.y.toFixed(2)}`;
+}
+
+/** Build a real zigzag wave SVG path along an elastic edge so users visually recognize gathered elastic! */
+function buildElasticZigzagPath(points: PatternPoint2D[], edgeIdx: number): string {
+  const len = measurePatternEdgeCm(points, edgeIdx);
+  if (len < 1.5) return buildEdgePath(points, edgeIdx);
+  const steps = Math.max(8, Math.min(36, Math.round(len * 1.1)));
+  const amp = 0.85;
+  let d = '';
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const p = evalPatternEdge(points, edgeIdx, t);
+    const pPrev = evalPatternEdge(points, edgeIdx, Math.max(0, t - 0.02));
+    const pNext = evalPatternEdge(points, edgeIdx, Math.min(1, t + 0.02));
+    const tx = pNext[0] - pPrev[0];
+    const ty = pNext[1] - pPrev[1];
+    const tl = Math.hypot(tx, ty) || 1;
+    const nx = -ty / tl;
+    const ny = tx / tl;
+    const sign = i === 0 || i === steps ? 0 : i % 2 === 0 ? -1 : 1;
+    const x = p[0] + nx * amp * sign;
+    const y = p[1] + ny * amp * sign;
+    d += `${i === 0 ? 'M' : ' L'} ${x.toFixed(2)} ${y.toFixed(2)}`;
+  }
+  return d;
 }
 
 function buildTorsoSilhouettePath(cx: number, isBack: boolean): string {
@@ -197,7 +229,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
 }) => {
   const [tool, setTool] = useState<PatternTool>(() => (project.pieces.length === 0 ? 'draw' : 'edit'));
   const [drawZone, setDrawZone] = useState<ArrangementZone>('front_torso');
-  const [inspectorTab, setInspectorTab] = useState<'panel' | 'seams' | 'fabric' | 'finishing'>('panel');
+  const [inspectorTab, setInspectorTab] = useState<'panel' | 'seams' | 'texture' | 'fabric' | 'finishing'>('panel');
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [viewBox, setViewBox] = useState({ x: -12, y: -12, w: 170, h: 122 });
   const [selectedVert, setSelectedVert] = useState<{ pieceId: string; vertIdx: number } | null>(null);
@@ -213,6 +245,8 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
   const [cursorBoard, setCursorBoard] = useState<{ x: number; y: number } | null>(null);
   const [showDimensions, setShowDimensions] = useState(true);
   const [showGuide, setShowGuide] = useState(true);
+  const [syncMove3D, setSyncMove3D] = useState(true);
+  const [showUvTexture2D, setShowUvTexture2D] = useState(true);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
 
   // Button placement options
@@ -229,7 +263,17 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
     | { kind: 'vertex'; pieceId: string; vertIdx: number; startX: number; startY: number; origPts: PatternPoint2D[] }
     | { kind: 'curve'; pieceId: string; edgeIdx: number }
     | { kind: 'button'; buttonId: string }
-    | { kind: 'piece'; pieceId: string; startX: number; startY: number; origPts: PatternPoint2D[] }
+    | {
+        kind: 'piece';
+        pieceId: string;
+        startX: number;
+        startY: number;
+        origPts: PatternPoint2D[];
+        origOffsetX: number;
+        origOffsetY: number;
+        origInternalLines?: InternalLine2D[];
+        origButtons: PatternButton2D[];
+      }
     | { kind: 'pan'; startClientX: number; startClientY: number; origVB: typeof viewBox }
   >(null);
 
@@ -928,8 +972,129 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
         startX: pt.x,
         startY: pt.y,
         origPts: piece.points.map((v) => ({ ...v })),
+        origOffsetX: piece.offsetX,
+        origOffsetY: piece.offsetY,
+        origInternalLines: piece.internalLines
+          ? piece.internalLines.map((ln) => ({ ...ln, points: ln.points.map((q) => ({ ...q })) }))
+          : undefined,
+        origButtons: (project.buttons || []).map((b) => ({ ...b })),
       };
     }
+  };
+
+  /** Scale selected piece's width or height cleanly to an exact typed value in cm around its center. */
+  const handleResizePieceDimension = (pieceId: string, axis: 'w' | 'h', targetCm: number) => {
+    if (!Number.isFinite(targetCm) || targetCm < 2 || targetCm > 240) return;
+    updatePiece(pieceId, (p) => {
+      const xs = p.points.map((v) => v.x);
+      const ys = p.points.map((v) => v.y);
+      const minX = Math.min(...xs), maxX = Math.max(...xs);
+      const minY = Math.min(...ys), maxY = Math.max(...ys);
+      const curW = Math.max(maxX - minX, 0.5);
+      const curH = Math.max(maxY - minY, 0.5);
+      const cx = 0.5 * (minX + maxX);
+      const cy = 0.5 * (minY + maxY);
+      const sx = axis === 'w' ? targetCm / curW : 1;
+      const sy = axis === 'h' ? targetCm / curH : 1;
+      const roundHalf = (n: number) => Math.round(n * 10) / 10;
+      return {
+        ...p,
+        points: p.points.map((v) => ({
+          ...v,
+          x: roundHalf(cx + (v.x - cx) * sx),
+          y: roundHalf(cy + (v.y - cy) * sy),
+          cx: v.cx !== undefined ? roundHalf(cx + (v.cx - cx) * sx) : undefined,
+          cy: v.cy !== undefined ? roundHalf(cy + (v.cy - cy) * sy) : undefined,
+        })),
+        internalLines: p.internalLines?.map((ln) => ({
+          ...ln,
+          points: ln.points.map((q) => ({
+            x: roundHalf(cx + (q.x - cx) * sx),
+            y: roundHalf(cy + (q.y - cy) * sy),
+          })),
+        })),
+      };
+    });
+  };
+
+  /** Set the exact length (in cm) of an edge by symmetrically adjusting its endpoints & preserving curves. */
+  const handleSetEdgeLengthCm = (pieceId: string, edgeIdx: number, targetCm: number) => {
+    if (!Number.isFinite(targetCm) || targetCm < 1 || targetCm > 240) return;
+    updatePiece(pieceId, (p) => {
+      const n = p.points.length;
+      if (n < 3 || edgeIdx < 0 || edgeIdx >= n) return p;
+      const nextIdx = (edgeIdx + 1) % n;
+      const curLen = measurePatternEdgeCm(p.points, edgeIdx);
+      if (curLen < 0.2) return p;
+      const ratio = targetCm / curLen;
+      const a = p.points[edgeIdx];
+      const b = p.points[nextIdx];
+      const mx = 0.5 * (a.x + b.x);
+      const my = 0.5 * (a.y + b.y);
+      const round1 = (v: number) => Math.round(v * 10) / 10;
+      const nextPts = p.points.map((pt, i) => {
+        if (i === edgeIdx) {
+          return {
+            ...pt,
+            x: round1(mx + (a.x - mx) * ratio),
+            y: round1(my + (a.y - my) * ratio),
+            cx: pt.cx !== undefined ? round1(mx + (pt.cx - mx) * ratio) : undefined,
+            cy: pt.cy !== undefined ? round1(my + (pt.cy - my) * ratio) : undefined,
+          };
+        }
+        if (i === nextIdx) {
+          return {
+            ...pt,
+            x: round1(mx + (b.x - mx) * ratio),
+            y: round1(my + (b.y - my) * ratio),
+          };
+        }
+        return pt;
+      });
+      return { ...p, points: nextPts };
+    });
+  };
+
+  /** Set exact (X, Y) coordinates in cm for a selected corner vertex. */
+  const handleSetVertexCoord = (pieceId: string, vertIdx: number, axis: 'x' | 'y', valueCm: number) => {
+    if (!Number.isFinite(valueCm)) return;
+    const val = Math.round(valueCm * 10) / 10;
+    updatePiece(pieceId, (p) => ({
+      ...p,
+      points: p.points.map((v, i) => (i === vertIdx ? { ...v, [axis]: val } : v)),
+    }));
+  };
+
+  const handleDownloadUvTemplate = () => {
+    if (project.pieces.length === 0) return;
+    const bounds = computePatternUvBounds(project);
+    const dataUrl = renderUvTemplatePng(project, bounds, 1024);
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `${(project.name || 'Manas_Cloth').replace(/\s+/g, '_')}_UV_Template.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const handleUploadPreBakeTexture = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const b64 = String(reader.result || '');
+      if (b64) {
+        onChange({
+          ...project,
+          customTextureB64: b64,
+          textureOpacity: project.textureOpacity ?? 0.95,
+          textureScale: project.textureScale ?? 1.0,
+        });
+        setShowUvTexture2D(true);
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
   const finishInternalLine = (kind: 'stitch' | 'fold' = 'stitch') => {
@@ -1068,6 +1233,12 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
             ? p
             : {
                 ...p,
+                offsetX: syncMove3D
+                  ? Math.max(-60, Math.min(60, Math.round((drag.origOffsetX + dx) * 2) / 2))
+                  : p.offsetX,
+                offsetY: syncMove3D
+                  ? Math.max(-60, Math.min(60, Math.round((drag.origOffsetY - dy) * 2) / 2))
+                  : p.offsetY,
                 points: drag.origPts.map((v) => ({
                   ...v,
                   x: Math.round((v.x + dx) * 2) / 2,
@@ -1075,7 +1246,21 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                   cx: v.cx !== undefined ? Math.round((v.cx + dx) * 2) / 2 : undefined,
                   cy: v.cy !== undefined ? Math.round((v.cy + dy) * 2) / 2 : undefined,
                 })),
+                internalLines: drag.origInternalLines
+                  ? drag.origInternalLines.map((ln) => ({
+                      ...ln,
+                      points: ln.points.map((q) => ({
+                        x: Math.round((q.x + dx) * 2) / 2,
+                        y: Math.round((q.y + dy) * 2) / 2,
+                      })),
+                    }))
+                  : p.internalLines,
               }
+        ),
+        buttons: drag.origButtons.map((b) =>
+          b.pieceId === drag.pieceId
+            ? { ...b, x: Math.round((b.x + dx) * 2) / 2, y: Math.round((b.y + dy) * 2) / 2 }
+            : b
         ),
       });
     }
@@ -1158,9 +1343,9 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
       : 0;
 
   return (
-    <div className="flex h-full flex-col bg-[#121419] text-[#e5e9f0]">
+    <div className="flex h-full flex-col bg-[#09090b] text-zinc-100">
       {/* Interactive Full-Bleed 2D CAD Canvas with Floating Apple Glass Controls */}
-      <div className="relative min-h-[260px] flex-1 overflow-hidden bg-[#111318]">
+      <div className="relative min-h-[260px] flex-1 overflow-hidden bg-[#0a0a0d]">
         <svg
           ref={svgRef}
           viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`}
@@ -1287,24 +1472,45 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
             const pathD = buildSvgPath(piece.points);
             const cx = piece.points.reduce((s, p) => s + p.x, 0) / Math.max(piece.points.length, 1);
             const cy = piece.points.reduce((s, p) => s + p.y, 0) / Math.max(piece.points.length, 1);
+            const uvB = computePatternUvBounds(project);
+            const clipId = `clip_piece_${piece.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 
             return (
               <g key={piece.id}>
+                <defs>
+                  <clipPath id={clipId}>
+                    <path d={pathD} />
+                  </clipPath>
+                </defs>
                 <path
                   d={pathD}
                   fill={piece.color}
-                  fillOpacity={isSel ? 0.28 : 0.17}
-                  stroke={isSel ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.34)'}
-                  strokeWidth={isSel ? 0.62 : 0.42}
+                  fillOpacity={isSel ? 0.30 : 0.18}
+                  stroke={isSel ? 'rgba(255,255,255,0.92)' : 'rgba(255,255,255,0.34)'}
+                  strokeWidth={isSel ? 0.65 : 0.42}
                   onPointerDown={(e) => handlePieceBodyPointerDown(e, piece)}
                 />
+
+                {/* Live Pre-Bake UV-Unwrapped Cloth Texture Preview on 2D Board */}
+                {showUvTexture2D && project.customTextureB64 && (
+                  <g clipPath={`url(#${clipId})`} pointerEvents="none" opacity={Math.min(0.82, project.textureOpacity ?? 0.85)}>
+                    <image
+                      href={project.customTextureB64}
+                      x={uvB.minX - uvB.span * 0.04 + (project.textureOffsetX ?? 0) * uvB.span}
+                      y={uvB.minY - uvB.span * 0.04 + (project.textureOffsetY ?? 0) * uvB.span}
+                      width={(uvB.span / 0.92) / Math.max(0.25, project.textureScale ?? 1)}
+                      height={(uvB.span / 0.92) / Math.max(0.25, project.textureScale ?? 1)}
+                      preserveAspectRatio="xMidYMid slice"
+                    />
+                  </g>
+                )}
 
                 {/* Piece Title Badge */}
                 <text
                   x={cx}
                   y={cy - 0.8}
                   textAnchor="middle"
-                  fill="#f8fafc"
+                  fill="#ffffff"
                   fontSize="2.8"
                   fontWeight="600"
                   pointerEvents="none"
@@ -1315,7 +1521,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                   x={cx}
                   y={cy + 2.8}
                   textAnchor="middle"
-                  fill="rgba(226,232,240,0.68)"
+                  fill="rgba(228,228,231,0.72)"
                   fontSize="1.95"
                   pointerEvents="none"
                 >
@@ -1399,12 +1605,12 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                       ? activeSeamColor !== 'auto'
                         ? activeSeamColor
                         : '#ffffff'
-                      : isEdgeSel && (tool === 'trim' || tool === 'elastic')
-                        ? '#ffd60a'
+                      : isEdgeSel
+                        ? '#ffffff'
                         : seamHit
                           ? seamHit.color
                           : elastic
-                            ? '#bf5af2'
+                            ? '#c084fc'
                             : isPinned
                               ? '#ff375f'
                               : isSel
@@ -1452,16 +1658,31 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                           strokeLinecap="round"
                         />
                       )}
-                      <path
-                        d={edgeD}
-                        fill="none"
-                        stroke={strokeCol}
-                        strokeWidth={
-                          isPending || isSeamHi ? 1.8 : seamHit || elastic || isPinned || (isHov && tool === 'sew') ? 1.15 : 0.55
-                        }
-                        strokeDasharray={elastic ? '1.3 0.8' : undefined}
-                        strokeLinecap="round"
-                      />
+                      {/* Real Zigzag Wave on Elastic Edges */}
+                      {elastic ? (
+                        <path
+                          d={buildElasticZigzagPath(piece.points, eIdx)}
+                          fill="none"
+                          stroke="#c084fc"
+                          strokeWidth={isEdgeSel ? 1.25 : 0.9}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      ) : (
+                        <path
+                          d={edgeD}
+                          fill="none"
+                          stroke={strokeCol}
+                          strokeWidth={
+                            isPending || isSeamHi || isEdgeSel
+                              ? 1.75
+                              : seamHit || isPinned || (isHov && tool === 'sew')
+                                ? 1.15
+                                : 0.55
+                          }
+                          strokeLinecap="round"
+                        />
+                      )}
                       {/* Generous invisible hit path */}
                       <path
                         d={edgeD}
@@ -1782,7 +2003,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                   <button
                     type="button"
                     onClick={onOpenTemplates}
-                    className="rounded-full border border-[#0a84ff]/40 bg-[#0a84ff]/15 px-3 py-1 text-[10px] font-semibold text-[#64d2ff] transition hover:bg-[#0a84ff]/25"
+                    className="rounded-full border border-white/25 bg-white px-3 py-1 text-[10px] font-semibold text-black transition hover:bg-zinc-200"
                   >
                     Open Templates
                   </button>
@@ -1923,7 +2144,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                 type="button"
                 onClick={handleCopyAsBackPanel}
                 title="Duplicate & mirror this panel as Back Panel"
-                className="flex items-center gap-1 rounded-full bg-[#0a84ff]/20 px-2.5 py-1 font-semibold text-[#64d2ff] transition hover:bg-[#0a84ff]/35"
+                className="flex items-center gap-1 rounded-full bg-white px-2.5 py-1 font-semibold text-black transition hover:bg-zinc-200"
               >
                 <Copy className="h-3 w-3" /> Copy as Back
               </button>
@@ -1983,7 +2204,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                     type="button"
                     onClick={() => selectTool('pin')}
                     className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
-                      tool === 'pin' ? 'bg-[#ff375f] text-white' : 'text-[#aeb7c7] hover:text-white'
+                      tool === 'pin' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
                     }`}
                   >
                     <Pin className="h-3 w-3" /> Tack Pin
@@ -1992,7 +2213,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                     type="button"
                     onClick={() => selectTool('elastic')}
                     className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
-                      tool === 'elastic' ? 'bg-[#bf5af2] text-white' : 'text-[#aeb7c7] hover:text-white'
+                      tool === 'elastic' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
                     }`}
                   >
                     <Waves className="h-3 w-3" /> Elastic Gather
@@ -2004,7 +2225,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                     type="button"
                     onClick={() => selectTool('button')}
                     className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
-                      tool === 'button' ? 'bg-[#ffd60a] text-black' : 'text-[#aeb7c7] hover:text-white'
+                      tool === 'button' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
                     }`}
                   >
                     <CircleDot className="h-3 w-3" /> Buttons
@@ -2013,7 +2234,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                     type="button"
                     onClick={() => selectTool('trim')}
                     className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
-                      tool === 'trim' ? 'bg-[#ff9f0a] text-black' : 'text-[#aeb7c7] hover:text-white'
+                      tool === 'trim' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
                     }`}
                   >
                     <Sparkles className="h-3 w-3" /> Borders &amp; Stitch
@@ -2022,7 +2243,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                     type="button"
                     onClick={() => selectTool('internal')}
                     className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
-                      tool === 'internal' ? 'bg-[#64d2ff] text-black' : 'text-[#aeb7c7] hover:text-white'
+                      tool === 'internal' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
                     }`}
                   >
                     <Spline className="h-3 w-3" /> Internal Line
@@ -2037,7 +2258,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
         <div className="pointer-events-none absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
           <div className="hidden w-8 xl:block" aria-hidden="true" />
 
-          <div className="pointer-events-auto flex items-center gap-0.5 rounded-2xl border border-white/[0.14] bg-[#1b1e25]/92 p-1 shadow-2xl backdrop-blur-xl">
+          <div className="pointer-events-auto flex items-center gap-0.5 rounded-2xl border border-white/[0.14] bg-[#111114]/94 p-1 shadow-2xl backdrop-blur-xl">
             {(
               [
                 ['edit', 'Shape', <MousePointer2 key="e" className="h-3.5 w-3.5" />, tool === 'edit', 'Move corners, drag edge midpoints to curve IN/OUT, or move panels'],
@@ -2054,8 +2275,8 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                 onClick={() => selectTool(id)}
                 className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[10.5px] font-medium transition ${
                   active
-                    ? 'bg-white text-[#111318] shadow-sm font-semibold'
-                    : 'text-[#aeb7c7] hover:bg-white/[0.08] hover:text-white'
+                    ? 'bg-white text-black shadow-sm font-semibold'
+                    : 'text-zinc-400 hover:bg-white/[0.08] hover:text-white'
                 }`}
               >
                 {icon}
@@ -2065,14 +2286,14 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
           </div>
 
           {/* Floating Glass Utility Pill (Undo/Redo · Guide · cm · Zoom) */}
-          <div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full border border-white/[0.12] bg-[#1b1e25]/90 p-1 text-[10px] shadow-lg backdrop-blur-xl">
+          <div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full border border-white/[0.14] bg-[#111114]/92 p-1 text-[10px] shadow-lg backdrop-blur-xl">
             {onUndo && (
               <button
                 type="button"
                 onClick={onUndo}
                 disabled={!canUndo}
                 title="Undo pattern edit (Ctrl+Z)"
-                className="rounded-full p-1 text-[#cbd5e1] hover:bg-white/[0.1] disabled:opacity-30"
+                className="rounded-full p-1 text-zinc-300 hover:bg-white/[0.1] disabled:opacity-30"
               >
                 <Undo2 className="h-3 w-3" />
               </button>
@@ -2083,7 +2304,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                 onClick={onRedo}
                 disabled={!canRedo}
                 title="Redo pattern edit (Ctrl+Shift+Z)"
-                className="rounded-full p-1 text-[#cbd5e1] hover:bg-white/[0.1] disabled:opacity-30"
+                className="rounded-full p-1 text-zinc-300 hover:bg-white/[0.1] disabled:opacity-30"
               >
                 <Redo2 className="h-3 w-3" />
               </button>
@@ -2094,7 +2315,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
               onClick={() => setShowGuide((v) => !v)}
               title="Toggle 1:1 cm Avatar Body Reference Silhouette"
               className={`rounded-full p-1 transition ${
-                showGuide ? 'bg-[#0a84ff]/20 text-[#64d2ff]' : 'text-[#8e96a6] hover:text-white'
+                showGuide ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'
               }`}
             >
               <UserCheck className="h-3 w-3" />
@@ -2104,36 +2325,37 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
               onClick={() => setShowDimensions((v) => !v)}
               title="Toggle cm edge measurements"
               className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold transition ${
-                showDimensions ? 'bg-[#ff9f0a]/20 text-[#ffd60a]' : 'text-[#8e96a6] hover:text-white'
+                showDimensions ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'
               }`}
             >
               cm
             </button>
             <span className="mx-0.5 h-3 w-px bg-white/[0.1]" />
-            <button type="button" onClick={() => zoom(1.2)} title="Zoom out" className="rounded-full p-1 text-[#cbd5e1] hover:bg-white/[0.1]">
+            <button type="button" onClick={() => zoom(1.2)} title="Zoom out" className="rounded-full p-1 text-zinc-300 hover:bg-white/[0.1]">
               <ZoomOut className="h-3 w-3" />
             </button>
-            <button type="button" onClick={fitView} title="Fit all panels" className="rounded-full p-1 text-[#cbd5e1] hover:bg-white/[0.1]">
+            <button type="button" onClick={fitView} title="Fit all panels" className="rounded-full p-1 text-zinc-300 hover:bg-white/[0.1]">
               <Maximize2 className="h-3 w-3" />
             </button>
-            <button type="button" onClick={() => zoom(0.83)} title="Zoom in" className="rounded-full p-1 text-[#cbd5e1] hover:bg-white/[0.1]">
+            <button type="button" onClick={() => zoom(0.83)} title="Zoom in" className="rounded-full p-1 text-zinc-300 hover:bg-white/[0.1]">
               <ZoomIn className="h-3 w-3" />
             </button>
           </div>
         </div>
       </div>
 
-      {/* Collapsible Apple-Style Card Inspector Dock */}
-      <div className="relative z-20 shrink-0 border-t border-white/[0.09] bg-[#171920]">
+      {/* Collapsible Spacious Black & White Card Inspector Dock */}
+      <div className="relative z-20 shrink-0 border-t border-white/[0.10] bg-[#111114]">
         {/* Segmented Control Tab Bar */}
-        <div className="flex items-center justify-between gap-2 px-3 py-1.5">
-          <div className="inline-flex rounded-xl border border-white/[0.08] bg-[#101216] p-0.5 text-[10.5px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2">
+          <div className="inline-flex rounded-xl border border-white/[0.10] bg-[#09090b] p-0.5 text-[10.5px]">
             {(
               [
-                ['panel', 'Panel'],
+                ['panel', 'Panel & 3D'],
                 ['seams', `Seams (${project.seams.length})`],
-                ['fabric', 'Fabric & Fit'],
-                ['finishing', 'Finishing'],
+                ['texture', 'Texture / UV'],
+                ['fabric', 'Fabric'],
+                ['finishing', 'Elastic & Trim'],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -2143,10 +2365,10 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                   setInspectorTab(id);
                   setInspectorOpen(true);
                 }}
-                className={`rounded-[9px] px-3 py-1 font-medium transition ${
+                className={`rounded-lg px-2.5 py-1 font-medium transition ${
                   inspectorTab === id && inspectorOpen
-                    ? 'bg-[#2a2f3b] text-white shadow-sm'
-                    : 'text-[#8e96a6] hover:text-white'
+                    ? 'bg-white text-black font-semibold shadow-sm'
+                    : 'text-zinc-400 hover:text-white'
                 }`}
               >
                 {label}
@@ -2155,36 +2377,49 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSyncMove3D((v) => !v)}
+              title="When ON, dragging a panel on the 2D board immediately moves it in the 3D viewport"
+              className={`rounded-full border px-2.5 py-1 text-[10px] font-medium transition ${
+                syncMove3D
+                  ? 'border-white/50 bg-white text-black font-semibold'
+                  : 'border-white/[0.12] bg-white/[0.04] text-zinc-400 hover:text-white'
+              }`}
+            >
+              Sync 2D→3D {syncMove3D ? 'ON' : 'OFF'}
+            </button>
+
             <div className="relative z-30">
               <button
                 type="button"
                 onClick={() => setAddMenuOpen((v) => !v)}
-                className="flex items-center gap-1 rounded-full border border-white/[0.1] bg-white/[0.05] px-2.5 py-1 text-[10px] font-medium text-[#d6dce8] transition hover:bg-white/[0.1] hover:text-white"
+                className="flex items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.05] px-2.5 py-1 text-[10px] font-medium text-zinc-200 transition hover:bg-white/[0.12] hover:text-white"
               >
                 <Plus className="h-3 w-3" /> Add Shape
               </button>
               {addMenuOpen && (
-                <div className="absolute bottom-full right-0 z-40 mb-1.5 w-36 rounded-xl border border-white/[0.12] bg-[#1e212a] p-1 shadow-2xl">
+                <div className="absolute bottom-full right-0 z-40 mb-1.5 w-40 rounded-2xl border border-white/[0.14] bg-[#141417] p-1.5 shadow-2xl">
                   <button
                     type="button"
                     onClick={() => addQuickPiece('rect')}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[10.5px] text-white hover:bg-white/[0.09]"
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[10.5px] text-white hover:bg-white/[0.09]"
                   >
-                    <Square className="h-3 w-3 text-[#64d2ff]" /> Rectangle
+                    <Square className="h-3 w-3 text-zinc-300" /> Rectangle
                   </button>
                   <button
                     type="button"
                     onClick={() => addQuickPiece('sleeve')}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[10.5px] text-white hover:bg-white/[0.09]"
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[10.5px] text-white hover:bg-white/[0.09]"
                   >
-                    <Scissors className="h-3 w-3 text-[#30d158]" /> Sleeve Panel
+                    <Scissors className="h-3 w-3 text-zinc-300" /> Sleeve Panel
                   </button>
                   <button
                     type="button"
                     onClick={() => addQuickPiece('skirt')}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[10.5px] text-white hover:bg-white/[0.09]"
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[10.5px] text-white hover:bg-white/[0.09]"
                   >
-                    <Waves className="h-3 w-3 text-[#ff9f0a]" /> Skirt Panel
+                    <Waves className="h-3 w-3 text-zinc-300" /> Skirt Panel
                   </button>
                 </div>
               )}
@@ -2194,7 +2429,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
               type="button"
               onClick={() => setInspectorOpen((v) => !v)}
               title={inspectorOpen ? 'Collapse inspector dock' : 'Expand inspector dock'}
-              className="rounded-full bg-white/[0.06] p-1 text-[#9aa3b2] hover:bg-white/[0.12] hover:text-white"
+              className="rounded-full border border-white/[0.1] bg-white/[0.05] p-1 text-zinc-300 hover:bg-white/[0.12] hover:text-white"
             >
               {inspectorOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
             </button>
@@ -2203,121 +2438,385 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
 
         {/* Tab Card Bodies */}
         {inspectorOpen && (
-          <div className="h-[195px] overflow-y-auto px-3 pb-3 pt-0.5 text-[10.5px]">
-            {/* 1. PANEL CARD */}
+          <div className="h-[232px] overflow-y-auto px-3.5 pb-3.5 pt-1 text-[10.5px]">
+            {/* 1. PANEL, EXACT DIMENSIONS & 3D ROTATION/PLACEMENT */}
             {inspectorTab === 'panel' && (
-              selectedPiece ? (
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <div className="space-y-2 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-2.5">
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="color"
-                        value={selectedPiece.color}
-                        onChange={(e) => updatePiece(selectedPiece.id, (p) => ({ ...p, color: e.target.value }))}
-                        className="h-6 w-7 shrink-0 cursor-pointer rounded-lg border border-white/[0.12] bg-transparent p-0"
-                        title="Panel tint color"
-                      />
-                      <input
-                        type="text"
-                        value={selectedPiece.name}
-                        onChange={(e) => updatePiece(selectedPiece.id, (p) => ({ ...p, name: e.target.value }))}
-                        className="min-w-0 flex-1 rounded-lg border border-white/[0.08] bg-[#101216] px-2 py-1 text-[11px] font-semibold text-white outline-none focus:border-[#0a84ff]"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleCopyAsBackPanel}
-                        className="shrink-0 rounded-lg bg-[#0a84ff]/15 px-2 py-1 text-[9.5px] font-semibold text-[#64d2ff] hover:bg-[#0a84ff]/25"
+              selectedPiece ? (() => {
+                const xs = selectedPiece.points.map((v) => v.x);
+                const ys = selectedPiece.points.map((v) => v.y);
+                const curW = Math.round((Math.max(...xs) - Math.min(...xs)) * 10) / 10;
+                const curH = Math.round((Math.max(...ys) - Math.min(...ys)) * 10) / 10;
+                const selEdgeIdxSafe =
+                  selectedEdge && selectedEdge.pieceId === selectedPiece.id
+                    ? selectedEdge.edgeIdx
+                    : 0;
+                const selEdgeLen = Math.round(measurePatternEdgeCm(selectedPiece.points, selEdgeIdxSafe) * 10) / 10;
+                const selVertObj =
+                  selectedVert && selectedVert.pieceId === selectedPiece.id
+                    ? selectedPiece.points[selectedVert.vertIdx]
+                    : null;
+
+                return (
+                  <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-3">
+                    {/* Card A: Identity & Body Zone */}
+                    <div className="space-y-2 rounded-2xl border border-white/[0.09] bg-[#16161a] p-3">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={selectedPiece.color}
+                          onChange={(e) => updatePiece(selectedPiece.id, (p) => ({ ...p, color: e.target.value }))}
+                          className="h-6 w-7 shrink-0 cursor-pointer rounded-lg border border-white/[0.15] bg-transparent p-0"
+                          title="Panel cloth color"
+                        />
+                        <input
+                          type="text"
+                          value={selectedPiece.name}
+                          onChange={(e) => updatePiece(selectedPiece.id, (p) => ({ ...p, name: e.target.value }))}
+                          className="min-w-0 flex-1 rounded-xl border border-white/[0.10] bg-[#09090b] px-2.5 py-1 text-[11px] font-semibold text-white outline-none focus:border-white/50"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleCopyAsBackPanel}
+                          className="shrink-0 rounded-xl bg-white px-2.5 py-1 text-[9.5px] font-semibold text-black hover:bg-zinc-200"
+                        >
+                          Copy Back
+                        </button>
+                      </div>
+
+                      <div>
+                        <div className="mb-1 text-[9.5px] font-medium text-zinc-400">3D Body Zone</div>
+                        <div className="flex flex-wrap gap-1">
+                          {QUICK_ZONES.map((z) => (
+                            <button
+                              key={z.value}
+                              type="button"
+                              onClick={() => updatePiece(selectedPiece.id, (p) => ({ ...p, arrangement: z.value }))}
+                              className={`rounded-full px-2 py-0.5 text-[9.5px] font-medium transition ${
+                                selectedPiece.arrangement === z.value
+                                  ? 'bg-white text-black font-semibold'
+                                  : 'bg-white/[0.06] text-zinc-300 hover:bg-white/[0.12] hover:text-white'
+                              }`}
+                            >
+                              {z.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <select
+                        value={selectedPiece.arrangement}
+                        onChange={(e) =>
+                          updatePiece(selectedPiece.id, (p) => ({ ...p, arrangement: e.target.value as ArrangementZone }))
+                        }
+                        className="w-full rounded-xl border border-white/[0.10] bg-[#09090b] px-2 py-1 text-[10px] text-zinc-200 outline-none"
                       >
-                        Copy Back
-                      </button>
+                        {ARRANGEMENT_OPTIONS.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            Zone: {o.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      <SliderRow
+                        label="Cloth Thickness"
+                        value={selectedPiece.thicknessMm ?? 2.2}
+                        min={0.5}
+                        max={6.0}
+                        step={0.1}
+                        unit="mm"
+                        onChange={(v) => updatePiece(selectedPiece.id, (p) => ({ ...p, thicknessMm: v }))}
+                      />
                     </div>
 
-                    <div>
-                      <div className="mb-1 text-[9.5px] font-medium text-[#8e96a6]">3D Body Placement</div>
-                      <div className="flex flex-wrap gap-1">
-                        {QUICK_ZONES.map((z) => (
-                          <button
-                            key={z.value}
-                            type="button"
-                            onClick={() => updatePiece(selectedPiece.id, (p) => ({ ...p, arrangement: z.value }))}
-                            className={`rounded-full px-2 py-0.5 text-[9.5px] font-medium transition ${
-                              selectedPiece.arrangement === z.value
-                                ? 'bg-[#0a84ff] text-white'
-                                : 'bg-white/[0.06] text-[#aeb7c7] hover:bg-white/[0.12] hover:text-white'
-                            }`}
+                    {/* Card B: Exact Numeric Dimensions (Width, Height, Edge Length, Vertex XY) */}
+                    <div className="space-y-2 rounded-2xl border border-white/[0.09] bg-[#16161a] p-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-300">
+                          Exact Dimensions (cm)
+                        </span>
+                        <span className="text-[9px] text-zinc-500">Type exact cm</span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="space-y-0.5">
+                          <span className="text-[9.5px] text-zinc-400">Panel Width</span>
+                          <div className="flex items-center rounded-xl border border-white/[0.10] bg-[#09090b] px-2 py-1">
+                            <input
+                              key={`w_${selectedPiece.id}_${curW}`}
+                              type="number"
+                              step={0.5}
+                              min={2}
+                              max={200}
+                              defaultValue={curW}
+                              aria-label="Panel Width cm"
+                              onBlur={(e) => handleResizePieceDimension(selectedPiece.id, 'w', Number(e.target.value))}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') handleResizePieceDimension(selectedPiece.id, 'w', Number((e.target as HTMLInputElement).value));
+                              }}
+                              className="w-full bg-transparent font-mono text-[11px] text-white outline-none"
+                            />
+                            <span className="text-[9px] text-zinc-500">cm</span>
+                          </div>
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[9.5px] text-zinc-400">Panel Height</span>
+                          <div className="flex items-center rounded-xl border border-white/[0.10] bg-[#09090b] px-2 py-1">
+                            <input
+                              key={`h_${selectedPiece.id}_${curH}`}
+                              type="number"
+                              step={0.5}
+                              min={2}
+                              max={200}
+                              defaultValue={curH}
+                              aria-label="Panel Height cm"
+                              onBlur={(e) => handleResizePieceDimension(selectedPiece.id, 'h', Number(e.target.value))}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') handleResizePieceDimension(selectedPiece.id, 'h', Number((e.target as HTMLInputElement).value));
+                              }}
+                              className="w-full bg-transparent font-mono text-[11px] text-white outline-none"
+                            />
+                            <span className="text-[9px] text-zinc-500">cm</span>
+                          </div>
+                        </label>
+                      </div>
+
+                      {/* Exact Side / Edge Length Typing */}
+                      <div className="space-y-1 rounded-xl border border-white/[0.08] bg-[#0c0c0f] p-2">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[9.5px] font-medium text-zinc-300">Side Length</span>
+                          <select
+                            value={selEdgeIdxSafe}
+                            onChange={(e) =>
+                              setSelectedEdge({ pieceId: selectedPiece.id, edgeIdx: Number(e.target.value) })
+                            }
+                            aria-label="Select edge side"
+                            className="rounded-lg border border-white/[0.10] bg-[#16161a] px-1.5 py-0.5 text-[9.5px] text-white outline-none"
                           >
-                            {z.label}
-                          </button>
+                            {selectedPiece.points.map((_, idx) => (
+                              <option key={idx} value={idx}>
+                                Edge E{idx} ({measurePatternEdgeCm(selectedPiece.points, idx).toFixed(1)} cm)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            key={`elen_${selectedPiece.id}_${selEdgeIdxSafe}_${selEdgeLen}`}
+                            type="number"
+                            step={0.5}
+                            min={1}
+                            max={200}
+                            defaultValue={selEdgeLen}
+                            aria-label="Selected Edge Length cm"
+                            onBlur={(e) =>
+                              handleSetEdgeLengthCm(selectedPiece.id, selEdgeIdxSafe, Number(e.target.value))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                handleSetEdgeLengthCm(
+                                  selectedPiece.id,
+                                  selEdgeIdxSafe,
+                                  Number((e.target as HTMLInputElement).value)
+                                );
+                              }
+                            }}
+                            className="min-w-0 flex-1 rounded-lg border border-white/[0.12] bg-[#16161a] px-2 py-1 font-mono text-[11px] text-white outline-none focus:border-white/50"
+                          />
+                          <span className="text-[9.5px] text-zinc-400">cm (Enter)</span>
+                        </div>
+                      </div>
+
+                      {selVertObj && selectedVert && (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#09090b] px-2 py-1">
+                            <span className="text-[9px] text-zinc-400">V{selectedVert.vertIdx} X</span>
+                            <input
+                              key={`vx_${selectedPiece.id}_${selectedVert.vertIdx}_${selVertObj.x}`}
+                              type="number"
+                              step={0.5}
+                              defaultValue={selVertObj.x}
+                              onBlur={(e) =>
+                                handleSetVertexCoord(selectedPiece.id, selectedVert.vertIdx, 'x', Number(e.target.value))
+                              }
+                              className="w-full bg-transparent text-right font-mono text-[10px] text-white outline-none"
+                            />
+                          </div>
+                          <div className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#09090b] px-2 py-1">
+                            <span className="text-[9px] text-zinc-400">V{selectedVert.vertIdx} Y</span>
+                            <input
+                              key={`vy_${selectedPiece.id}_${selectedVert.vertIdx}_${selVertObj.y}`}
+                              type="number"
+                              step={0.5}
+                              defaultValue={selVertObj.y}
+                              onBlur={(e) =>
+                                handleSetVertexCoord(selectedPiece.id, selectedVert.vertIdx, 'y', Number(e.target.value))
+                              }
+                              className="w-full bg-transparent text-right font-mono text-[10px] text-white outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Card C: 3D Placement & Full X/Y/Z Rotation */}
+                    <div className="space-y-1.5 rounded-2xl border border-white/[0.09] bg-[#16161a] p-3">
+                      <div className="flex items-center justify-between">
+                        <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-300">
+                          <RotateCw className="h-3 w-3" /> 3D Position &amp; Rotation
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updatePiece(selectedPiece.id, (p) => ({
+                              ...p,
+                              offsetX: 0,
+                              offsetY: 0,
+                              offsetZ: 2.2,
+                              rotateX: 0,
+                              rotateY: 0,
+                              rotateZ: 0,
+                            }))
+                          }
+                          className="rounded-lg border border-white/[0.10] bg-white/[0.04] px-1.5 py-0.5 text-[9px] text-zinc-300 hover:bg-white/[0.12] hover:text-white"
+                        >
+                          Reset 3D
+                        </button>
+                      </div>
+
+                      {/* Quick 3D Rotation Buttons */}
+                      <div className="flex flex-wrap gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updatePiece(selectedPiece.id, (p) => ({
+                              ...p,
+                              rotateY: (((p.rotateY ?? 0) + 90 + 180) % 360) - 180,
+                            }))
+                          }
+                          className="rounded-lg border border-white/[0.10] bg-white/[0.05] px-2 py-0.5 text-[9px] font-medium text-zinc-200 hover:bg-white hover:text-black"
+                        >
+                          Yaw +90°
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updatePiece(selectedPiece.id, (p) => ({
+                              ...p,
+                              rotateX: (((p.rotateX ?? 0) + 45 + 180) % 360) - 180,
+                            }))
+                          }
+                          className="rounded-lg border border-white/[0.10] bg-white/[0.05] px-2 py-0.5 text-[9px] font-medium text-zinc-200 hover:bg-white hover:text-black"
+                        >
+                          Tilt X +45°
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updatePiece(selectedPiece.id, (p) => ({
+                              ...p,
+                              rotateZ: (((p.rotateZ ?? 0) + 90 + 180) % 360) - 180,
+                            }))
+                          }
+                          className="rounded-lg border border-white/[0.10] bg-white/[0.05] px-2 py-0.5 text-[9px] font-medium text-zinc-200 hover:bg-white hover:text-black"
+                        >
+                          Roll Z +90°
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updatePiece(selectedPiece.id, (p) => ({ ...p, flipNormal: !p.flipNormal }))
+                          }
+                          className="rounded-lg border border-white/[0.10] bg-white/[0.05] px-2 py-0.5 text-[9px] font-medium text-zinc-200 hover:bg-white hover:text-black"
+                        >
+                          Flip Face
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            ['Rot X', 'rotateX', selectedPiece.rotateX ?? 0],
+                            ['Rot Y', 'rotateY', selectedPiece.rotateY ?? 0],
+                            ['Rot Z', 'rotateZ', selectedPiece.rotateZ ?? 0],
+                          ] as const
+                        ).map(([lbl, key, val]) => (
+                          <div key={key} className="space-y-0.5 rounded-xl border border-white/[0.08] bg-[#09090b] p-1.5">
+                            <div className="flex items-center justify-between gap-1 text-[9px] text-zinc-400">
+                              <span className="shrink-0">{lbl}</span>
+                              <input
+                                type="number"
+                                min={-180}
+                                max={180}
+                                step={5}
+                                value={Math.round(val)}
+                                aria-label={`${lbl} degrees`}
+                                onChange={(e) =>
+                                  updatePiece(selectedPiece.id, (p) => ({
+                                    ...p,
+                                    [key]: Math.max(-180, Math.min(180, Number(e.target.value) || 0)),
+                                  }))
+                                }
+                                className="w-11 shrink-0 bg-transparent text-right font-mono text-[10px] text-white outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                              />
+                            </div>
+                            <input
+                              type="range"
+                              min={-180}
+                              max={180}
+                              step={5}
+                              value={val}
+                              onChange={(e) =>
+                                updatePiece(selectedPiece.id, (p) => ({ ...p, [key]: Number(e.target.value) }))
+                              }
+                              className="w-full"
+                            />
+                          </div>
                         ))}
                       </div>
-                    </div>
 
-                    <select
-                      value={selectedPiece.arrangement}
-                      onChange={(e) =>
-                        updatePiece(selectedPiece.id, (p) => ({ ...p, arrangement: e.target.value as ArrangementZone }))
-                      }
-                      className="w-full rounded-lg border border-white/[0.08] bg-[#101216] px-2 py-1 text-[10px] text-[#cbd5e1] outline-none"
-                    >
-                      {ARRANGEMENT_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          Exact Zone: {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="space-y-1.5 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-2.5">
-                    <SliderRow
-                      label="Cloth Thickness"
-                      value={selectedPiece.thicknessMm ?? 2.2}
-                      min={0.5}
-                      max={6.0}
-                      step={0.1}
-                      unit="mm"
-                      leftHint="Silk"
-                      rightHint="Jacket"
-                      onChange={(v) => updatePiece(selectedPiece.id, (p) => ({ ...p, thicknessMm: v }))}
-                    />
-                    <div className="grid grid-cols-2 gap-x-3 gap-y-1">
-                      <SliderRow
-                        label="Wrap Curve"
-                        value={selectedPiece.wrapCurvature}
-                        min={0}
-                        max={1}
-                        step={0.02}
-                        onChange={(v) => updatePiece(selectedPiece.id, (p) => ({ ...p, wrapCurvature: v }))}
-                      />
-                      <SliderRow
-                        label="Height (cm)"
-                        value={selectedPiece.offsetY}
-                        min={-25}
-                        max={25}
-                        step={0.5}
-                        onChange={(v) => updatePiece(selectedPiece.id, (p) => ({ ...p, offsetY: v }))}
-                      />
-                      <SliderRow
-                        label="Depth (cm)"
-                        value={selectedPiece.offsetZ}
-                        min={0.5}
-                        max={14}
-                        step={0.25}
-                        onChange={(v) => updatePiece(selectedPiece.id, (p) => ({ ...p, offsetZ: v }))}
-                      />
-                      <SliderRow
-                        label="Shift X (cm)"
-                        value={selectedPiece.offsetX}
-                        min={-20}
-                        max={20}
-                        step={0.5}
-                        onChange={(v) => updatePiece(selectedPiece.id, (p) => ({ ...p, offsetX: v }))}
-                      />
+                      <div className="grid grid-cols-2 gap-x-2.5 gap-y-1">
+                        <SliderRow
+                          label="Offset X"
+                          value={selectedPiece.offsetX}
+                          min={-40}
+                          max={40}
+                          step={0.5}
+                          unit="cm"
+                          onChange={(v) => updatePiece(selectedPiece.id, (p) => ({ ...p, offsetX: v }))}
+                        />
+                        <SliderRow
+                          label="Offset Y"
+                          value={selectedPiece.offsetY}
+                          min={-40}
+                          max={40}
+                          step={0.5}
+                          unit="cm"
+                          onChange={(v) => updatePiece(selectedPiece.id, (p) => ({ ...p, offsetY: v }))}
+                        />
+                        <SliderRow
+                          label="Depth Z"
+                          value={selectedPiece.offsetZ}
+                          min={0.5}
+                          max={16}
+                          step={0.25}
+                          unit="cm"
+                          onChange={(v) => updatePiece(selectedPiece.id, (p) => ({ ...p, offsetZ: v }))}
+                        />
+                        <SliderRow
+                          label="Wrap Curve"
+                          value={selectedPiece.wrapCurvature}
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          onChange={(v) => updatePiece(selectedPiece.id, (p) => ({ ...p, wrapCurvature: v }))}
+                        />
+                      </div>
                     </div>
                   </div>
-                </div>
-              ) : (
-                <div className="flex h-full items-center justify-center rounded-2xl border border-dashed border-white/[0.12] bg-white/[0.02] text-[11px] text-[#8e96a6]">
-                  Plot your first panel on the grid above (or pick a Template) to inspect placement &amp; thickness.
+                );
+              })() : (
+                <div className="flex h-full items-center justify-center rounded-2xl border border-dashed border-white/[0.14] bg-white/[0.02] text-[11px] text-zinc-400">
+                  Plot your first panel on the grid above (or pick a Template) to inspect exact dimensions &amp; 3D placement.
                 </div>
               )
             )}
@@ -2325,18 +2824,18 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
             {/* 2. SEAMS CARD */}
             {inspectorTab === 'seams' && (
               project.seams.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center gap-1 rounded-2xl border border-dashed border-white/[0.12] bg-white/[0.02] text-[11px] text-[#8e96a6]">
+                <div className="flex h-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-white/[0.14] bg-white/[0.02] text-[11px] text-zinc-400">
                   <span>No seams yet.</span>
                   <button
                     type="button"
                     onClick={() => selectTool('sew')}
-                    className="rounded-full bg-[#0a84ff]/20 px-3 py-1 text-[10px] font-semibold text-[#64d2ff] hover:bg-[#0a84ff]/30"
+                    className="rounded-full bg-white px-3.5 py-1 text-[10.5px] font-semibold text-black hover:bg-zinc-200"
                   >
                     Switch to Sew Tool
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {project.seams.map((s, idx) => {
                     const pA = project.pieces.find((p) => p.id === s.pieceA);
                     const pB = project.pieces.find((p) => p.id === s.pieceB);
@@ -2355,7 +2854,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                         key={s.id}
                         onMouseEnter={() => setHoveredSeamId(s.id)}
                         onMouseLeave={() => setHoveredSeamId(null)}
-                        className="flex items-center justify-between gap-2 rounded-2xl border border-white/[0.08] bg-white/[0.03] px-2.5 py-2 transition hover:border-white/[0.2] hover:bg-white/[0.06]"
+                        className="flex items-center justify-between gap-2 rounded-2xl border border-white/[0.09] bg-[#16161a] px-3 py-2 transition hover:border-white/30"
                       >
                         <div className="flex min-w-0 items-center gap-2">
                           <button
@@ -2368,7 +2867,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                                 seams: project.seams.map((x) => (x.id === s.id ? { ...x, color: nextCol } : x)),
                               });
                             }}
-                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-[#0b0d12]"
+                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-[#09090b]"
                             style={{ backgroundColor: s.color }}
                           >
                             {idx + 1}
@@ -2378,15 +2877,15 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                               {shortLabel(pA?.name)} E{s.edgeA} ↔ {shortLabel(pB?.name)}{' '}
                               {s.internalLineB ? `IL${s.edgeB}` : `E${s.edgeB}`}
                             </div>
-                            <div className="flex items-center gap-1.5 text-[9.5px] text-[#9aa3b2]">
+                            <div className="flex items-center gap-1.5 text-[9.5px] text-zinc-400">
                               <span>
                                 {lenA.toFixed(0)}cm ↔ {lenB.toFixed(0)}cm
                               </span>
                               <span
                                 className={`rounded-full px-1.5 py-0.2 text-[8.5px] font-semibold ${
                                   matched
-                                    ? 'bg-[#30d158]/20 text-[#30d158]'
-                                    : 'bg-[#ff9f0a]/20 text-[#ff9f0a]'
+                                    ? 'bg-white/15 text-white'
+                                    : 'bg-zinc-800 text-zinc-300'
                                 }`}
                               >
                                 {matched ? 'Matched' : 'Gather'}
@@ -2407,7 +2906,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                                 ),
                               })
                             }
-                            className="rounded-lg bg-white/[0.06] p-1 text-[#cbd5e1] hover:bg-white/[0.14] hover:text-white"
+                            className="rounded-lg border border-white/[0.08] bg-white/[0.05] p-1 text-zinc-300 hover:bg-white hover:text-black"
                           >
                             <ArrowLeftRight className="h-3 w-3" />
                           </button>
@@ -2417,7 +2916,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                             onClick={() =>
                               onChange({ ...project, seams: project.seams.filter((x) => x.id !== s.id) })
                             }
-                            className="rounded-lg bg-white/[0.06] p-1 text-[#ff6961] hover:bg-[#ff375f]/20"
+                            className="rounded-lg border border-white/[0.08] bg-white/[0.05] p-1 text-zinc-400 hover:bg-white hover:text-black"
                           >
                             <Trash2 className="h-3 w-3" />
                           </button>
@@ -2429,9 +2928,147 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
               )
             )}
 
-            {/* 3. FABRIC & FIT CARD */}
+            {/* 3. PRE-BAKE UV-UNWRAPPED CLOTH TEXTURE TAB */}
+            {inspectorTab === 'texture' && (
+              <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-3">
+                {/* Upload Image + UV Template Export */}
+                <div className="space-y-2 rounded-2xl border border-white/[0.09] bg-[#16161a] p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-[10.5px] font-semibold text-white">
+                      <ImageIcon className="h-3.5 w-3.5" /> Pre-Bake UV Texture
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowUvTexture2D((v) => !v)}
+                      className={`rounded-full px-2 py-0.5 text-[9px] font-semibold ${
+                        showUvTexture2D ? 'bg-white text-black' : 'bg-white/[0.08] text-zinc-400'
+                      }`}
+                    >
+                      2D Preview {showUvTexture2D ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+                  <p className="text-[9.5px] leading-relaxed text-zinc-400">
+                    Your 2D panels are automatically UV-unwrapped before baking. Upload any fabric print or paint on the UV template—it updates live in 3D and bakes directly into the `.glb`.
+                  </p>
+                  <div className="flex gap-1.5">
+                    <label className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white px-2.5 py-1.5 text-[10.5px] font-semibold text-black transition hover:bg-zinc-200">
+                      <Upload className="h-3.5 w-3.5" />
+                      {project.customTextureB64 ? 'Replace Texture' : 'Apply Image Texture'}
+                      <input type="file" accept="image/*" onChange={handleUploadPreBakeTexture} className="hidden" />
+                    </label>
+                    {project.customTextureB64 && (
+                      <button
+                        type="button"
+                        onClick={() => onChange({ ...project, customTextureB64: null })}
+                        title="Clear uploaded texture"
+                        className="rounded-xl border border-white/[0.12] bg-white/[0.05] px-2.5 text-zinc-300 hover:bg-white hover:text-black"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={project.pieces.length === 0}
+                    onClick={handleDownloadUvTemplate}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-white/[0.14] bg-[#09090b] py-1.5 text-[10px] font-medium text-zinc-200 transition hover:border-white/40 hover:text-white disabled:opacity-40"
+                  >
+                    <Download className="h-3 w-3" /> Download UV Template (.PNG)
+                  </button>
+                </div>
+
+                {/* Procedural Textile Pattern Overlay */}
+                <div className="space-y-2 rounded-2xl border border-white/[0.09] bg-[#16161a] p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10.5px] font-semibold text-white">Procedural Print</span>
+                    <input
+                      type="color"
+                      value={project.textileAccentColor || '#f2c94c'}
+                      onChange={(e) => onChange({ ...project, textileAccentColor: e.target.value })}
+                      title="Pattern accent color"
+                      className="h-5 w-6 cursor-pointer rounded border border-white/[0.15] bg-transparent p-0"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        ['none', 'Solid'],
+                        ['stripes', 'Stripes'],
+                        ['checks', 'Checks'],
+                        ['dots', 'Bandhani'],
+                        ['block_print', 'Block Print'],
+                        ['zari_border', 'Zari Hem'],
+                      ] as [PatternTextileMode, string][]
+                    ).map(([mode, lbl]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => onChange({ ...project, textilePattern: mode })}
+                        className={`rounded-xl py-1.5 text-[9.5px] font-medium transition ${
+                          (project.textilePattern || 'none') === mode
+                            ? 'bg-white text-black font-semibold'
+                            : 'border border-white/[0.08] bg-[#09090b] text-zinc-300 hover:border-white/30'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* UV Mapping Controls */}
+                <div className="space-y-1.5 rounded-2xl border border-white/[0.09] bg-[#16161a] p-3">
+                  <div className="text-[10.5px] font-semibold text-white">UV Transform</div>
+                  <SliderRow
+                    label="Tile Scale"
+                    value={project.textureScale ?? 1.0}
+                    min={0.25}
+                    max={4.0}
+                    step={0.05}
+                    onChange={(v) => onChange({ ...project, textureScale: v })}
+                  />
+                  <SliderRow
+                    label="Rotation"
+                    value={project.textureRotation ?? 0}
+                    min={-180}
+                    max={180}
+                    step={5}
+                    unit="°"
+                    onChange={(v) => onChange({ ...project, textureRotation: v })}
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <SliderRow
+                      label="Offset U"
+                      value={project.textureOffsetX ?? 0}
+                      min={-0.5}
+                      max={0.5}
+                      step={0.02}
+                      onChange={(v) => onChange({ ...project, textureOffsetX: v })}
+                    />
+                    <SliderRow
+                      label="Offset V"
+                      value={project.textureOffsetY ?? 0}
+                      min={-0.5}
+                      max={0.5}
+                      step={0.02}
+                      onChange={(v) => onChange({ ...project, textureOffsetY: v })}
+                    />
+                  </div>
+                  <SliderRow
+                    label="Opacity"
+                    value={project.textureOpacity ?? 0.95}
+                    min={0.1}
+                    max={1.0}
+                    step={0.05}
+                    onChange={(v) => onChange({ ...project, textureOpacity: v })}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* 4. FABRIC & FIT CARD */}
             {inspectorTab === 'fabric' && (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div className="grid grid-cols-4 gap-1.5">
                   {(Object.values(FABRIC_SIM_PRESETS) as (typeof FABRIC_SIM_PRESETS)[ClothFabricId][]).map((fab) => {
                     const active = project.fabric === fab.id;
@@ -2441,25 +3078,31 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                         key={fab.id}
                         type="button"
                         onClick={() => onChange({ ...project, fabric: fab.id })}
-                        className={`flex flex-col items-start rounded-xl border px-2 py-1.5 text-left transition ${
+                        className={`flex flex-col items-start rounded-xl border px-2.5 py-1.5 text-left transition ${
                           active
-                            ? 'border-[#0a84ff] bg-[#0a84ff]/15 shadow-sm'
-                            : 'border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07]'
+                            ? 'border-white bg-white text-black shadow-sm'
+                            : 'border-white/[0.09] bg-[#16161a] text-white hover:border-white/30'
                         }`}
                       >
                         <div className="flex w-full items-center justify-between gap-1">
-                          <span className="text-[10.5px] font-semibold text-white">{fab.label}</span>
-                          <span className="rounded bg-white/[0.09] px-1 text-[8.5px] font-semibold text-[#64d2ff]">
+                          <span className="text-[10.5px] font-semibold">{fab.label}</span>
+                          <span
+                            className={`rounded px-1 text-[8.5px] font-semibold ${
+                              active ? 'bg-black/10 text-black' : 'bg-white/[0.08] text-zinc-300'
+                            }`}
+                          >
                             {maxPct}%
                           </span>
                         </div>
-                        <span className="truncate text-[8.5px] text-[#8e96a6]">{fab.desc}</span>
+                        <span className={`truncate text-[8.5px] ${active ? 'text-zinc-700' : 'text-zinc-400'}`}>
+                          {fab.desc}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
 
-                <div className="grid grid-cols-2 gap-x-4 gap-y-1 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-2.5 sm:grid-cols-3">
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 rounded-2xl border border-white/[0.09] bg-[#16161a] p-3 sm:grid-cols-3">
                   <SliderRow
                     label="Fit (Shrinkage)"
                     value={project.shrinkage}
@@ -2511,14 +3154,14 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
               </div>
             )}
 
-            {/* 4. FINISHING CARD (Binding/Topstitch + Elastic + 3D Buttons + Internal Lines) */}
+            {/* 5. FINISHING CARD (Crystal-Clear Elastic + Binding/Topstitch + 3D Buttons + Internal Lines) */}
             {inspectorTab === 'finishing' && (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {/* Edge Binding, Topstitch & Elastic */}
-                <div className="space-y-1.5 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-2.5">
-                  <div className="flex items-center justify-between text-[10px] font-semibold text-white">
+              <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-3">
+                {/* Crystal-Clear Elastic Gathering Card */}
+                <div className="space-y-2 rounded-2xl border border-white/[0.09] bg-[#16161a] p-3">
+                  <div className="flex items-center justify-between text-[10.5px] font-semibold text-white">
                     <span>
-                      Edge Trim · {activeEdgePiece ? `${activeEdgePiece.name.slice(0, 10)} E${activeEdgeIdx}` : 'None'}
+                      Elastic · {activeEdgePiece ? `${activeEdgePiece.name.slice(0, 10)} E${activeEdgeIdx}` : 'Pick Edge'}
                     </span>
                     {activeEdgePiece && (
                       <button
@@ -2527,42 +3170,108 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                           updatePiece(activeEdgePiece.id, (p) => {
                             const nextEl = { ...(p.elasticEdges || {}) };
                             if (nextEl[activeEdgeIdx]) delete nextEl[activeEdgeIdx];
-                            else nextEl[activeEdgeIdx] = { ratio: 0.72, strength: 0.85 };
+                            else nextEl[activeEdgeIdx] = { ratio: 0.70, strength: 0.85 };
                             return { ...p, elasticEdges: nextEl };
                           })
                         }
-                        className={`rounded-full px-2 py-0.5 text-[9px] font-semibold ${
-                          activeEdgeElastic ? 'bg-[#bf5af2] text-white' : 'bg-white/[0.08] text-[#aeb7c7]'
+                        className={`rounded-full px-2.5 py-0.5 text-[9.5px] font-semibold transition ${
+                          activeEdgeElastic ? 'bg-white text-black' : 'border border-white/[0.14] bg-white/[0.05] text-zinc-200 hover:bg-white/[0.12]'
                         }`}
                       >
-                        {activeEdgeElastic ? 'Elastic ON' : '+ Elastic'}
+                        {activeEdgeElastic ? 'Elastic ON' : 'Enable Elastic'}
                       </button>
                     )}
                   </div>
 
-                  {activeEdgePiece && activeEdgeElastic && (
-                    <SliderRow
-                      label="Elastic Ratio"
-                      value={activeEdgeElastic.ratio}
-                      min={0.4}
-                      max={1.25}
-                      step={0.02}
-                      onChange={(v) =>
-                        updatePiece(activeEdgePiece.id, (p) => ({
-                          ...p,
-                          elasticEdges: {
-                            ...(p.elasticEdges || {}),
-                            [activeEdgeIdx]: { ratio: v, strength: 0.85 },
-                          },
-                        }))
-                      }
-                    />
-                  )}
+                  <p className="text-[9.5px] leading-snug text-zinc-400">
+                    Elastic shrinks this edge during simulation to create gathered waistbands, sleeve cuffs, or cinched necklines.
+                  </p>
 
+                  {activeEdgePiece && activeEdgeElastic ? (() => {
+                    const draftedCm = measurePatternEdgeCm(activeEdgePiece.points, activeEdgeIdx);
+                    const cinchedCm = draftedCm * activeEdgeElastic.ratio;
+                    const isPinned = activeEdgePiece.pinnedEdges.includes(activeEdgeIdx);
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between rounded-xl border border-white/[0.10] bg-[#09090b] px-2.5 py-1.5 font-mono text-[10px] text-white">
+                          <span>{draftedCm.toFixed(1)} cm</span>
+                          <span className="text-zinc-500">→</span>
+                          <span className="font-semibold">
+                            {cinchedCm.toFixed(1)} cm ({Math.round(activeEdgeElastic.ratio * 100)}%)
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {(
+                            [
+                              ['Soft', 0.85],
+                              ['Waist', 0.70],
+                              ['Cuff', 0.55],
+                              ['Ruffle', 1.15],
+                            ] as const
+                          ).map(([lbl, r]) => (
+                            <button
+                              key={lbl}
+                              type="button"
+                              onClick={() =>
+                                updatePiece(activeEdgePiece.id, (p) => ({
+                                  ...p,
+                                  elasticEdges: { ...(p.elasticEdges || {}), [activeEdgeIdx]: { ratio: r, strength: 0.88 } },
+                                }))
+                              }
+                              className={`rounded-lg py-1 text-[9px] font-medium transition ${
+                                Math.abs(activeEdgeElastic.ratio - r) < 0.03
+                                  ? 'bg-white text-black font-semibold'
+                                  : 'bg-white/[0.06] text-zinc-300 hover:bg-white/[0.12]'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                        <SliderRow
+                          label="Gather Ratio"
+                          value={activeEdgeElastic.ratio}
+                          min={0.40}
+                          max={1.25}
+                          step={0.02}
+                          onChange={(v) =>
+                            updatePiece(activeEdgePiece.id, (p) => ({
+                              ...p,
+                              elasticEdges: { ...(p.elasticEdges || {}), [activeEdgeIdx]: { ratio: v, strength: 0.88 } },
+                            }))
+                          }
+                        />
+                        <label className="flex cursor-pointer items-center gap-1.5 text-[9.5px] text-zinc-300">
+                          <input
+                            type="checkbox"
+                            checked={isPinned}
+                            onChange={(e) =>
+                              updatePiece(activeEdgePiece.id, (p) => ({
+                                ...p,
+                                pinnedEdges: e.target.checked
+                                  ? Array.from(new Set([...p.pinnedEdges, activeEdgeIdx]))
+                                  : p.pinnedEdges.filter((x) => x !== activeEdgeIdx),
+                              }))
+                            }
+                          />
+                          Auto-Pin Height (keeps waistband from sliding down)
+                        </label>
+                      </div>
+                    );
+                  })() : (
+                    <div className="rounded-xl border border-dashed border-white/[0.10] bg-[#09090b] p-2 text-[9.5px] text-zinc-400">
+                      Click any edge on the 2D pattern (like a skirt waist or sleeve cuff), then click <strong className="text-white">Enable Elastic</strong>.
+                    </div>
+                  )}
+                </div>
+
+                {/* Binding Border, Topstitching & 3D Buttons */}
+                <div className="space-y-2 rounded-2xl border border-white/[0.09] bg-[#16161a] p-3">
+                  <div className="text-[10.5px] font-semibold text-white">Borders, Stitch &amp; 3D Buttons</div>
                   {activeEdgePiece && (
-                    <>
+                    <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-1">
-                        <span className="text-[9.5px] text-[#9aa3b2]">Binding Border</span>
+                        <span className="text-[9.5px] text-zinc-400">Edge Binding Border</span>
                         <button
                           type="button"
                           onClick={() =>
@@ -2574,7 +3283,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                             }))
                           }
                           className={`rounded-full px-2 py-0.5 text-[9px] font-semibold ${
-                            activeEdgeTrim?.binding ? 'bg-[#ff9f0a] text-black' : 'bg-white/[0.08] text-[#cbd5e1]'
+                            activeEdgeTrim?.binding ? 'bg-white text-black' : 'bg-white/[0.08] text-zinc-300'
                           }`}
                         >
                           {activeEdgeTrim?.binding ? 'ON' : 'Add'}
@@ -2591,7 +3300,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                                 binding: { ...cur.binding!, color: e.target.value },
                               }))
                             }
-                            className="h-5 w-6 cursor-pointer rounded border border-white/[0.12] bg-transparent p-0"
+                            className="h-5 w-6 cursor-pointer rounded border border-white/[0.15] bg-transparent p-0"
                           />
                           <input
                             type="range"
@@ -2604,9 +3313,9 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                                 binding: { ...cur.binding!, widthMm: Number(e.target.value) },
                               }))
                             }
-                            className="flex-1 accent-[#ff9f0a]"
+                            className="flex-1"
                           />
-                          <label className="flex items-center gap-0.5 text-[9px] text-[#cbd5e1]">
+                          <label className="flex items-center gap-0.5 text-[9px] text-zinc-300">
                             <input
                               type="checkbox"
                               checked={Boolean(activeEdgeTrim.binding.accentStripe)}
@@ -2622,8 +3331,8 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                         </div>
                       )}
 
-                      <div className="flex items-center justify-between gap-1 pt-0.5">
-                        <span className="text-[9.5px] text-[#9aa3b2]">Topstitching</span>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[9.5px] text-zinc-400">Topstitching</span>
                         <button
                           type="button"
                           onClick={() =>
@@ -2635,7 +3344,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                             }))
                           }
                           className={`rounded-full px-2 py-0.5 text-[9px] font-semibold ${
-                            activeEdgeTrim?.topstitch ? 'bg-[#ffd60a] text-black' : 'bg-white/[0.08] text-[#cbd5e1]'
+                            activeEdgeTrim?.topstitch ? 'bg-white text-black' : 'bg-white/[0.08] text-zinc-300'
                           }`}
                         >
                           {activeEdgeTrim?.topstitch ? 'ON' : 'Add'}
@@ -2651,7 +3360,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                                 topstitch: { ...cur.topstitch!, style: e.target.value as 'single' | 'double' | 'zigzag' },
                               }))
                             }
-                            className="flex-1 rounded bg-[#101216] px-1 py-0.5 text-[9px] text-white"
+                            className="flex-1 rounded-lg bg-[#09090b] px-1.5 py-0.5 text-[9.5px] text-white"
                           >
                             <option value="single">Single</option>
                             <option value="double">Double</option>
@@ -2666,107 +3375,79 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                                 topstitch: { ...cur.topstitch!, color: e.target.value },
                               }))
                             }
-                            className="h-5 w-6 rounded border border-white/[0.12] bg-transparent p-0"
+                            className="h-5 w-6 rounded border border-white/[0.15] bg-transparent p-0"
                           />
                         </div>
                       )}
-                    </>
+                    </div>
                   )}
-                </div>
 
-                {/* 3D Buttons Card */}
-                <div className="space-y-1.5 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-2.5">
-                  <div className="flex items-center justify-between text-[10px] font-semibold text-white">
-                    <span>3D Buttons ({(project.buttons || []).length})</span>
-                    <button
-                      type="button"
-                      onClick={() => selectTool('button')}
-                      className={`rounded-full px-2 py-0.5 text-[9px] ${
-                        tool === 'button' ? 'bg-[#ffd60a] text-black' : 'bg-white/[0.08] text-[#cbd5e1]'
-                      }`}
-                    >
-                      Place
-                    </button>
-                  </div>
-
-                  <div className="flex gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setButtonMode('single')}
-                      className={`flex-1 rounded-lg py-0.5 text-[9.5px] font-medium ${
-                        buttonMode === 'single' ? 'bg-white/[0.16] text-white' : 'bg-white/[0.04] text-[#8e96a6]'
-                      }`}
-                    >
-                      Single
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setButtonMode('row')}
-                      className={`flex-1 rounded-lg py-0.5 text-[9.5px] font-medium ${
-                        buttonMode === 'row' ? 'bg-white/[0.16] text-white' : 'bg-white/[0.04] text-[#8e96a6]'
-                      }`}
-                    >
-                      Auto-Row ({buttonRowCount})
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap gap-1">
-                    {BUTTON_STYLES.map((st) => (
+                  <div className="space-y-1.5 border-t border-white/[0.08] pt-2">
+                    <div className="flex items-center justify-between text-[10px] font-semibold text-white">
+                      <span>3D Buttons ({(project.buttons || []).length})</span>
                       <button
-                        key={st.id}
                         type="button"
-                        onClick={() => {
-                          setButtonStyle(st.id);
-                          setButtonColor(st.defaultColor);
-                        }}
-                        className={`rounded-full px-1.5 py-0.5 text-[9px] ${
-                          buttonStyle === st.id ? 'bg-[#ffd60a] font-semibold text-black' : 'bg-white/[0.06] text-[#cbd5e1]'
+                        onClick={() => selectTool('button')}
+                        className={`rounded-full px-2 py-0.5 text-[9px] font-semibold ${
+                          tool === 'button' ? 'bg-white text-black' : 'bg-white/[0.08] text-zinc-300'
                         }`}
                       >
-                        {st.label}
+                        Place
                       </button>
-                    ))}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {BUTTON_STYLES.map((st) => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => {
+                            setButtonStyle(st.id);
+                            setButtonColor(st.defaultColor);
+                          }}
+                          className={`rounded-full px-2 py-0.5 text-[9px] ${
+                            buttonStyle === st.id ? 'bg-white font-semibold text-black' : 'bg-white/[0.06] text-zinc-300'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setButtonMode(buttonMode === 'single' ? 'row' : 'single')}
+                        className="rounded-lg bg-white/[0.08] px-2 py-0.5 text-[9px] text-white"
+                      >
+                        {buttonMode === 'single' ? 'Single' : `Row (${buttonRowCount})`}
+                      </button>
+                      <input
+                        type="color"
+                        value={buttonColor}
+                        onChange={(e) => setButtonColor(e.target.value)}
+                        className="h-5 w-6 rounded border border-white/[0.15] bg-transparent p-0"
+                      />
+                      <input
+                        type="range"
+                        min={4}
+                        max={16}
+                        step={0.5}
+                        value={buttonRadiusMm}
+                        onChange={(e) => setButtonRadiusMm(Number(e.target.value))}
+                        className="flex-1"
+                      />
+                      <span className="text-[9px] text-zinc-400">{buttonRadiusMm}mm</span>
+                    </div>
                   </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="color"
-                      value={buttonColor}
-                      onChange={(e) => setButtonColor(e.target.value)}
-                      className="h-5 w-6 rounded border border-white/[0.12] bg-transparent p-0"
-                    />
-                    <input
-                      type="range"
-                      min={4}
-                      max={16}
-                      step={0.5}
-                      value={buttonRadiusMm}
-                      onChange={(e) => setButtonRadiusMm(Number(e.target.value))}
-                      className="flex-1 accent-[#ffd60a]"
-                    />
-                    <span className="text-[9px] text-[#9aa3b2]">{buttonRadiusMm}mm</span>
-                  </div>
-
-                  {buttonMode === 'row' && (
-                    <SliderRow
-                      label="Row Count"
-                      value={buttonRowCount}
-                      min={2}
-                      max={8}
-                      step={1}
-                      onChange={(v) => setButtonRowCount(v)}
-                    />
-                  )}
                 </div>
 
                 {/* Internal Lines & Pockets Card */}
-                <div className="space-y-1.5 rounded-2xl border border-white/[0.08] bg-white/[0.03] p-2.5">
-                  <div className="flex items-center justify-between text-[10px] font-semibold text-white">
-                    <span>Internal Lines</span>
+                <div className="space-y-2 rounded-2xl border border-white/[0.09] bg-[#16161a] p-3">
+                  <div className="flex items-center justify-between text-[10.5px] font-semibold text-white">
+                    <span>Internal Lines &amp; Pockets</span>
                     <button
                       type="button"
                       onClick={() => selectTool('internal')}
-                      className="rounded-full bg-[#64d2ff]/20 px-2 py-0.5 text-[9px] font-semibold text-[#64d2ff]"
+                      className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[9px] font-semibold text-white hover:bg-white hover:text-black"
                     >
                       + Draw
                     </button>
@@ -2775,17 +3456,17 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                     type="button"
                     disabled={!selectedPiece}
                     onClick={handleAddPocket}
-                    className="w-full rounded-xl border border-white/[0.1] bg-white/[0.05] py-1 text-[9.5px] font-semibold text-[#64d2ff] transition hover:bg-white/[0.1] disabled:opacity-40"
+                    className="w-full rounded-xl bg-white py-1.5 text-[10px] font-semibold text-black transition hover:bg-zinc-200 disabled:opacity-40"
                   >
                     + 1-Click Patch Pocket
                   </button>
-                  <div className="max-h-20 space-y-1 overflow-y-auto">
+                  <div className="max-h-24 space-y-1 overflow-y-auto">
                     {(selectedPiece?.internalLines || []).map((ln) => (
                       <div
                         key={ln.id}
-                        className="flex items-center justify-between rounded-lg bg-white/[0.04] px-2 py-1 text-[9.5px]"
+                        className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-[#09090b] px-2.5 py-1.5 text-[9.5px]"
                       >
-                        <span className="truncate text-[#dce2ee]">
+                        <span className="truncate text-zinc-200">
                           {ln.kind === 'fold' ? 'Fold' : 'Stitch'} · {ln.name}
                         </span>
                         <button
@@ -2797,7 +3478,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                               internalLines: (p.internalLines || []).filter((x) => x.id !== ln.id),
                             }))
                           }
-                          className="text-[#ff6961] hover:opacity-80"
+                          className="text-zinc-400 hover:text-white"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>

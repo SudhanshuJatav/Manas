@@ -222,20 +222,22 @@ export async function downloadSharedAnimationLibraryGlb(spec: CharacterSpec): Pr
   return filename;
 }
 
-export async function exportToDisk(spec: CharacterSpec, output_dir: string) {
+export async function exportToDisk(spec: CharacterSpec, output_dir: string, custom_filename?: string) {
   const base = await getEngineBaseUrl();
   const res = await fetch(`${base}/api/export/disk`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ spec, output_dir }),
+    body: JSON.stringify({ spec, output_dir, custom_filename }),
   });
   if (!res.ok) throw new Error(`Export failed (${res.status})`);
   return res.json();
 }
 
-export async function downloadCharacterExport(spec: CharacterSpec): Promise<string> {
+export async function downloadCharacterExport(spec: CharacterSpec, customFilename?: string): Promise<string> {
   const base = await getEngineBaseUrl();
-  const res = await fetch(`${base}/api/export/download`, {
+  const cleanName = (customFilename || spec.name || 'Manas_Character').trim();
+  const qs = cleanName ? `?filename=${encodeURIComponent(cleanName)}` : '';
+  const res = await fetch(`${base}/api/export/download${qs}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(spec),
@@ -243,7 +245,8 @@ export async function downloadCharacterExport(spec: CharacterSpec): Promise<stri
   if (!res.ok) throw new Error(`Export download failed (${res.status})`);
   const disp = res.headers.get('Content-Disposition') || '';
   const match = disp.match(/filename="([^"]+)"/);
-  const filename = match ? match[1] : `${spec.name}.glb`;
+  const fallback = cleanName.toLowerCase().endsWith('.glb') ? cleanName : `${cleanName}.glb`;
+  const filename = match ? match[1] : fallback;
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

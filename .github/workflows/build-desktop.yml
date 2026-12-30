@@ -118,35 +118,30 @@ jobs:
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v3.3.0' }}
-          name: "Manas v3.3.0 — Pro Cloth Physics, Blank-First Pattern Studio & Tier 1 Tailoring"
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v4.0.0' }}
+          name: "Manas v4.0.0 — Final Monochrome Studio, Pre-Bake UV Cloth, 3D Panel Transform & Blender Modal Posing"
           make_latest: true
           body: |
-            ## Manas v3.3.0 — Pro Cloth Physics, Blank-First Pattern Studio & Tier 1 Tailoring
+            ## Manas v4.0.0 — Final Monochrome Studio Release
 
             **No Python, No Node.js, No Terminal Required!** Just download and double-click:
 
-            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-3.3.0.exe`
-            - **Windows Portable (Instant Run, No Install):** `Manas-3.3.0-Portable.exe`
-            - **Linux:** `Manas-3.3.0.AppImage`
+            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-4.0.0.exe`
+            - **Windows Portable (Instant Run, No Install):** `Manas-4.0.0-Portable.exe`
+            - **Linux:** `Manas-4.0.0.AppImage`
 
             *(Windows SmartScreen note: Since this is an unsigned indie open-source `.exe`, Windows Defender may show "Windows protected your PC" on first run — click **More info → Run anyway**.)*
 
-            ### What's New in v3.3.0
-            - **Upgraded Cloth Physics Solver (No Falling Off, No Clipping, No Open Seams)**:
-              - **Two-Phase Zero-Gravity Sewing + Coupled Seam Locking**: Holds gravity at zero while floating panels zip completely shut above the shoulders (`4` substeps/frame, `6` alternating Gauss-Seidel iterations per substep), followed by a smooth gravity ramp and post-collision shared-normal seam welding. Finished seam threads automatically fade away.
-              - **True Coulomb Static Friction**: Delayed static locking lets collars and shoulder seams settle smoothly flat before locking tangential creep so tops hang naturally on the shoulders instead of sliding off.
-              - **Watertight Inset Multi-Capsule Core**: Overlapping chest, ribcage, upper-chest, hip, trapezius, deltoid, and neck capsules strictly inset inside the visible skin mesh plus weighted 3-nearest surface push-out prevent clipping/tunneling without inflating collars.
-              - **Hard Per-Fabric Max-Stretch Limits**: Realistic strain ceilings prevent impossible stretching (*Leather `1.5%`, Denim `2%`, Khadi / Linen `2.5%`, Cotton `3.5%`, Silk `4%`, Chiffon `6%`, Wool `8%`*).
-            - **Apple-Inspired Blank-First Pattern Studio**:
-              - Opens directly onto a serene blank grid in **`Draw`** mode with toggleable 1:1 cm `FRONT` / `BACK` body silhouette guides (`Shoulder`, `Waist`, `Hip`, `Hem`), orthogonal snap lines, live `cm` segment readouts, and `Enter` / `Backspace` / `Esc` shortcuts.
-              - **Direct On-Curve In/Out Edge Bending**: Drag any blue midpoint handle to bend edges smoothly inward or outward directly through your cursor; double-click to straighten. Double-click edges to add corners (or `Backspace` to delete) with full seam/pin/trim remapping.
-              - **1-Click `Copy as Back` & `+ New Panel`**, plus **Color-Coded Sewing** with `Auto` + 8 stitch colors, hover length & direction arrows, live rubber-band line, matching numbered badges (`1`, `2`, `3`…), and smart 3D auto-direction so seams never twist.
-              - **Resizable Split Screen** (`26%–74%`, double-click to reset `50/50`) with exact `svg.getScreenCTM()` pixel-accurate drafting, non-overlapping floating 5-tool dock (`Shape`, `Draw`, `Sew`, `Anchor`, `Detail`), calm collapsible 4-card inspector (`Panel`, `Seams`, `Fabric & Fit`, `Finishing`), and dedicated **40-step pattern Undo/Redo** (`Ctrl+Z` / `Ctrl+Shift+Z`).
-
-            ### Plus all v3.2.0 Tier 1 Tailoring & Studio Features
-            - **Per-Piece Cloth Thickness & Beveled Hems (`0.5–6.0 mm`)**, **Internal Lines & 1-Click Patch Pockets (`+Pocket`)**, **Elastic Gathering Edges (`40–125%`)**, **3D Buttons & Hardware** (Single / Auto-Row, rigid single-nearest-vertex `*_Hardware` skinning), and **Texture-Baked Topstitching, Bindings/Zari Borders & PBR Normal Maps** exported directly as glTF `normalTexture`.
-            - **Full Character & Animation Studio**: 2D UV Paint Canvas, Modular Hair Studio & Library, Blender Dope Sheet & 2D Rig Picker, 4 Godot Prop Sockets, 6 Facial BlendShapes, and **100% untouched Mixamo animation retargeting** (core bones `0..52`).
+            ### What's New in v4.0.0
+            - **Spacious Black & White Card UI + Matching Monochrome Icon**: Complete visual redesign across Character, Wardrobe/Pattern Studio, Hair Studio, Animation Studio, modals, splash screen, and desktop `.ico`/`.png` icon.
+            - **Custom `.GLB` Filename on Save/Export**: Choose the exact `.glb` filename in the new Save Character modal (with native Windows/Linux Save As dialog in the desktop app and direct named download in browser).
+            - **Pre-Bake UV-Unwrapped Cloth Textures**: Every 2D pattern is UV-unwrapped before baking — apply custom image textures or procedural prints (`Stripes`, `Checks`, `Bandhani`, `Block Print`, `Zari Hem`) with scale, rotation, U/V offset & opacity live in both 2D & 3D, export a **`Download UV Template (.PNG)`**, and bake pixel-for-pixel into the exported `.glb`.
+            - **2D Editor Move → Live 3D Viewport Movement (`Sync 2D→3D`)**: Dragging a pattern shape on the 2D board immediately moves it live in the 3D viewport (keeping internal stitch lines and 3D buttons attached).
+            - **3D Cloth Shape Rotation (`Rotate X / Y / Z`)**: Rotate any panel cleanly around its own 3D centroid via numeric inputs, sliders, or quick 3D viewport overlay controls (`Tilt X`, `Yaw Y`, `Roll Z`, `Flip Face`) so sewing lines are clearly visible and top/bottom pieces orient effortlessly.
+            - **Exact Numeric Dimension Typing**: Type exact cm values for **Panel Width**, **Panel Height**, **Selected Side/Edge Length (`E0..En`)**, **Vertex `(X, Y)`**, and **3D Offsets/Rotations**.
+            - **Crystal-Clear Elastic UX**: Plain-English explanation, live **`Drafted cm → Cinched cm (%)`** readout, 1-click presets (`Soft 85%`, `Waist 70%`, `Cuff 55%`, `Ruffle 115%`), **`Auto-Pin Height`**, and zigzag elastic edge visuals on the 2D board.
+            - **Clear Dedicated Space for Top, Bottom, Drape & Accessories**: Unified home for Footwear, Headwear/Pagdi, Eyewear/Glasses, Bindi/Tilak, and Hair Accessories in both Character Outfit and Wardrobe Studio.
+            - **Blender-Style Modal Grab (`G`) & Rotate (`R`) + Axis Lock (`X`/`Y`/`Z`)**: Press `G` or `R` in Animation Studio and move the mouse directly at 60 FPS (`X`/`Y`/`Z` locks axis, `Shift` fine precision, `LMB`/`Enter` confirms, `RMB`/`Esc` cancels) — alongside the 3D gizmo and **100% untouched Mixamo animation retargeting** (core bones `0..52`).
           files: |
             release-assets/Manas-*.exe
             release-assets/Manas-*.AppImage
@@ -175,5 +170,5 @@ jobs:
       - name: Attach macOS DMG to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v3.3.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v4.0.0' }}
           files: dist-desktop/Manas-*.dmg

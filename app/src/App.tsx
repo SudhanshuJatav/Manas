@@ -73,11 +73,13 @@ import {
 } from './components/DesignStudioPanels';
 import { ColorRow, PillGroup, Section, SelectRow, SliderRow, ToggleRow } from './components/Controls';
 import { BatchFactoryModal } from './components/BatchFactoryModal';
+import { ExportGlbModal } from './components/ExportGlbModal';
 import { mirrorFullPose } from './utils/ikSolver';
 
 type WorkspaceMode = 'design' | 'wardrobe' | 'hair' | 'animation';
 type DesignTab = 'presets' | 'body' | 'face' | 'hair' | 'clothing' | 'export';
 type ClothSubTab = 'garments' | 'textures' | 'import';
+type GarmentCategoryTab = 'top' | 'bottom' | 'drape' | 'accessories';
 
 const ALL_ANIMATIONS: { id: AnimationClipName; label: string }[] = [
   { id: 'idle', label: 'Idle' },
@@ -185,6 +187,7 @@ export function App() {
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('design');
   const [activeTab, setActiveTab] = useState<DesignTab>('presets');
   const [clothSubTab, setClothSubTab] = useState<ClothSubTab>('garments');
+  const [garmentCategory, setGarmentCategory] = useState<GarmentCategoryTab>('top');
   const [texTarget, setTexTarget] = useState<'top_textile' | 'bottom_textile' | 'drape_textile'>('top_textile');
 
   const [spec, setSpec] = useState<CharacterSpec>(DEFAULT_SPEC);
@@ -199,8 +202,12 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [selectedClothPieceId, setSelectedClothPieceId] = useState<string | null>(null);
+  const modalTriggerRef = useRef<((mode: 'grab' | 'rotate') => void) | null>(null);
+  const modalActiveRef = useRef<boolean>(false);
 
   // Saved Libraries (Wardrobe & Hairstyles)
   const [savedWardrobe, setSavedWardrobe] = useState<SavedWardrobeItem[]>([]);
@@ -601,6 +608,7 @@ export function App() {
           setGizmoMode('translate');
           setAxisLock('XYZ');
           if (!selectedIKHandle) setSelectedIKHandle('IK_Hand_R');
+          modalTriggerRef.current?.('grab');
           return;
         }
         if (lower === 'r' && !mod && !e.altKey) {
@@ -609,9 +617,10 @@ export function App() {
           setSelectedIKHandle(null);
           setGizmoMode('rotate');
           setAxisLock('XYZ');
+          modalTriggerRef.current?.('rotate');
           return;
         }
-        if (!mod && !e.altKey && poseMode && (lower === 'x' || lower === 'y' || lower === 'z')) {
+        if (!mod && !e.altKey && poseMode && !modalActiveRef.current && (lower === 'x' || lower === 'y' || lower === 'z')) {
           e.preventDefault();
           const ax = lower.toUpperCase() as 'X' | 'Y' | 'Z';
           setAxisLock((prev) => (prev === ax ? 'XYZ' : ax));
@@ -1231,10 +1240,15 @@ export function App() {
     handleLoadSavedClipOntoCharacter(clip);
   };
 
-  const handleExportDownload = async () => {
+  const handleExportDownload = async (customFilename?: string) => {
+    const cleanStem = (customFilename || spec.name || 'Manas_Character').trim();
     setExporting(true);
     try {
-      const fn = await downloadCharacterExport(spec);
+      const fn = await downloadCharacterExport({ ...spec, name: cleanStem }, cleanStem);
+      if (cleanStem && cleanStem !== spec.name) {
+        setSpec((prev) => ({ ...prev, name: cleanStem }));
+      }
+      setExportModalOpen(false);
       flashToast(`Exported ${fn}`);
     } catch (e: any) {
       setError(e.message);
@@ -1243,20 +1257,65 @@ export function App() {
     }
   };
 
-  const handleExportToGodotFolder = async () => {
-    if (!window.manasDesktop?.pickDirectory) return handleExportDownload();
-    const dir = await window.manasDesktop.pickDirectory('Choose Godot Project Folder');
-    if (!dir) return;
-    setExporting(true);
-    try {
-      const res = await exportToDisk(spec, dir);
-      flashToast(`Exported ${res.files.length} file(s) to ${dir}`);
-    } catch (e: any) {
-      setError(e.message);
-    } finally {
-      setExporting(false);
+  const handleExportSaveAsElectron = async (customFilename?: string) => {
+    const cleanStem = (customFilename || spec.name || 'Manas_Character').trim();
+    if (window.manasDesktop?.pickSaveFile) {
+      const picked = await window.manasDesktop.pickSaveFile(`${cleanStem}.glb`, 'Save Character as .GLB');
+      if (!picked) return;
+      setExporting(true);
+      try {
+        const chosenName = picked.baseName || cleanStem;
+        const res = await exportToDisk({ ...spec, name: chosenName }, picked.dir, chosenName);
+        setSpec((prev) => ({ ...prev, name: chosenName }));
+        setExportModalOpen(false);
+        flashToast(`Saved ${chosenName}.glb (${res.files.length} file(s)) to ${picked.dir}`);
+      } catch (e: any) {
+        setError(e.message);
+      } finally {
+        setExporting(false);
+      }
+      return;
     }
+    if (window.manasDesktop?.pickDirectory) {
+      const dir = await window.manasDesktop.pickDirectory('Choose Godot Project Folder');
+      if (!dir) return;
+      setExporting(true);
+      try {
+        const res = await exportToDisk({ ...spec, name: cleanStem }, dir, cleanStem);
+        setSpec((prev) => ({ ...prev, name: cleanStem }));
+        setExportModalOpen(false);
+        flashToast(`Saved ${cleanStem}.glb (${res.files.length} file(s)) to ${dir}`);
+      } catch (e: any) {
+        setError(e.message);
+      } finally {
+        setExporting(false);
+      }
+      return;
+    }
+    return handleExportDownload(cleanStem);
   };
+
+  const handleUpdateClothPiece3D = useCallback(
+    (
+      pieceId: string,
+      patch: {
+        offsetX?: number;
+        offsetY?: number;
+        offsetZ?: number;
+        rotateX?: number;
+        rotateY?: number;
+        rotateZ?: number;
+        flipNormal?: boolean;
+      }
+    ) => {
+      const cur = latestPatternRef.current;
+      handleChangeClothPatternProject({
+        ...cur,
+        pieces: cur.pieces.map((p) => (p.id === pieceId ? { ...p, ...patch } : p)),
+      });
+    },
+    [handleChangeClothPatternProject]
+  );
 
   const activeCustomClip = spec.export.custom_animations.find((c) => c.name === activeClip) || null;
 
@@ -1265,7 +1324,7 @@ export function App() {
     { id: 'body', label: 'Body', icon: <User className="h-3.5 w-3.5" /> },
     { id: 'face', label: 'Face', icon: <Smile className="h-3.5 w-3.5" /> },
     { id: 'hair', label: 'Hair', icon: <Scissors className="h-3.5 w-3.5" /> },
-    { id: 'clothing', label: 'Clothes', icon: <Shirt className="h-3.5 w-3.5" /> },
+    { id: 'clothing', label: 'Outfit', icon: <Shirt className="h-3.5 w-3.5" /> },
     { id: 'export', label: 'Export', icon: <Gamepad2 className="h-3.5 w-3.5" /> },
   ];
 
@@ -1273,47 +1332,49 @@ export function App() {
   const isParametricBottom = ['jeans', 'pajama', 'churidar', 'dhoti', 'lungi', 'saree_skirt'].includes(spec.clothing.bottom) && !spec.clothing.bottom_custom_mhclo;
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#1e1f22] text-[#e0e0e0]">
-      {/* Blender-Style Top Menu & 4-Studio Workspace Switcher Bar */}
-      <header className="flex h-10 shrink-0 items-center justify-between border-b border-[#3a3a3a] bg-[#25272b] px-2.5 text-[11px]">
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5">
-            <div className="flex h-6 w-6 items-center justify-center rounded bg-[#e87a24] font-bold text-black">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#09090b] text-zinc-100">
+      {/* Spacious Black & White Studio Top Header Bar */}
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-white/[0.09] bg-[#0e0e11] px-3.5 text-[11px]">
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-xl border border-white/20 bg-white font-black tracking-tighter text-black shadow-sm">
               M
             </div>
-            <span className="font-semibold tracking-tight text-white">Manas</span>
-            <span className="rounded bg-[#34373e] px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">v3.3</span>
+            <span className="text-[13px] font-semibold tracking-tight text-white">Manas</span>
+            <span className="rounded-full border border-white/[0.14] bg-white/[0.06] px-2 py-0.5 font-mono text-[9.5px] font-semibold text-zinc-300">
+              v4.0
+            </span>
           </div>
 
-          <div className="flex rounded-md border border-[#444852] bg-[#1a1b1f] p-0.5">
+          <div className="flex rounded-xl border border-white/[0.10] bg-[#09090b] p-0.5">
             <button
               onClick={() => handleSwitchWorkspace('design')}
-              className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
-                workspaceMode === 'design' ? 'bg-[#e87a24] text-black shadow-sm' : 'text-[#b5bac4] hover:text-white'
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-medium transition ${
+                workspaceMode === 'design' ? 'bg-white font-semibold text-black shadow-sm' : 'text-zinc-400 hover:text-white'
               }`}
             >
               <Palette className="h-3.5 w-3.5" /> Character
             </button>
             <button
               onClick={() => handleSwitchWorkspace('wardrobe')}
-              className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
-                workspaceMode === 'wardrobe' ? 'bg-emerald-500 text-black shadow-sm' : 'text-[#b5bac4] hover:text-white'
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-medium transition ${
+                workspaceMode === 'wardrobe' ? 'bg-white font-semibold text-black shadow-sm' : 'text-zinc-400 hover:text-white'
               }`}
             >
               <Shirt className="h-3.5 w-3.5" /> Wardrobe Studio
             </button>
             <button
               onClick={() => handleSwitchWorkspace('hair')}
-              className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
-                workspaceMode === 'hair' ? 'bg-purple-500 text-white shadow-sm' : 'text-[#b5bac4] hover:text-white'
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-medium transition ${
+                workspaceMode === 'hair' ? 'bg-white font-semibold text-black shadow-sm' : 'text-zinc-400 hover:text-white'
               }`}
             >
               <Scissors className="h-3.5 w-3.5" /> Hair Studio
             </button>
             <button
               onClick={() => handleSwitchWorkspace('animation')}
-              className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
-                workspaceMode === 'animation' ? 'bg-[#4772b3] text-white shadow-sm' : 'text-[#b5bac4] hover:text-white'
+              className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-medium transition ${
+                workspaceMode === 'animation' ? 'bg-white font-semibold text-black shadow-sm' : 'text-zinc-400 hover:text-white'
               }`}
             >
               <Clapperboard className="h-3.5 w-3.5" /> Animation
@@ -1324,16 +1385,16 @@ export function App() {
             type="text"
             value={spec.name}
             onChange={(e) => setSpec((prev) => ({ ...prev, name: e.target.value }))}
-            className="w-28 rounded border border-[#444] bg-[#1a1b1f] px-2 py-0.5 text-[11px] text-white outline-none focus:border-[#4772b3]"
+            className="w-32 rounded-xl border border-white/[0.10] bg-[#09090b] px-2.5 py-1 text-[11px] font-medium text-white outline-none transition focus:border-white/50"
             title="Character Export Name"
           />
 
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-1">
             <button
               onClick={handleUndo}
               disabled={historyCounts.undo === 0}
               title="Undo (Ctrl+Z)"
-              className="rounded border border-[#444] bg-[#2e3036] p-1 text-[#cfd4dc] hover:text-white disabled:opacity-35"
+              className="rounded-xl border border-white/[0.10] bg-white/[0.04] p-1.5 text-zinc-300 transition hover:bg-white/[0.1] hover:text-white disabled:opacity-30"
             >
               <Undo2 className="h-3.5 w-3.5" />
             </button>
@@ -1341,50 +1402,49 @@ export function App() {
               onClick={handleRedo}
               disabled={historyCounts.redo === 0}
               title="Redo (Ctrl+Shift+Z)"
-              className="rounded border border-[#444] bg-[#2e3036] p-1 text-[#cfd4dc] hover:text-white disabled:opacity-35"
+              className="rounded-xl border border-white/[0.10] bg-white/[0.04] p-1.5 text-zinc-300 transition hover:bg-white/[0.1] hover:text-white disabled:opacity-30"
             >
               <Redo2 className="h-3.5 w-3.5" />
             </button>
+            <button onClick={handleSaveProjectJson} title="Save Character Project (.manas.json)" className="rounded-xl border border-white/[0.10] bg-white/[0.04] p-1.5 text-zinc-300 transition hover:bg-white/[0.1] hover:text-white">
+              <Save className="h-3.5 w-3.5" />
+            </button>
+            <label title="Open Character Project (.manas.json)" className="cursor-pointer rounded-xl border border-white/[0.10] bg-white/[0.04] p-1.5 text-zinc-300 transition hover:bg-white/[0.1] hover:text-white">
+              <FolderOpen className="h-3.5 w-3.5" />
+              <input type="file" accept=".json" onChange={handleLoadProjectJson} className="hidden" />
+            </label>
+            <button
+              onClick={() => setShortcutsOpen(true)}
+              title="Blender Keyboard Shortcuts (?)"
+              className="rounded-xl border border-white/[0.10] bg-white/[0.04] p-1.5 text-zinc-300 transition hover:bg-white hover:text-black"
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+            </button>
           </div>
-
-          <button onClick={handleSaveProjectJson} title="Save Character Project (.manas.json)" className="rounded border border-[#444] bg-[#2e3036] p-1 text-[#cfd4dc] hover:text-white">
-            <Save className="h-3.5 w-3.5" />
-          </button>
-          <label title="Open Character Project (.manas.json)" className="cursor-pointer rounded border border-[#444] bg-[#2e3036] p-1 text-[#cfd4dc] hover:text-white">
-            <FolderOpen className="h-3.5 w-3.5" />
-            <input type="file" accept=".json" onChange={handleLoadProjectJson} className="hidden" />
-          </label>
-          <button
-            onClick={() => setShortcutsOpen(true)}
-            title="Blender Keyboard Shortcuts (?)"
-            className="rounded border border-[#444] bg-[#2e3036] p-1 text-cyan-300 hover:bg-[#3a3d46] hover:text-white"
-          >
-            <HelpCircle className="h-3.5 w-3.5" />
-          </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           <button
             onClick={handleFilteredRandomize}
             disabled={randomizing}
             title="Randomize using your active filters in the Presets tab"
-            className="flex items-center gap-1 rounded border border-[#4a4a4a] bg-[#33363c] px-2 py-1 text-[11px] font-medium text-white hover:border-[#e87a24] hover:bg-[#3d4149]"
+            className="flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-[11px] font-medium text-white transition hover:border-white/40 hover:bg-white/[0.12]"
           >
-            <Shuffle className="h-3.5 w-3.5 text-[#e87a24]" />
+            <Shuffle className="h-3.5 w-3.5" />
             Randomize
           </button>
 
           <button
             onClick={() => setBatchOpen(true)}
-            className="flex items-center gap-1 rounded border border-[#4a4a4a] bg-[#33363c] px-2 py-1 text-[11px] text-[#ddd] hover:bg-[#3d4149]"
+            className="flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-white/40 hover:bg-white/[0.12] hover:text-white"
           >
-            <Users className="h-3.5 w-3.5 text-[#7ab3ff]" /> Crowd Batch
+            <Users className="h-3.5 w-3.5" /> Crowd Batch
           </button>
 
           <button
-            onClick={window.manasDesktop?.isElectron ? handleExportToGodotFolder : handleExportDownload}
+            onClick={() => setExportModalOpen(true)}
             disabled={exporting}
-            className="flex items-center gap-1.5 rounded bg-[#4772b3] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#5986c9] disabled:opacity-60"
+            className="flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-[11px] font-semibold text-black shadow-sm transition hover:bg-zinc-200 disabled:opacity-60"
           >
             {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : window.manasDesktop?.isElectron ? <FolderOutput className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
             Export .GLB
@@ -1459,12 +1519,16 @@ export function App() {
             }
             clothResetToken={clothResetToken}
             clothBakeRef={clothBakeRef}
+            selectedClothPieceId={selectedClothPieceId}
+            onUpdateClothPiece3D={handleUpdateClothPiece3D}
+            modalTriggerRef={modalTriggerRef}
+            modalActiveRef={modalActiveRef}
           />
 
           {workspaceMode !== 'animation' ? (
-            <div className="flex h-8 shrink-0 items-center justify-between border-t border-[#383838] bg-[#24262a] px-3 text-[10px]">
+            <div className="flex h-10 shrink-0 items-center justify-between border-t border-white/[0.09] bg-[#111114] px-3.5 text-[10.5px]">
               <div className="flex items-center gap-1.5 overflow-x-auto">
-                <span className="text-[#8e95a0]">Preview Motion:</span>
+                <span className="text-zinc-500">Preview:</span>
                 {['BindPose', 'Idle', 'Walk', 'Run', 'Namaste'].map((clipName) => (
                   <button
                     key={clipName}
@@ -1474,10 +1538,10 @@ export function App() {
                       setActiveClip(clipName);
                       setPlaying(clipName !== 'BindPose');
                     }}
-                    className={`rounded px-2 py-0.5 transition ${
+                    className={`rounded-lg px-2.5 py-1 transition ${
                       activeClip === clipName && !poseMode
-                        ? 'bg-[#4772b3] font-semibold text-white'
-                        : 'bg-[#1d1f23] text-[#aeb5c0] hover:text-white'
+                        ? 'bg-white font-semibold text-black'
+                        : 'bg-white/[0.04] text-zinc-400 hover:bg-white/[0.1] hover:text-white'
                     }`}
                   >
                     {clipName === 'BindPose' ? 'A-Pose' : clipName}
@@ -1492,10 +1556,10 @@ export function App() {
                       setActiveClip(c.name);
                       setPlaying(true);
                     }}
-                    className={`rounded px-2 py-0.5 transition ${
+                    className={`rounded-lg px-2.5 py-1 transition ${
                       activeClip === c.name && !poseMode
-                        ? 'bg-emerald-600 font-semibold text-white'
-                        : 'bg-[#1d1f23] text-emerald-300 hover:text-white'
+                        ? 'bg-white font-semibold text-black'
+                        : 'border border-white/[0.12] bg-white/[0.04] text-zinc-200 hover:text-white'
                     }`}
                   >
                     ★ {c.name}
@@ -1504,7 +1568,7 @@ export function App() {
               </div>
               <button
                 onClick={() => handleSwitchWorkspace('animation')}
-                className="flex shrink-0 items-center gap-1 rounded border border-[#4772b3]/60 bg-[#233248] px-2.5 py-0.5 text-[10px] font-medium text-[#b9d4ff] hover:bg-[#2d415e]"
+                className="flex shrink-0 items-center gap-1.5 rounded-xl border border-white/[0.14] bg-white/[0.05] px-3 py-1 text-[10.5px] font-medium text-white transition hover:bg-white hover:text-black"
               >
                 <Clapperboard className="h-3 w-3" /> Open Animation Studio →
               </button>
@@ -1560,7 +1624,7 @@ export function App() {
           )}
         </div>
 
-        {/* Draggable Apple-style Split-Screen Divider in Cloth Studio */}
+        {/* Draggable Split-Screen Divider in Cloth Studio */}
         {workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer' && (
           <div
             role="separator"
@@ -1572,39 +1636,39 @@ export function App() {
               setIsResizingSplit(true);
             }}
             onDoubleClick={() => setDesignerSplitPct(50)}
-            className="group relative flex w-2 shrink-0 cursor-col-resize items-center justify-center bg-[#18191e] transition-colors hover:bg-[#0a84ff]/25"
+            className="group relative flex w-2 shrink-0 cursor-col-resize items-center justify-center bg-[#0c0c0f] transition-colors hover:bg-white/15"
           >
-            <div className="h-10 w-1 rounded-full bg-white/20 transition-colors group-hover:bg-[#0a84ff]" />
+            <div className="h-12 w-1 rounded-full bg-white/20 transition-colors group-hover:bg-white" />
           </div>
         )}
 
-        {/* Right Side Inspector (Resizable Split Screen in 2D Pattern & 3D Sewing Studio!) */}
+        {/* Right Side Inspector (Spacious Black & White Cards) */}
         <aside
           style={
             workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer'
               ? { width: `${designerSplitPct}%`, minWidth: 360 }
               : undefined
           }
-          className={`flex shrink-0 border-l border-white/[0.08] bg-[#1e2025] ${
+          className={`flex shrink-0 border-l border-white/[0.09] bg-[#0c0c0f] ${
             workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer'
               ? isResizingSplit
                 ? ''
                 : 'transition-[width] duration-150'
-              : 'w-[380px]'
+              : 'w-[400px]'
           }`}
         >
           {workspaceMode === 'design' ? (
             <>
-              <div className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-[#36383e] bg-[#1e2024] py-2">
+              <div className="flex w-14 shrink-0 flex-col items-center gap-1.5 border-r border-white/[0.08] bg-[#0e0e11] py-3">
                 {DESIGN_TABS.map((t) => (
                   <button
                     key={t.id}
                     onClick={() => setActiveTab(t.id)}
                     title={t.label}
-                    className={`flex w-10 flex-col items-center gap-0.5 rounded py-1.5 text-[9px] transition ${
+                    className={`flex w-11 flex-col items-center gap-1 rounded-xl py-2 text-[9.5px] font-medium transition ${
                       activeTab === t.id
-                        ? 'bg-[#4772b3] font-medium text-white'
-                        : 'text-[#9ea4ae] hover:bg-[#2d3036] hover:text-white'
+                        ? 'bg-white font-semibold text-black shadow-sm'
+                        : 'text-zinc-400 hover:bg-white/[0.07] hover:text-white'
                     }`}
                   >
                     {t.icon}
@@ -1613,9 +1677,9 @@ export function App() {
                 ))}
               </div>
 
-              <div className="flex-1 overflow-y-auto p-2.5">
+              <div className="flex-1 overflow-y-auto p-3.5">
                 {activeTab === 'presets' && (
-                  <div className="space-y-2.5">
+                  <div className="space-y-3.5">
                     <SmartRandomizerPanel
                       filters={randFilters}
                       onChange={(patch) => setRandFilters((prev) => ({ ...prev, ...patch }))}
@@ -1623,7 +1687,7 @@ export function App() {
                       busy={randomizing}
                     />
                     <Section title="Starter Character Archetypes" defaultOpen>
-                      <div className="grid grid-cols-1 gap-1.5">
+                      <div className="grid grid-cols-1 gap-2">
                         {Object.entries(presets).map(([key, p]) => (
                           <button
                             key={key}
@@ -1635,19 +1699,23 @@ export function App() {
                                 export: { ...spec.export, animations: p.export.animations },
                               })
                             }
-                            className={`flex items-center justify-between rounded border px-2.5 py-2 text-left transition ${
+                            className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-left transition ${
                               spec.name === p.name
-                                ? 'border-[#e87a24] bg-[#362c24] text-white'
-                                : 'border-[#3a3c42] bg-[#2b2d32] text-[#d6d9df] hover:border-[#555]'
+                                ? 'border-white bg-white text-black'
+                                : 'border-white/[0.08] bg-[#09090b] text-zinc-200 hover:border-white/30'
                             }`}
                           >
                             <div>
-                              <div className="text-[11px] font-medium">{p.name.replace(/_/g, ' ')}</div>
-                              <div className="text-[9px] text-[#9aa0a8]">
+                              <div className="text-[11.5px] font-semibold">{p.name.replace(/_/g, ' ')}</div>
+                              <div className={`text-[9.5px] ${spec.name === p.name ? 'text-zinc-700' : 'text-zinc-500'}`}>
                                 {p.clothing.top} · {p.clothing.bottom} · {p.clothing.footwear}
                               </div>
                             </div>
-                            <span className="rounded bg-[#1e2024] px-1.5 py-0.5 text-[9px] text-[#a5abb6]">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[9.5px] font-semibold ${
+                                spec.name === p.name ? 'bg-black/10 text-black' : 'bg-white/[0.06] text-zinc-400'
+                              }`}
+                            >
                               {p.body.gender > 0.5 ? 'Masc' : 'Fem'}
                             </span>
                           </button>
@@ -1837,175 +1905,312 @@ export function App() {
                 )}
 
                 {activeTab === 'clothing' && (
-                  <div className="space-y-2.5">
-                    <div className="grid grid-cols-3 gap-1 rounded border border-[#3e4148] bg-[#1b1d21] p-0.5 text-[10px]">
-                      <button onClick={() => setClothSubTab('garments')} className={`rounded py-1 font-medium ${clothSubTab === 'garments' ? 'bg-[#4772b3] text-white' : 'text-[#9ea4ae] hover:text-white'}`}>
-                        Garments & Shoes
+                  <div className="space-y-3.5">
+                    <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/[0.10] bg-[#09090b] p-1 text-[10.5px]">
+                      <button
+                        onClick={() => setClothSubTab('garments')}
+                        className={`rounded-lg py-1.5 font-medium transition ${
+                          clothSubTab === 'garments' ? 'bg-white font-semibold text-black' : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        Outfit &amp; Gear
                       </button>
-                      <button onClick={() => setClothSubTab('textures')} className={`rounded py-1 font-medium ${clothSubTab === 'textures' ? 'bg-[#e87a24] text-black' : 'text-[#9ea4ae] hover:text-white'}`}>
-                        Textures & Art
+                      <button
+                        onClick={() => setClothSubTab('textures')}
+                        className={`rounded-lg py-1.5 font-medium transition ${
+                          clothSubTab === 'textures' ? 'bg-white font-semibold text-black' : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        Textures &amp; Art
                       </button>
-                      <button onClick={() => setClothSubTab('import')} className={`rounded py-1 font-medium ${clothSubTab === 'import' ? 'bg-emerald-600 text-white' : 'text-[#9ea4ae] hover:text-white'}`}>
+                      <button
+                        onClick={() => setClothSubTab('import')}
+                        className={`rounded-lg py-1.5 font-medium transition ${
+                          clothSubTab === 'import' ? 'bg-white font-semibold text-black' : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
                         Import 3D
                       </button>
                     </div>
 
                     {clothSubTab === 'garments' && (
-                      <>
-                        <Section title="Top Garment" defaultOpen>
-                          <select
-                            value={spec.clothing.top}
-                            onChange={(e) => updateSection('clothing', { top: e.target.value as any, top_custom_mhclo: null })}
-                            className="w-full rounded border border-[#4a4d55] bg-[#1a1c1f] px-2 py-1 text-[11px] text-white outline-none"
-                          >
-                            <option value="none">None (Bare Upper)</option>
-                            <optgroup label="MakeHuman CC0 Tailored Garments">
-                              <option value="tshirt">Relaxed T-Shirt (MakeHuman CC0)</option>
-                              <option value="mh_tshirt">Fitted T-Shirt (MakeHuman CC0)</option>
-                              <option value="mh_polo">Collared Polo Shirt (MakeHuman CC0)</option>
-                              <option value="mh_sweater">Long-Sleeve Pullover (MakeHuman CC0)</option>
-                              <option value="mh_bodice">Fitted Blouse / Bodice (MakeHuman CC0)</option>
-                            </optgroup>
-                            <optgroup label="Parametric Indian Tops (Straight Hems)">
-                              <option value="kurta_long">Long Kurta</option>
-                              <option value="kurta_short">Short Kurta / Tunic</option>
-                              <option value="sherwani">Sherwani Coat</option>
-                              <option value="nehru_jacket">Nehru Jacket</option>
-                              <option value="saree_blouse">Saree Blouse</option>
-                              <option value="choli_blouse">Choli Blouse</option>
-                            </optgroup>
-                          </select>
-                          {spec.clothing.top !== 'none' && (
-                            <>
-                              <SliderRow label="Fit / Ease" value={spec.clothing.top_ease} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { top_ease: v })} />
-                              {isParametricTop && (
-                                <>
-                                  <SelectRow
-                                    label="Neckline"
-                                    value={spec.clothing.top_neckline}
-                                    options={[
-                                      { value: 'mandarin_collar', label: 'Mandarin Collar' },
-                                      { value: 'round', label: 'Round Neck' },
-                                      { value: 'v_neck', label: 'V-Neck' },
-                                      { value: 'scoop', label: 'Scoop Neck' },
-                                      { value: 'boat_neck', label: 'Boat Neck' },
-                                      { value: 'collared_open', label: 'Open Collar' },
-                                    ]}
-                                    onChange={(v) => updateSection('clothing', { top_neckline: v as any })}
-                                  />
-                                  <SliderRow label="Hem Length" value={spec.clothing.top_hem_length} min={0} max={1} step={0.02} onChange={(v) => updateSection('clothing', { top_hem_length: v })} />
-                                  <SliderRow label="Sleeve Length" value={spec.clothing.top_sleeve_length} min={0} max={1} step={0.02} onChange={(v) => updateSection('clothing', { top_sleeve_length: v })} />
-                                  <SliderRow label="Hem Flare" value={spec.clothing.top_flare} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { top_flare: v })} />
-                                </>
-                              )}
-                            </>
-                          )}
-                        </Section>
+                      <div className="space-y-3.5">
+                        {/* Clear Dedicated Space for Top, Bottom, Drape & Accessories */}
+                        <div className="grid grid-cols-4 gap-1.5 rounded-2xl border border-white/[0.10] bg-[#141417] p-1.5 text-[10.5px]">
+                          {(
+                            [
+                              ['top', 'Top'],
+                              ['bottom', 'Bottom'],
+                              ['drape', 'Drape'],
+                              ['accessories', 'Accessories'],
+                            ] as const
+                          ).map(([catId, lbl]) => (
+                            <button
+                              key={catId}
+                              type="button"
+                              onClick={() => setGarmentCategory(catId)}
+                              className={`rounded-xl py-2 font-medium transition ${
+                                garmentCategory === catId
+                                  ? 'bg-white font-semibold text-black shadow-sm'
+                                  : 'bg-[#09090b] text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
 
-                        <Section title="Bottom Garment" defaultOpen>
-                          <select
-                            value={spec.clothing.bottom}
-                            onChange={(e) => updateSection('clothing', { bottom: e.target.value as any, bottom_custom_mhclo: null })}
-                            className="w-full rounded border border-[#4a4d55] bg-[#1a1c1f] px-2 py-1 text-[11px] text-white outline-none"
-                          >
-                            <option value="none">None</option>
-                            <optgroup label="MakeHuman CC0 Tailored Bottoms">
-                              <option value="trousers">Tailored Trousers (MakeHuman CC0)</option>
-                              <option value="salwar">Billowing Salwar / Harem (MakeHuman CC0)</option>
-                              <option value="mh_long_skirt">Full Pleated Skirt / Lehenga (MakeHuman CC0)</option>
-                              <option value="shorts">Tailored Shorts (MakeHuman CC0)</option>
-                            </optgroup>
-                            <optgroup label="Parametric Indian Bottoms (Straight Hems)">
-                              <option value="pajama">Kurta Pajama</option>
-                              <option value="churidar">Churidar</option>
-                              <option value="jeans">Fitted Jeans</option>
-                              <option value="saree_skirt">Pleated Saree Skirt</option>
-                              <option value="dhoti">Dhoti Wrap</option>
-                              <option value="lungi">Lungi Wrap</option>
-                            </optgroup>
-                          </select>
-                          {spec.clothing.bottom !== 'none' && (
-                            <>
-                              <SliderRow label="Fit / Ease" value={spec.clothing.bottom_ease} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { bottom_ease: v })} />
-                              {isParametricBottom && (
-                                <>
-                                  <SliderRow label="Length" value={spec.clothing.bottom_length} min={0.2} max={1} step={0.02} onChange={(v) => updateSection('clothing', { bottom_length: v })} />
-                                  <SliderRow label="Waist Rise" value={spec.clothing.bottom_waist_rise} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { bottom_waist_rise: v })} />
-                                  {['saree_skirt', 'dhoti'].includes(spec.clothing.bottom) && (
-                                    <>
-                                      <SliderRow label="Pleat Count" value={spec.clothing.bottom_pleat_count} min={0} max={14} step={1} onChange={(v) => updateSection('clothing', { bottom_pleat_count: Math.round(v) })} />
-                                      <SliderRow label="Pleat Depth" value={spec.clothing.bottom_pleat_depth} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { bottom_pleat_depth: v })} />
-                                    </>
-                                  )}
-                                </>
-                              )}
-                            </>
-                          )}
-                        </Section>
+                        {garmentCategory === 'top' && (
+                          <Section title="Top Garment" badge="Upper Body" defaultOpen>
+                            <select
+                              value={spec.clothing.top}
+                              onChange={(e) => updateSection('clothing', { top: e.target.value as any, top_custom_mhclo: null })}
+                              className="w-full rounded-xl border border-white/[0.12] bg-[#09090b] px-3 py-2 text-[11.5px] text-white outline-none focus:border-white/50"
+                            >
+                              <option value="none">None (Bare Upper)</option>
+                              <optgroup label="MakeHuman CC0 Tailored Garments">
+                                <option value="tshirt">Relaxed T-Shirt (MakeHuman CC0)</option>
+                                <option value="mh_tshirt">Fitted T-Shirt (MakeHuman CC0)</option>
+                                <option value="mh_polo">Collared Polo Shirt (MakeHuman CC0)</option>
+                                <option value="mh_sweater">Long-Sleeve Pullover (MakeHuman CC0)</option>
+                                <option value="mh_bodice">Fitted Blouse / Bodice (MakeHuman CC0)</option>
+                              </optgroup>
+                              <optgroup label="Parametric Indian Tops (Straight Hems)">
+                                <option value="kurta_long">Long Kurta</option>
+                                <option value="kurta_short">Short Kurta / Tunic</option>
+                                <option value="sherwani">Sherwani Coat</option>
+                                <option value="nehru_jacket">Nehru Jacket</option>
+                                <option value="saree_blouse">Saree Blouse</option>
+                                <option value="choli_blouse">Choli Blouse</option>
+                              </optgroup>
+                            </select>
+                            {spec.clothing.top !== 'none' && (
+                              <>
+                                <SliderRow label="Fit / Ease" value={spec.clothing.top_ease} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { top_ease: v })} />
+                                {isParametricTop && (
+                                  <>
+                                    <SelectRow
+                                      label="Neckline"
+                                      value={spec.clothing.top_neckline}
+                                      options={[
+                                        { value: 'mandarin_collar', label: 'Mandarin Collar' },
+                                        { value: 'round', label: 'Round Neck' },
+                                        { value: 'v_neck', label: 'V-Neck' },
+                                        { value: 'scoop', label: 'Scoop Neck' },
+                                        { value: 'boat_neck', label: 'Boat Neck' },
+                                        { value: 'collared_open', label: 'Open Collar' },
+                                      ]}
+                                      onChange={(v) => updateSection('clothing', { top_neckline: v as any })}
+                                    />
+                                    <SliderRow label="Hem Length" value={spec.clothing.top_hem_length} min={0} max={1} step={0.02} onChange={(v) => updateSection('clothing', { top_hem_length: v })} />
+                                    <SliderRow label="Sleeve Length" value={spec.clothing.top_sleeve_length} min={0} max={1} step={0.02} onChange={(v) => updateSection('clothing', { top_sleeve_length: v })} />
+                                    <SliderRow label="Hem Flare" value={spec.clothing.top_flare} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { top_flare: v })} />
+                                  </>
+                                )}
+                                <ColorRow
+                                  label="Top Primary Color"
+                                  value={spec.clothing.top_textile.primary_color}
+                                  swatches={['#d97724', '#1d3557', '#a3162b', '#2b593f', '#f4efe4', '#18181b']}
+                                  onChange={(v) => updateTextile('top_textile', { primary_color: v })}
+                                />
+                              </>
+                            )}
+                          </Section>
+                        )}
 
-                        <Section title="Saree Pallu / Dupatta / Drape">
-                          <SelectRow
-                            label="Drape Style"
-                            value={spec.clothing.drape}
-                            options={[
-                              { value: 'none', label: 'None' },
-                              { value: 'saree_pallu_pleated', label: 'Saree Pallu (Pinned Pleated)' },
-                              { value: 'saree_pallu_flowing', label: 'Saree Pallu (Open Flowing)' },
-                              { value: 'saree_pallu_front', label: 'Saree Pallu (Front / Seedha)' },
-                              { value: 'dupatta_shoulder', label: 'Dupatta (One Shoulder)' },
-                              { value: 'dupatta_neck', label: 'Dupatta (Front Loop)' },
-                              { value: 'gamcha_shoulder', label: 'Gamcha (Shoulder)' },
-                              { value: 'shawl', label: 'Winter Shawl' },
-                            ]}
-                            onChange={(v) => updateSection('clothing', { drape: v as any })}
-                          />
-                          {spec.clothing.drape !== 'none' && (
-                            <>
-                              <SliderRow label="Drape Width" value={spec.clothing.drape_width} min={0.2} max={1} step={0.05} onChange={(v) => updateSection('clothing', { drape_width: v })} />
-                              <SliderRow label="Drop Length" value={spec.clothing.drape_length} min={0.2} max={1} step={0.05} onChange={(v) => updateSection('clothing', { drape_length: v })} />
-                            </>
-                          )}
-                        </Section>
+                        {garmentCategory === 'bottom' && (
+                          <Section title="Bottom Garment" badge="Lower Body" defaultOpen>
+                            <select
+                              value={spec.clothing.bottom}
+                              onChange={(e) => updateSection('clothing', { bottom: e.target.value as any, bottom_custom_mhclo: null })}
+                              className="w-full rounded-xl border border-white/[0.12] bg-[#09090b] px-3 py-2 text-[11.5px] text-white outline-none focus:border-white/50"
+                            >
+                              <option value="none">None</option>
+                              <optgroup label="MakeHuman CC0 Tailored Bottoms">
+                                <option value="trousers">Tailored Trousers (MakeHuman CC0)</option>
+                                <option value="salwar">Billowing Salwar / Harem (MakeHuman CC0)</option>
+                                <option value="mh_long_skirt">Full Pleated Skirt / Lehenga (MakeHuman CC0)</option>
+                                <option value="shorts">Tailored Shorts (MakeHuman CC0)</option>
+                              </optgroup>
+                              <optgroup label="Parametric Indian Bottoms (Straight Hems)">
+                                <option value="pajama">Kurta Pajama</option>
+                                <option value="churidar">Churidar</option>
+                                <option value="jeans">Fitted Jeans</option>
+                                <option value="saree_skirt">Pleated Saree Skirt</option>
+                                <option value="dhoti">Dhoti Wrap</option>
+                                <option value="lungi">Lungi Wrap</option>
+                              </optgroup>
+                            </select>
+                            {spec.clothing.bottom !== 'none' && (
+                              <>
+                                <SliderRow label="Fit / Ease" value={spec.clothing.bottom_ease} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { bottom_ease: v })} />
+                                {isParametricBottom && (
+                                  <>
+                                    <SliderRow label="Length" value={spec.clothing.bottom_length} min={0.2} max={1} step={0.02} onChange={(v) => updateSection('clothing', { bottom_length: v })} />
+                                    <SliderRow label="Waist Rise" value={spec.clothing.bottom_waist_rise} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { bottom_waist_rise: v })} />
+                                    {['saree_skirt', 'dhoti'].includes(spec.clothing.bottom) && (
+                                      <>
+                                        <SliderRow label="Pleat Count" value={spec.clothing.bottom_pleat_count} min={0} max={14} step={1} onChange={(v) => updateSection('clothing', { bottom_pleat_count: Math.round(v) })} />
+                                        <SliderRow label="Pleat Depth" value={spec.clothing.bottom_pleat_depth} min={0} max={1} step={0.05} onChange={(v) => updateSection('clothing', { bottom_pleat_depth: v })} />
+                                      </>
+                                    )}
+                                  </>
+                                )}
+                                <ColorRow
+                                  label="Bottom Primary Color"
+                                  value={spec.clothing.bottom_textile.primary_color}
+                                  swatches={['#f0eadc', '#1f2937', '#2b3d54', '#5c2c2c', '#2c3e2f', '#18181b']}
+                                  onChange={(v) => updateTextile('bottom_textile', { primary_color: v })}
+                                />
+                              </>
+                            )}
+                          </Section>
+                        )}
 
-                        <Section title="Footwear & Shoe Texture Slot" defaultOpen>
-                          <SelectRow
-                            label="Shoe Style"
-                            value={spec.clothing.footwear}
-                            options={[
-                              { value: 'barefoot', label: 'Barefoot' },
-                              { value: 'sneakers', label: 'Sneakers (MakeHuman CC0)' },
-                              { value: 'formal_shoes', label: 'Formal Oxfords (MakeHuman CC0)' },
-                              { value: 'boots', label: 'Ankle Boots (MakeHuman CC0)' },
-                              { value: 'mojari', label: 'Mojari / Jutti Flats (MakeHuman CC0)' },
-                              { value: 'sandals', label: 'T-Bar Sandals (MakeHuman CC0)' },
-                              { value: 'cloth_shoes', label: 'Strap Cloth Shoes (MakeHuman CC0)' },
-                              { value: 'chappal', label: 'Kolhapuri Chappal (Anatomical)' },
-                            ]}
-                            onChange={(v) => updateSection('clothing', { footwear: v as any, footwear_custom_mhclo: null })}
-                          />
-                          {spec.clothing.footwear !== 'barefoot' && (
-                            <>
-                              <ColorRow label="Shoe Color" value={spec.clothing.footwear_color} swatches={['#242428', '#5c3a21', '#8b5a2b', '#1d3557', '#a3162b', '#e8e4dc']} onChange={(v) => updateSection('clothing', { footwear_color: v })} />
-                              <ColorRow label="Sole / Trim" value={spec.clothing.footwear_accent || '#e8e4dc'} swatches={['#f0ece2', '#e8c45e', '#1c1c1e', '#8b5a2b', '#d94832']} onChange={(v) => updateSection('clothing', { footwear_accent: v })} />
-                              <SimpleTextureSlot
-                                title="Custom Footwear Texture"
-                                imageB64={spec.clothing.footwear_custom_texture_b64}
-                                blend={spec.clothing.footwear_custom_texture_blend ?? 0.92}
-                                scale={spec.clothing.footwear_custom_texture_scale ?? 1.0}
-                                showScale
-                                onUpload={(b64) => updateSection('clothing', { footwear_custom_texture_b64: b64 })}
-                                onClear={() => updateSection('clothing', { footwear_custom_texture_b64: null })}
-                                onBlendChange={(v) => updateSection('clothing', { footwear_custom_texture_blend: v })}
-                                onScaleChange={(v) => updateSection('clothing', { footwear_custom_texture_scale: v })}
+                        {garmentCategory === 'drape' && (
+                          <Section title="Saree Pallu / Dupatta / Drape" badge="Layer" defaultOpen>
+                            <SelectRow
+                              label="Drape Style"
+                              value={spec.clothing.drape}
+                              options={[
+                                { value: 'none', label: 'None' },
+                                { value: 'saree_pallu_pleated', label: 'Saree Pallu (Pinned Pleated)' },
+                                { value: 'saree_pallu_flowing', label: 'Saree Pallu (Open Flowing)' },
+                                { value: 'saree_pallu_front', label: 'Saree Pallu (Front / Seedha)' },
+                                { value: 'dupatta_shoulder', label: 'Dupatta (One Shoulder)' },
+                                { value: 'dupatta_neck', label: 'Dupatta (Front Loop)' },
+                                { value: 'gamcha_shoulder', label: 'Gamcha (Shoulder)' },
+                                { value: 'shawl', label: 'Winter Shawl' },
+                              ]}
+                              onChange={(v) => updateSection('clothing', { drape: v as any })}
+                            />
+                            {spec.clothing.drape !== 'none' && (
+                              <>
+                                <SliderRow label="Drape Width" value={spec.clothing.drape_width} min={0.2} max={1} step={0.05} onChange={(v) => updateSection('clothing', { drape_width: v })} />
+                                <SliderRow label="Drop Length" value={spec.clothing.drape_length} min={0.2} max={1} step={0.05} onChange={(v) => updateSection('clothing', { drape_length: v })} />
+                                <ColorRow
+                                  label="Drape Color"
+                                  value={spec.clothing.drape_textile.primary_color}
+                                  swatches={['#a3162b', '#d97724', '#1d3557', '#f2c94c', '#f4efe4', '#18181b']}
+                                  onChange={(v) => updateTextile('drape_textile', { primary_color: v })}
+                                />
+                              </>
+                            )}
+                          </Section>
+                        )}
+
+                        {garmentCategory === 'accessories' && (
+                          <div className="space-y-3.5">
+                            <Section title="Footwear & Shoes" badge="Feet" defaultOpen>
+                              <SelectRow
+                                label="Shoe Style"
+                                value={spec.clothing.footwear}
+                                options={[
+                                  { value: 'barefoot', label: 'Barefoot' },
+                                  { value: 'sneakers', label: 'Sneakers (MakeHuman CC0)' },
+                                  { value: 'formal_shoes', label: 'Formal Oxfords (MakeHuman CC0)' },
+                                  { value: 'boots', label: 'Ankle Boots (MakeHuman CC0)' },
+                                  { value: 'mojari', label: 'Mojari / Jutti Flats (MakeHuman CC0)' },
+                                  { value: 'sandals', label: 'T-Bar Sandals (MakeHuman CC0)' },
+                                  { value: 'cloth_shoes', label: 'Strap Cloth Shoes (MakeHuman CC0)' },
+                                  { value: 'chappal', label: 'Kolhapuri Chappal (Anatomical)' },
+                                ]}
+                                onChange={(v) => updateSection('clothing', { footwear: v as any, footwear_custom_mhclo: null })}
                               />
-                            </>
-                          )}
-                        </Section>
-                      </>
+                              {spec.clothing.footwear !== 'barefoot' && (
+                                <>
+                                  <ColorRow label="Shoe Color" value={spec.clothing.footwear_color} swatches={['#242428', '#5c3a21', '#8b5a2b', '#1d3557', '#a3162b', '#e8e4dc']} onChange={(v) => updateSection('clothing', { footwear_color: v })} />
+                                  <ColorRow label="Sole / Trim" value={spec.clothing.footwear_accent || '#e8e4dc'} swatches={['#f0ece2', '#e8c45e', '#1c1c1e', '#8b5a2b', '#d94832']} onChange={(v) => updateSection('clothing', { footwear_accent: v })} />
+                                  <SimpleTextureSlot
+                                    title="Custom Footwear Texture"
+                                    imageB64={spec.clothing.footwear_custom_texture_b64}
+                                    blend={spec.clothing.footwear_custom_texture_blend ?? 0.92}
+                                    scale={spec.clothing.footwear_custom_texture_scale ?? 1.0}
+                                    showScale
+                                    onUpload={(b64) => updateSection('clothing', { footwear_custom_texture_b64: b64 })}
+                                    onClear={() => updateSection('clothing', { footwear_custom_texture_b64: null })}
+                                    onBlendChange={(v) => updateSection('clothing', { footwear_custom_texture_blend: v })}
+                                    onScaleChange={(v) => updateSection('clothing', { footwear_custom_texture_scale: v })}
+                                  />
+                                </>
+                              )}
+                            </Section>
+
+                            <Section title="Headwear & Pagdi" badge="Head" defaultOpen>
+                              <SelectRow
+                                label="Headwear Style"
+                                value={spec.hair.headwear}
+                                options={[
+                                  { value: 'none', label: 'None' },
+                                  { value: 'sikh_pagdi', label: 'Layered Dastar / Pagdi' },
+                                  { value: 'rajasthani_pagdi', label: 'Festive Tied Safa' },
+                                  { value: 'gandhi_topi', label: 'Folded Topi Cap' },
+                                  { value: 'baseball_cap', label: 'Baseball Cap' },
+                                ]}
+                                onChange={(v) => updateSection('hair', { headwear: v as any, headwear_custom_mhclo: null })}
+                              />
+                              {spec.hair.headwear !== 'none' && (
+                                <>
+                                  <ColorRow label="Main Fabric" value={spec.hair.headwear_color} swatches={['#d95b26', '#1d3557', '#a3162b', '#f2c14e', '#f4efe4', '#161618']} onChange={(v) => updateSection('hair', { headwear_color: v })} />
+                                  <ColorRow label="Inner Trim" value={spec.hair.headwear_accent} swatches={['#f2c94c', '#1d2b44', '#f4efe4', '#a3162b', '#141414']} onChange={(v) => updateSection('hair', { headwear_accent: v })} />
+                                </>
+                              )}
+                            </Section>
+
+                            <Section title="Eyewear, Bindi & Hair Accessories" badge="Details" defaultOpen>
+                              <SelectRow
+                                label="Glasses / Eyewear"
+                                value={spec.skin.glasses}
+                                options={[
+                                  { value: 'none', label: 'None' },
+                                  { value: 'round', label: 'Round Frames' },
+                                  { value: 'rectangular', label: 'Rectangular Frames' },
+                                  { value: 'aviator', label: 'Aviator Frames' },
+                                ]}
+                                onChange={(v) => updateSection('skin', { glasses: v as any })}
+                              />
+                              {spec.skin.glasses !== 'none' && (
+                                <ColorRow
+                                  label="Frame Color"
+                                  value={spec.skin.glasses_color}
+                                  swatches={['#1c1c20', '#5c3a21', '#b59445', '#9ca3af', '#7f1d1d']}
+                                  onChange={(v) => updateSection('skin', { glasses_color: v })}
+                                />
+                              )}
+                              <SelectRow
+                                label="Forehead Mark (Bindi / Tilak)"
+                                value={spec.skin.bindi}
+                                options={[
+                                  { value: 'none', label: 'None' },
+                                  { value: 'round_red', label: 'Round Red Bindi' },
+                                  { value: 'round_maroon', label: 'Maroon Bindi' },
+                                  { value: 'round_black', label: 'Black Bindi' },
+                                  { value: 'long_red', label: 'Long Red Bindi' },
+                                  { value: 'tilak_saffron', label: 'Saffron Tilak' },
+                                  { value: 'vibhuti', label: 'Vibhuti Lines' },
+                                ]}
+                                onChange={(v) => updateSection('skin', { bindi: v as any })}
+                              />
+                              <SelectRow
+                                label="Hair Accessory"
+                                value={spec.hair.accessory || 'none'}
+                                options={[
+                                  { value: 'none', label: 'None' },
+                                  { value: 'gajra', label: 'Jasmine Gajra Garland' },
+                                  { value: 'ribbon', label: 'Ribbon Tie' },
+                                  { value: 'headband', label: 'Headband' },
+                                  { value: 'hairpin', label: 'Hairpin Accent' },
+                                ]}
+                                onChange={(v) => updateSection('hair', { accessory: v as any })}
+                              />
+                            </Section>
+                          </div>
+                        )}
+                      </div>
                     )}
 
                     {clothSubTab === 'textures' && (
-                      <div className="space-y-2.5">
+                      <div className="space-y-3.5">
                         <PillGroup
                           label="Garment Texture & Decal Layer"
                           value={texTarget}
@@ -2092,7 +2297,7 @@ export function App() {
                 )}
 
                 {activeTab === 'export' && (
-                  <div className="space-y-2.5">
+                  <div className="space-y-3.5">
                     <Section title="Godot 4 Rig & Rigify IK Helpers" defaultOpen>
                       <SelectRow
                         label="Skeleton Profile"
@@ -2159,11 +2364,11 @@ export function App() {
                     </Section>
 
                     <Section title="Included Built-In Animations">
-                      <div className="grid grid-cols-2 gap-1">
+                      <div className="grid grid-cols-2 gap-1.5">
                         {ALL_ANIMATIONS.map((a) => {
                           const checked = spec.export.animations.includes(a.id);
                           return (
-                            <label key={a.id} className="flex cursor-pointer items-center gap-1.5 rounded border border-[#3a3c42] bg-[#202226] px-2 py-1 text-[10px]">
+                            <label key={a.id} className="flex cursor-pointer items-center gap-2 rounded-xl border border-white/[0.08] bg-[#09090b] px-2.5 py-1.5 text-[10.5px] text-zinc-200 hover:border-white/25">
                               <input
                                 type="checkbox"
                                 checked={checked}
@@ -2185,19 +2390,19 @@ export function App() {
               </div>
             </>
           ) : workspaceMode === 'wardrobe' ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#15171c]">
-              <div className="flex shrink-0 items-center justify-center border-b border-white/[0.06] bg-[#191b22] px-3 py-1.5">
-                <div className="inline-flex w-full max-w-[440px] rounded-xl border border-white/[0.08] bg-[#111216] p-0.5 text-[11px]">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#09090b]">
+              <div className="flex shrink-0 items-center justify-center border-b border-white/[0.08] bg-[#111114] px-3 py-2">
+                <div className="inline-flex w-full max-w-[460px] rounded-xl border border-white/[0.10] bg-[#09090b] p-0.5 text-[11px]">
                   <button
                     type="button"
                     onClick={() => setWardrobeSubMode('designer')}
-                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-[9px] py-1 font-medium transition ${
+                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 font-medium transition ${
                       wardrobeSubMode === 'designer'
-                        ? 'bg-[#2a2e39] text-white shadow-sm'
-                        : 'text-[#8e96a6] hover:text-white'
+                        ? 'bg-white font-semibold text-black shadow-sm'
+                        : 'text-zinc-400 hover:text-white'
                     }`}
                   >
-                    <Scissors className="h-3.5 w-3.5 text-[#0a84ff]" /> Pattern Studio
+                    <Scissors className="h-3.5 w-3.5" /> Pattern Studio
                   </button>
                   <button
                     type="button"
@@ -2205,13 +2410,13 @@ export function App() {
                       setClothSimRunning(false);
                       setWardrobeSubMode('textiles');
                     }}
-                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-[9px] py-1 font-medium transition ${
+                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 font-medium transition ${
                       wardrobeSubMode === 'textiles'
-                        ? 'bg-[#2a2e39] text-white shadow-sm'
-                        : 'text-[#8e96a6] hover:text-white'
+                        ? 'bg-white font-semibold text-black shadow-sm'
+                        : 'text-zinc-400 hover:text-white'
                     }`}
                   >
-                    <Palette className="h-3.5 w-3.5 text-[#ff9f0a]" /> Textures &amp; Library ({savedWardrobe.length})
+                    <Palette className="h-3.5 w-3.5" /> Top / Bottom / Accessories ({savedWardrobe.length})
                   </button>
                 </div>
               </div>
@@ -2221,6 +2426,8 @@ export function App() {
                   <ClothDesignerPanel
                     project={clothPatternProject}
                     onChangeProject={handleChangeClothPatternProject}
+                    selectedPieceId={selectedClothPieceId}
+                    onSelectPiece={setSelectedClothPieceId}
                     simRunning={clothSimRunning}
                     onToggleSim={() => setClothSimRunning((r) => !r)}
                     onResetSim={() => {
@@ -2245,6 +2452,8 @@ export function App() {
                     catalog={catalog}
                     savedWardrobe={savedWardrobe}
                     onChangeClothing={(patch) => updateSection('clothing', patch)}
+                    onChangeHair={(patch) => updateSection('hair', patch)}
+                    onChangeSkin={(patch) => updateSection('skin', patch)}
                     onSaveToLibrary={handleSaveWardrobeToLibrary}
                     onEquipSavedItem={handleEquipSavedWardrobe}
                     onDeleteSavedItem={handleDeleteSavedWardrobe}
@@ -2349,18 +2558,26 @@ export function App() {
       </div>
 
       {toast && (
-        <div className="fixed bottom-12 left-4 z-50 flex items-center gap-2 rounded border border-emerald-500/60 bg-[#182922] px-3 py-2 text-xs text-emerald-200 shadow-lg">
-          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+        <div className="fixed bottom-12 left-4 z-50 flex items-center gap-2 rounded-2xl border border-white/25 bg-[#141417]/95 px-4 py-2.5 text-xs font-medium text-white shadow-2xl backdrop-blur-xl">
+          <CheckCircle2 className="h-4 w-4 text-white" />
           {toast}
         </div>
       )}
       {error && (
-        <div className="fixed bottom-12 right-4 z-50 flex items-center gap-2 rounded border border-rose-500/70 bg-[#2d181a] px-3 py-2 text-xs text-rose-200 shadow-lg">
+        <div className="fixed bottom-12 right-4 z-50 flex items-center gap-2 rounded-2xl border border-rose-500/60 bg-[#1a1113]/95 px-4 py-2.5 text-xs text-rose-200 shadow-2xl backdrop-blur-xl">
           <span>{error}</span>
           <button onClick={() => setError(null)} className="ml-2 text-rose-300 hover:text-white">✕</button>
         </div>
       )}
 
+      <ExportGlbModal
+        open={exportModalOpen}
+        spec={spec}
+        busy={exporting}
+        onClose={() => setExportModalOpen(false)}
+        onDownloadGlb={handleExportDownload}
+        onSaveAsElectron={handleExportSaveAsElectron}
+      />
       <BatchFactoryModal open={batchOpen} baseSpec={spec} onClose={() => setBatchOpen(false)} />
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>

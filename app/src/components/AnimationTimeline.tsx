@@ -211,9 +211,9 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const ticks = Array.from({ length: tickCount + 1 }, (_, i) => i / tickCount);
 
   return (
-    <div className="flex h-56 shrink-0 flex-col border-t border-[#3d3d3d] bg-[#222428] text-[11px] select-none">
+    <div className="flex h-56 shrink-0 flex-col border-t border-white/[0.10] bg-[#0e0e11] text-[11px] select-none">
       {/* Dope Sheet Header Bar */}
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[#383838] bg-[#2a2c30] px-2.5">
+      <div className="flex h-9 shrink-0 items-center justify-between border-b border-white/[0.10] bg-[#141417] px-2.5">
         <div className="flex items-center gap-1.5">
           <span className="font-semibold text-[#e6e6e6]">Dope Sheet</span>
           <div className="mx-0.5 h-4 w-px bg-[#444]" />
@@ -224,7 +224,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               onScrub(null);
               onSelectClip(e.target.value);
             }}
-            className="rounded border border-[#4a4a4a] bg-[#1b1c1f] px-2 py-0.5 text-[11px] text-[#f0f0f0] outline-none focus:border-[#4772b3]"
+            className="rounded border border-white/[0.12] bg-[#09090b] px-2 py-0.5 text-[11px] text-[#f0f0f0] outline-none focus:border-white/[0.12]"
           >
             <option value="BindPose">Bind Pose (Rest)</option>
             <optgroup label="Built-In Animations">
@@ -248,9 +248,9 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
           {!creating ? (
             <button
               onClick={() => setCreating(true)}
-              className="flex items-center gap-1 rounded border border-[#4a4a4a] bg-[#333] px-2 py-0.5 text-[10px] font-medium text-[#e6e6e6] hover:border-[#4772b3] hover:bg-[#3d3d3d]"
+              className="flex items-center gap-1 rounded border border-white/[0.12] bg-[#333] px-2 py-0.5 text-[10px] font-medium text-[#e6e6e6] hover:border-white/[0.12] hover:bg-[#3d3d3d]"
             >
-              <Plus className="h-3 w-3 text-[#e87a24]" /> New Clip
+              <Plus className="h-3 w-3 text-white" /> New Clip
             </button>
           ) : (
             <div className="flex items-center gap-1">
@@ -258,7 +258,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                 type="text"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                className="w-28 rounded border border-[#4772b3] bg-[#1a1a1a] px-1.5 py-0.5 text-[10px] text-white outline-none"
+                className="w-28 rounded border border-white/[0.12] bg-[#1a1a1a] px-1.5 py-0.5 text-[10px] text-white outline-none"
                 placeholder="Clip Name"
               />
               <button
@@ -267,7 +267,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                   onCreateCustomClip(clean, 2.0);
                   setCreating(false);
                 }}
-                className="rounded bg-[#4772b3] px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-[#5885c7]"
+                className="rounded bg-white text-black px-2 py-0.5 text-[10px] font-semibold  hover:bg-[#5885c7]"
               >
                 Create
               </button>
@@ -293,7 +293,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                   onChange={(e) =>
                     onUpdateClipDuration(activeCustom.name, Math.max(0.2, parseFloat(e.target.value) || 1.0))
                   }
-                  className="w-11 rounded border border-[#444] bg-[#1a1a1a] px-1 py-0.5 font-mono text-[10px] text-white"
+                  className="w-11 rounded border border-white/[0.12] bg-[#1a1a1a] px-1 py-0.5 font-mono text-[10px] text-white"
                 />
                 s
               </label>
@@ -301,7 +301,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               <button
                 onClick={onMakeLoopSeamless}
                 title="Copy Frame 0 pose to final frame so this animation loops seamlessly in Godot"
-                className="flex items-center gap-1 rounded border border-[#4a4a4a] bg-[#2e3138] px-1.5 py-0.5 text-[10px] text-cyan-200 hover:border-cyan-500"
+                className="flex items-center gap-1 rounded border border-white/[0.12] bg-[#2e3138] px-1.5 py-0.5 text-[10px] text-cyan-200 hover:border-cyan-500"
               >
                 <Repeat className="h-3 w-3" /> Loop
               </button>
@@ -316,7 +316,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                       onScrub(target);
                     }}
                     title="Duplicate selected pose column (Shift+D)"
-                    className="flex items-center gap-0.5 rounded border border-[#4a4a4a] bg-[#2e3138] px-1.5 py-0.5 text-[10px] text-[#e6e6e6] hover:border-[#e87a24]"
+                    className="flex items-center gap-0.5 rounded border border-white/[0.12] bg-[#2e3138] px-1.5 py-0.5 text-[10px] text-[#e6e6e6] hover:border-white"
                   >
                     <Copy className="h-2.5 w-2.5" /> Dup
                   </button>
@@ -340,7 +340,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               <button
                 onClick={() => onSaveClipToLibrary(activeCustom)}
                 title="Save this animation to your reusable Library"
-                className="flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-500"
+                className="flex items-center gap-1 rounded bg-white text-black px-2 py-0.5 text-[10px] font-semibold  hover:bg-zinc-200"
               >
                 <Save className="h-3 w-3" /> Save
               </button>
@@ -361,7 +361,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
             value={fps}
             onChange={(e) => onFpsChange(Number(e.target.value))}
             title="Timeline Frame Rate"
-            className="rounded border border-[#444] bg-[#1b1c1f] px-1 py-0.5 font-mono text-[9px] text-[#bbb]"
+            className="rounded border border-white/[0.12] bg-[#09090b] px-1 py-0.5 font-mono text-[9px] text-[#bbb]"
           >
             <option value={24}>24fps</option>
             <option value={30}>30fps</option>
@@ -373,7 +373,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
             className={`flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
               autoKey
                 ? 'border-rose-500 bg-rose-600/30 text-rose-200'
-                : 'border-[#4a4a4a] bg-[#303236] text-[#bbb] hover:text-white'
+                : 'border-white/[0.12] bg-[#303236] text-[#bbb] hover:text-white'
             }`}
           >
             <Circle className={`h-2.5 w-2.5 ${autoKey ? 'fill-rose-500 text-rose-500' : 'text-[#888]'}`} />
@@ -384,7 +384,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
             value={interpolation}
             onChange={(e) => onInterpolationChange(e.target.value as KeyframeInterpolation)}
             title="Keyframe Curve Interpolation"
-            className="rounded border border-[#4a4a4a] bg-[#1b1c1f] px-1 py-0.5 text-[10px] text-[#ddd] outline-none"
+            className="rounded border border-white/[0.12] bg-[#09090b] px-1 py-0.5 text-[10px] text-[#ddd] outline-none"
           >
             <option value="smooth">Smooth</option>
             <option value="linear">Linear</option>
@@ -394,7 +394,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
           <button
             onClick={onCaptureFrameToPose}
             title="Freeze current playback frame into editable Pose Mode"
-            className="flex items-center gap-1 rounded border border-[#4a4a4a] bg-[#333] px-1.5 py-0.5 text-[10px] text-[#ddd] hover:bg-[#444]"
+            className="flex items-center gap-1 rounded border border-white/[0.12] bg-[#333] px-1.5 py-0.5 text-[10px] text-[#ddd] hover:bg-[#444]"
           >
             <Camera className="h-3 w-3 text-[#7ab3ff]" /> Freeze
           </button>
@@ -402,7 +402,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
           <button
             onClick={() => onInsertKeyframe(safeTime)}
             title="Insert Keyframe at current frame (Shortcut: I)"
-            className="flex items-center gap-1 rounded bg-[#e87a24] px-2 py-0.5 text-[10px] font-semibold text-black hover:bg-[#f2964b]"
+            className="flex items-center gap-1 rounded bg-white px-2 py-0.5 text-[10px] font-semibold text-black hover:bg-zinc-200"
           >
             <KeyRound className="h-3 w-3" /> Key (I)
           </button>
@@ -420,7 +420,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               onScrub(null);
               onTogglePlay();
             }}
-            className="flex h-6 w-6 items-center justify-center rounded bg-[#4772b3] text-white hover:bg-[#5b86c7]"
+            className="flex h-6 w-6 items-center justify-center rounded bg-white text-black  hover:bg-[#5b86c7]"
             title={playing ? 'Pause (Space)' : 'Play (Space)'}
           >
             {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
@@ -460,8 +460,8 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       <div className="flex flex-1 flex-col overflow-x-auto overflow-y-hidden">
         <div style={{ minWidth: `${Math.round(zoom * 100)}%` }} className="flex h-full flex-col">
           {/* Draggable Time Ruler */}
-          <div className="flex h-6 shrink-0 border-b border-[#343434] bg-[#1c1e22]">
-            <div className="sticky left-0 z-20 flex w-44 shrink-0 items-center justify-between border-r border-[#383838] bg-[#1c1e22] px-2 text-[10px] text-[#999]">
+          <div className="flex h-6 shrink-0 border-b border-white/[0.10] bg-[#09090b]">
+            <div className="sticky left-0 z-20 flex w-44 shrink-0 items-center justify-between border-r border-white/[0.10] bg-[#09090b] px-2 text-[10px] text-[#999]">
               <span>{activeCustom ? `Tracks (${activeCustom.tracks.length})` : poseMode ? 'Pose Mode' : 'Built-In'}</span>
               {dragState && (
                 <span className="font-mono text-[9px] text-[#f2a93b]">
@@ -485,17 +485,17 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               ))}
               <div
                 style={{ left: `${(safeTime / effDur) * 100}%` }}
-                className="pointer-events-none absolute bottom-0 top-0 w-0.5 bg-[#4772b3]"
+                className="pointer-events-none absolute bottom-0 top-0 w-0.5 bg-white text-black"
               >
-                <div className="h-2.5 w-2.5 -translate-x-[4px] rounded-sm bg-[#4772b3]" />
+                <div className="h-2.5 w-2.5 -translate-x-[4px] rounded-sm bg-white text-black" />
               </div>
             </div>
           </div>
 
           {/* Blender Master Summary Row — Drag any diamond to slide the ENTIRE pose column left/right! */}
           {activeCustom && summaryTimes.length > 0 && (
-            <div className="flex h-6 shrink-0 items-center border-b border-[#3a3d45] bg-[#2a2e38]">
-              <div className="sticky left-0 z-20 flex w-44 shrink-0 items-center justify-between border-r border-[#383838] bg-[#2a2e38] px-2 text-[10px] font-semibold text-[#f5c86b]">
+            <div className="flex h-6 shrink-0 items-center border-b border-white/[0.10] bg-[#2a2e38]">
+              <div className="sticky left-0 z-20 flex w-44 shrink-0 items-center justify-between border-r border-white/[0.10] bg-[#2a2e38] px-2 text-[10px] font-semibold text-[#f5c86b]">
                 <span>◆ All Bones Summary</span>
                 <span className="font-mono text-[9px] text-[#a8b0be]">{summaryTimes.length} poses</span>
               </div>
@@ -523,14 +523,14 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                           ? 'z-30 scale-125 border-white bg-cyan-400'
                           : isSel
                           ? 'z-20 scale-115 border-white bg-[#ff9f1c]'
-                          : 'border-[#59350b] bg-[#f5b841] hover:scale-125 hover:bg-white'
+                          : 'border-white/[0.16] bg-[#f5b841] hover:scale-125 hover:bg-white'
                       }`}
                     />
                   );
                 })}
                 <div
                   style={{ left: `${(safeTime / effDur) * 100}%` }}
-                  className="pointer-events-none absolute bottom-0 top-0 w-px bg-[#4772b3]/80"
+                  className="pointer-events-none absolute bottom-0 top-0 w-px bg-white text-black/80"
                 />
               </div>
             </div>
@@ -541,9 +541,9 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
             {activeCustom ? (
               activeCustom.tracks.length === 0 ? (
                 <div className="flex h-full items-center justify-center text-[11px] text-[#969ba3]">
-                  Drag any <strong className="mx-1 text-cyan-300">Cyan IK Handle</strong> or{' '}
-                  <strong className="mx-1 text-amber-300">Amber FK Joint</strong>, then press{' '}
-                  <strong className="mx-1 text-[#e87a24]">I</strong> (or turn on <strong className="mx-1 text-rose-300">Auto</strong>)!
+                  Drag any <strong className="mx-1 text-zinc-200">Cyan IK Handle</strong> or{' '}
+                  <strong className="mx-1 text-zinc-200">Amber FK Joint</strong>, then press{' '}
+                  <strong className="mx-1 text-white">I</strong> (or turn on <strong className="mx-1 text-rose-300">Auto</strong>)!
                 </div>
               ) : (
                 activeCustom.tracks.map((tr) => (
@@ -555,7 +555,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                   >
                     <button
                       onClick={() => onSelectBone(tr.bone_name)}
-                      className={`sticky left-0 z-10 flex w-44 shrink-0 items-center justify-between border-r border-[#383838] px-2 text-left text-[10px] hover:text-white ${
+                      className={`sticky left-0 z-10 flex w-44 shrink-0 items-center justify-between border-r border-white/[0.10] px-2 text-left text-[10px] hover:text-white ${
                         selectedBone === tr.bone_name ? 'bg-[#2c3545] text-white' : 'bg-[#232529] text-[#d6d6d6]'
                       }`}
                     >
@@ -594,14 +594,14 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                                 ? 'z-30 scale-125 border-white bg-cyan-400'
                                 : isSel
                                 ? 'z-20 border-white bg-[#ff9f1c]'
-                                : 'border-[#59350b] bg-[#f2a93b] hover:scale-125 hover:bg-white'
+                                : 'border-white/[0.16] bg-[#f2a93b] hover:scale-125 hover:bg-white'
                             }`}
                           />
                         );
                       })}
                       <div
                         style={{ left: `${(safeTime / effDur) * 100}%` }}
-                        className="pointer-events-none absolute bottom-0 top-0 w-px bg-[#4772b3]/70"
+                        className="pointer-events-none absolute bottom-0 top-0 w-px bg-white text-black/70"
                       />
                     </div>
                   </div>
@@ -610,7 +610,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
             ) : (
               <div className="flex h-full items-center justify-center px-4 text-[11px] text-[#9aa0a8]">
                 Previewing <strong className="mx-1 text-white">{activeClip}</strong> — Click{' '}
-                <strong className="mx-1 text-[#e87a24]">+ New Clip</strong> or import a Mixamo animation on the right to drag &amp; edit keyframes!
+                <strong className="mx-1 text-white">+ New Clip</strong> or import a Mixamo animation on the right to drag &amp; edit keyframes!
               </div>
             )}
           </div>

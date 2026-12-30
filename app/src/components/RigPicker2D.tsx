@@ -50,18 +50,18 @@ export const RigPicker2D: React.FC<RigPicker2DProps> = ({
   ];
 
   return (
-    <div className="flex flex-col items-center rounded border border-[#3a3d45] bg-[#1a1c20] p-2">
-      <div className="mb-1 flex w-full items-center justify-between text-[9px] text-[#9aa2b0]">
+    <div className="flex flex-col items-center rounded-2xl border border-white/[0.08] bg-[#09090b] p-3">
+      <div className="mb-1.5 flex w-full items-center justify-between text-[9.5px] text-zinc-400">
         <span>
-          <span className="text-amber-400">●</span> Click joint = FK Rotate (R)
+          <span className="text-white">●</span> Joint = FK Rotate (R)
         </span>
         <span>
-          <span className="text-cyan-400">◆</span> Click diamond = IK Move (G)
+          <span className="text-zinc-300">◆</span> Diamond = IK Grab (G)
         </span>
       </div>
       <svg viewBox="0 0 180 198" className="h-44 w-44 select-none">
         {/* Skeleton connector lines */}
-        <g stroke="#3d4350" strokeWidth="2.5" strokeLinecap="round">
+        <g stroke="#3f3f46" strokeWidth="2.5" strokeLinecap="round">
           <line x1="90" y1="20" x2="90" y2="103" />
           <line x1="90" y1="52" x2="70" y2="47" />
           <line x1="70" y1="47" x2="56" y2="55" />
@@ -79,10 +79,10 @@ export const RigPicker2D: React.FC<RigPicker2DProps> = ({
           <line x1="108" y1="148" x2="110" y2="178" />
         </g>
 
-        <text x="14" y="18" fill="#687080" fontSize="9" fontWeight="600">
+        <text x="14" y="18" fill="#71717a" fontSize="9" fontWeight="600">
           R
         </text>
-        <text x="158" y="18" fill="#687080" fontSize="9" fontWeight="600">
+        <text x="158" y="18" fill="#71717a" fontSize="9" fontWeight="600">
           L
         </text>
 
@@ -95,10 +95,10 @@ export const RigPicker2D: React.FC<RigPicker2DProps> = ({
               cx={j.x}
               cy={j.y}
               r={isSel ? j.r + 1.8 : j.r}
-              fill={isSel ? '#ff8c24' : '#c99335'}
-              stroke={isSel ? '#ffffff' : '#2a2214'}
-              strokeWidth={isSel ? 2 : 1.2}
-              className="cursor-pointer transition-all hover:fill-amber-200"
+              fill={isSel ? '#ffffff' : '#a1a1aa'}
+              stroke={isSel ? '#ffffff' : '#18181b'}
+              strokeWidth={isSel ? 2.2 : 1.2}
+              className="cursor-pointer transition-all hover:fill-white"
               onClick={() => onPickBoneFK(j.id)}
             >
               <title>{j.label}</title>
@@ -115,10 +115,10 @@ export const RigPicker2D: React.FC<RigPicker2DProps> = ({
             <polygon
               key={n.id}
               points={pts}
-              fill={isSel ? '#38bdf8' : n.id === 'CTRL_COG' ? '#a78bfa' : '#0891b2'}
-              stroke={isSel ? '#ffffff' : '#0f172a'}
+              fill={isSel ? '#ffffff' : '#52525b'}
+              stroke={isSel ? '#ffffff' : '#e4e4e7'}
               strokeWidth={isSel ? 2 : 1.2}
-              className="cursor-pointer transition-all hover:fill-cyan-200"
+              className="cursor-pointer transition-all hover:fill-white"
               onClick={() => onPickIK(n.id)}
             >
               <title>{n.label}</title>

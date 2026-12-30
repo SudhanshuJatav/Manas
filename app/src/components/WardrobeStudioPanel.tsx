@@ -31,6 +31,8 @@ interface WardrobeStudioPanelProps {
   catalog: AssetsCatalog | null;
   savedWardrobe: SavedWardrobeItem[];
   onChangeClothing: (patch: Partial<CharacterSpec['clothing']>) => void;
+  onChangeHair?: (patch: Partial<CharacterSpec['hair']>) => void;
+  onChangeSkin?: (patch: Partial<CharacterSpec['skin']>) => void;
   onSaveToLibrary: (name: string, slot: SavedWardrobeItem['slot']) => void;
   onEquipSavedItem: (item: SavedWardrobeItem) => void;
   onDeleteSavedItem: (name: string) => void;
@@ -123,6 +125,8 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
   catalog,
   savedWardrobe,
   onChangeClothing,
+  onChangeHair,
+  onChangeSkin,
   onSaveToLibrary,
   onEquipSavedItem,
   onDeleteSavedItem,
@@ -197,15 +201,15 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
   };
 
   return (
-    <div className="space-y-2.5 p-2.5">
-      {/* Slot Switcher Pills */}
-      <div className="grid grid-cols-5 gap-1 rounded border border-[#3d414a] bg-[#1b1d22] p-1 text-[10px]">
+    <div className="space-y-3.5 p-3.5">
+      {/* Clear Dedicated Space: Top | Bottom | Drape | Accessories | Library */}
+      <div className="grid grid-cols-5 gap-1 rounded-2xl border border-white/[0.10] bg-[#141417] p-1 text-[10px]">
         {(
           [
             { id: 'top', label: 'Top' },
             { id: 'bottom', label: 'Bottom' },
             { id: 'drape', label: 'Drape' },
-            { id: 'footwear', label: 'Shoes' },
+            { id: 'footwear', label: 'Accessories' },
             { id: 'library', label: `Lib (${savedWardrobe.length})` },
           ] as const
         ).map((tab) => (
@@ -213,10 +217,10 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
             key={tab.id}
             type="button"
             onClick={() => setActiveSlot(tab.id)}
-            className={`rounded py-1.5 font-medium transition ${
+            className={`rounded-xl py-1.5 font-medium transition ${
               activeSlot === tab.id
-                ? 'bg-[#e87a24] font-semibold text-black'
-                : 'text-[#bfc6d4] hover:bg-[#2a2d35] hover:text-white'
+                ? 'bg-white font-semibold text-black shadow-sm'
+                : 'text-zinc-400 hover:bg-white/[0.06] hover:text-white'
             }`}
           >
             {tab.label}
@@ -233,7 +237,7 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
               value={saveName}
               onChange={(e) => setSaveName(e.target.value)}
               placeholder="e.g. Chai-Wala Khadi Apron Outfit..."
-              className="w-full rounded border border-[#454a54] bg-[#1a1c20] px-2 py-1.5 text-[11px] text-white outline-none focus:border-[#e87a24]"
+              className="w-full rounded border border-white/[0.12] bg-[#09090b] px-2 py-1.5 text-[11px] text-white outline-none focus:border-white"
             />
             <PillGroup
               label="What to Save"
@@ -250,11 +254,11 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
               <button
                 type="button"
                 onClick={handleSaveSubmit}
-                className="flex flex-1 items-center justify-center gap-1.5 rounded bg-emerald-600 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                className="flex flex-1 items-center justify-center gap-1.5 rounded bg-white text-black py-1.5 text-[11px] font-semibold  hover:bg-zinc-200"
               >
                 <BookmarkPlus className="h-3.5 w-3.5" /> Save with 3D Snapshot
               </button>
-              <label className="flex cursor-pointer items-center gap-1 rounded border border-[#4a4e58] bg-[#252830] px-2.5 py-1.5 text-[10px] text-[#dce2ee] hover:border-[#4772b3]">
+              <label className="flex cursor-pointer items-center gap-1 rounded border border-white/[0.12] bg-[#16161a] px-2.5 py-1.5 text-[10px] text-[#dce2ee] hover:border-white/[0.12]">
                 <Upload className="h-3 w-3" /> Import
                 <input type="file" accept=".json" onChange={handleImportJson} className="hidden" />
               </label>
@@ -266,7 +270,7 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
 
           <Section title={`Saved Outfits & Garments (${savedWardrobe.length})`} defaultOpen>
             {savedWardrobe.length === 0 ? (
-              <div className="rounded border border-dashed border-[#444] py-6 text-center text-[11px] text-[#8d95a5]">
+              <div className="rounded border border-dashed border-white/[0.12] py-6 text-center text-[11px] text-[#8d95a5]">
                 <FolderOpen className="mx-auto mb-1.5 h-5 w-5 opacity-50" />
                 No saved garments yet. Design a physics-sewn outfit and click <strong>Save</strong> above!
               </div>
@@ -275,9 +279,9 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
                 {savedWardrobe.map((item) => (
                   <div
                     key={item.name}
-                    className="flex flex-col overflow-hidden rounded border border-[#3e424c] bg-[#1e2026]"
+                    className="flex flex-col overflow-hidden rounded border border-white/[0.10] bg-[#141417]"
                   >
-                    <div className="relative aspect-square w-full bg-[#24272f]">
+                    <div className="relative aspect-square w-full bg-[#141417]">
                       {item.thumbnail_b64 ? (
                         <img src={item.thumbnail_b64} alt={item.name} className="h-full w-full object-cover" />
                       ) : (
@@ -285,7 +289,7 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
                           <Shirt className="h-8 w-8" />
                         </div>
                       )}
-                      <span className="absolute left-1 top-1 rounded bg-black/70 px-1.5 py-0.5 text-[8px] font-semibold uppercase text-amber-300">
+                      <span className="absolute left-1 top-1 rounded bg-black/70 px-1.5 py-0.5 text-[8px] font-semibold uppercase text-zinc-200">
                         {item.slot.replace('_', ' ')}
                       </span>
                     </div>
@@ -297,7 +301,7 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
                         <button
                           type="button"
                           onClick={() => onEquipSavedItem(item)}
-                          className="flex-1 rounded bg-[#4772b3] py-1 text-[10px] font-semibold text-white hover:bg-[#5a86c9]"
+                          className="flex-1 rounded bg-white text-black py-1 text-[10px] font-semibold  hover:bg-zinc-200"
                         >
                           Equip
                         </button>
@@ -305,7 +309,7 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
                           type="button"
                           onClick={() => handleExportItemJson(item)}
                           title="Export JSON"
-                          className="rounded border border-[#444] bg-[#2a2d34] p-1 text-[#bbb] hover:text-white"
+                          className="rounded border border-white/[0.12] bg-[#18181b] p-1 text-[#bbb] hover:text-white"
                         >
                           <Download className="h-3 w-3" />
                         </button>
@@ -313,7 +317,7 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
                           type="button"
                           onClick={() => onDeleteSavedItem(item.name)}
                           title="Delete"
-                          className="rounded border border-[#444] bg-[#2a2d34] p-1 text-rose-400 hover:bg-rose-950/60"
+                          className="rounded border border-white/[0.12] bg-[#18181b] p-1 text-rose-400 hover:bg-rose-950/60"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>
@@ -471,8 +475,8 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
                     onClick={() => applyFabricPreset(fp.id)}
                     className={`rounded border px-1.5 py-1 text-left transition ${
                       active
-                        ? 'border-[#e87a24] bg-[#e87a24]/20 text-white'
-                        : 'border-[#3d414a] bg-[#22242a] text-[#c2c8d4] hover:border-[#636a78]'
+                        ? 'border-white bg-white/20 text-white'
+                        : 'border-white/[0.10] bg-[#22242a] text-[#c2c8d4] hover:border-[#636a78]'
                     }`}
                   >
                     <div className="text-[10px] font-semibold">{fp.label}</div>
@@ -510,9 +514,9 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
             />
 
             {/* Pattern Tailoring Cut Sliders */}
-            <div className="space-y-2 border-t border-[#3b3f48] pt-2">
+            <div className="space-y-2 border-t border-white/[0.10] pt-2">
               <div className="flex items-center gap-1 text-[10px] font-semibold text-[#d2d8e3]">
-                <Scissors className="h-3 w-3 text-[#e87a24]" /> Pattern Tailoring & Fit
+                <Scissors className="h-3 w-3 text-white" /> Pattern Tailoring & Fit
               </div>
               {activeSlot === 'top' && (
                 <>
@@ -578,10 +582,10 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
         </>
       )}
 
-      {/* FOOTWEAR & CUSTOM MESH IMPORTER TAB */}
+      {/* UNIFIED ACCESSORIES TAB (Footwear, Headwear, Eyewear, Bindi, Hair Accessories & Custom 3D Importer) */}
       {activeSlot === 'footwear' && (
-        <>
-          <Section title="Footwear & Shoe Texture Slot" defaultOpen>
+        <div className="space-y-3.5">
+          <Section title="Footwear & Shoes" badge="Feet" defaultOpen>
             <SelectRow
               label="Footwear"
               value={c.footwear}
@@ -617,13 +621,86 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
             )}
           </Section>
 
+          {onChangeHair && (
+            <Section title="Headwear & Hair Accessories" badge="Head" defaultOpen>
+              <SelectRow
+                label="Headwear Style"
+                value={spec.hair.headwear}
+                options={[
+                  { value: 'none', label: 'None' },
+                  { value: 'sikh_pagdi', label: 'Layered Dastar / Pagdi' },
+                  { value: 'rajasthani_pagdi', label: 'Festive Tied Safa' },
+                  { value: 'gandhi_topi', label: 'Folded Topi Cap' },
+                  { value: 'baseball_cap', label: 'Baseball Cap' },
+                ]}
+                onChange={(v) => onChangeHair({ headwear: v as any, headwear_custom_mhclo: null })}
+              />
+              {spec.hair.headwear !== 'none' && (
+                <>
+                  <ColorRow label="Main Fabric" value={spec.hair.headwear_color} swatches={['#d95b26', '#1d3557', '#a3162b', '#f2c14e', '#f4efe4', '#161618']} onChange={(v) => onChangeHair({ headwear_color: v })} />
+                  <ColorRow label="Inner Trim" value={spec.hair.headwear_accent} swatches={['#f2c94c', '#1d2b44', '#f4efe4', '#a3162b', '#141414']} onChange={(v) => onChangeHair({ headwear_accent: v })} />
+                </>
+              )}
+              <SelectRow
+                label="Hair Accessory"
+                value={spec.hair.accessory || 'none'}
+                options={[
+                  { value: 'none', label: 'None' },
+                  { value: 'gajra', label: 'Jasmine Gajra Garland' },
+                  { value: 'ribbon', label: 'Ribbon Tie' },
+                  { value: 'headband', label: 'Headband' },
+                  { value: 'hairpin', label: 'Hairpin Accent' },
+                ]}
+                onChange={(v) => onChangeHair({ accessory: v as any })}
+              />
+            </Section>
+          )}
+
+          {onChangeSkin && (
+            <Section title="Eyewear & Forehead Marks" badge="Face" defaultOpen>
+              <SelectRow
+                label="Glasses / Eyewear"
+                value={spec.skin.glasses}
+                options={[
+                  { value: 'none', label: 'None' },
+                  { value: 'round', label: 'Round Frames' },
+                  { value: 'rectangular', label: 'Rectangular Frames' },
+                  { value: 'aviator', label: 'Aviator Frames' },
+                ]}
+                onChange={(v) => onChangeSkin({ glasses: v as any })}
+              />
+              {spec.skin.glasses !== 'none' && (
+                <ColorRow
+                  label="Frame Color"
+                  value={spec.skin.glasses_color}
+                  swatches={['#1c1c20', '#5c3a21', '#b59445', '#9ca3af', '#7f1d1d']}
+                  onChange={(v) => onChangeSkin({ glasses_color: v })}
+                />
+              )}
+              <SelectRow
+                label="Forehead Mark (Bindi / Tilak)"
+                value={spec.skin.bindi}
+                options={[
+                  { value: 'none', label: 'None' },
+                  { value: 'round_red', label: 'Round Red Bindi' },
+                  { value: 'round_maroon', label: 'Maroon Bindi' },
+                  { value: 'round_black', label: 'Black Bindi' },
+                  { value: 'long_red', label: 'Long Red Bindi' },
+                  { value: 'tilak_saffron', label: 'Saffron Tilak' },
+                  { value: 'vibhuti', label: 'Vibhuti Lines' },
+                ]}
+                onChange={(v) => onChangeSkin({ bindi: v as any })}
+              />
+            </Section>
+          )}
+
           <EffortlessAssetImporter
             spec={spec}
             onEquipped={onCustomAssetEquipped}
             onUpdateAdjust={onUpdateCustomAdjust}
             onError={(m) => onError?.(m)}
           />
-        </>
+        </div>
       )}
     </div>
   );

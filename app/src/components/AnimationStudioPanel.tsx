@@ -180,7 +180,7 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
   };
 
   return (
-    <div className="space-y-2.5 p-2.5">
+    <div className="space-y-3.5 p-3.5">
       {/* 0. Visual 2D Humanoid Rig Picker */}
       <Section title="2D Rig Picker (1-Click Joint & IK Select)" defaultOpen>
         <RigPicker2D
@@ -215,12 +215,12 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
                 }}
                 className={`flex items-center justify-between rounded border px-2 py-1.5 text-left transition ${
                   active
-                    ? 'border-cyan-400 bg-cyan-950/60 text-white'
-                    : 'border-[#3c4048] bg-[#24262b] text-[#ccd2dc] hover:border-cyan-500/60'
+                    ? 'border-white bg-white text-black '
+                    : 'border-white/[0.10] bg-[#141417] text-[#ccd2dc] hover:border-cyan-500/60'
                 } ${h.id === 'CTRL_COG' ? 'col-span-2' : ''}`}
               >
                 <span className="flex items-center gap-1.5 text-[11px] font-medium">
-                  <Crosshair className="h-3 w-3 text-cyan-400" />
+                  <Crosshair className="h-3 w-3 text-white" />
                   {h.label}
                 </span>
                 <span className="text-[9px] text-[#8d94a0]">{h.desc}</span>
@@ -237,9 +237,9 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
             <button
               key={k}
               onClick={() => onExpressionsChange({ ...expressions, ...preset.values })}
-              className="flex items-center justify-center gap-0.5 rounded border border-[#3e424b] bg-[#24262b] py-1 text-[9px] font-medium text-[#dde2eb] hover:border-[#e87a24] hover:text-white"
+              className="flex items-center justify-center gap-0.5 rounded border border-white/[0.10] bg-[#141417] py-1 text-[9px] font-medium text-[#dde2eb] hover:border-white hover:text-white"
             >
-              <Smile className="h-2.5 w-2.5 text-[#e87a24]" />
+              <Smile className="h-2.5 w-2.5 text-white" />
               {preset.label}
             </button>
           ))}
@@ -250,8 +250,8 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
         <SliderRow label="Blink (Eyelids)" value={expressions.Blink ?? 0} min={0} max={1} step={0.02} onChange={(v) => setExpr('Blink', v)} />
         <SliderRow label="Smile" value={expressions.Smile ?? 0} min={0} max={1} step={0.02} onChange={(v) => setExpr('Smile', v)} />
         <SliderRow label="Frown" value={expressions.Frown ?? 0} min={0} max={1} step={0.02} onChange={(v) => setExpr('Frown', v)} />
-        <div className="flex items-start gap-1.5 rounded border border-[#38414f] bg-[#1e2430] px-2 py-1.5 text-[9px] text-[#9eb6db]">
-          <Box className="mt-0.5 h-3 w-3 shrink-0 text-[#72a7f2]" />
+        <div className="flex items-start gap-2 rounded-xl border border-white/[0.09] bg-[#09090b] px-2.5 py-2 text-[10px] text-zinc-300">
+          <Box className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-400" />
           <span>
             Exported to Godot 4 with 4 prop sockets (<code className="text-white">Socket_Hand_R</code>, <code className="text-white">Socket_Hand_L</code>, <code className="text-white">Socket_Head</code>, <code className="text-white">Socket_Back</code>) for teacups, kettles &amp; trays.
           </span>
@@ -261,13 +261,13 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
       {/* 2. Palm Open/Close & Finger Curl IK Controls! */}
       <Section title="Palm Open / Close & Finger IK" defaultOpen>
         <div className="flex items-center justify-between gap-2">
-          <div className="flex flex-1 rounded border border-[#444] bg-[#1a1c1f] p-0.5 text-[10px]">
+          <div className="flex flex-1 rounded border border-white/[0.12] bg-[#1a1c1f] p-0.5 text-[10px]">
             {(['Left', 'Right'] as const).map((s) => (
               <button
                 key={s}
                 onClick={() => setHandSide(s)}
                 className={`flex-1 rounded py-1 font-medium ${
-                  handSide === s ? 'bg-[#e87a24] text-black' : 'text-[#aaa] hover:text-white'
+                  handSide === s ? 'bg-white text-black' : 'text-[#aaa] hover:'
                 }`}
               >
                 {s} Palm
@@ -307,16 +307,16 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
             <button
               key={k}
               onClick={() => applyHandChange(hp.state)}
-              className="flex items-center justify-center gap-0.5 rounded border border-[#3f424a] bg-[#24262b] py-1 text-[9px] text-[#dce1ea] hover:border-[#e87a24] hover:text-white"
+              className="flex items-center justify-center gap-0.5 rounded border border-white/[0.10] bg-[#141417] py-1 text-[9px] text-[#dce1ea] hover:border-white hover:text-white"
             >
-              <Hand className="h-2.5 w-2.5 text-[#e87a24]" />
+              <Hand className="h-2.5 w-2.5 text-white" />
               {hp.label}
             </button>
           ))}
         </div>
 
         {/* Fine Individual Finger Curl Offsets */}
-        <details className="rounded border border-[#363940] bg-[#1e2024] p-2">
+        <details className="rounded border border-white/[0.10] bg-[#09090b] p-2">
           <summary className="cursor-pointer text-[10px] font-medium text-[#b5bcc8]">
             Individual Finger Curls (Thumb / Index / Mid / Ring / Pinky)
           </summary>
@@ -332,7 +332,7 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
 
       {/* 3. Mixamo Animation Import & Saved Reusable Animation Library */}
       <Section title={`Mixamo Import & Saved Library (${savedLibrary.length})`} defaultOpen>
-        <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded bg-[#4772b3] py-2 text-[11px] font-semibold text-white hover:bg-[#5885c7]">
+        <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded bg-white text-black py-2 text-[11px] font-semibold  hover:bg-[#5885c7]">
           <FileUp className="h-3.5 w-3.5" />
           {importingMixamo ? 'Importing Mixamo...' : 'Import Mixamo Animation (.fbx / .glb)'}
           <input type="file" accept=".fbx,.glb,.gltf" onChange={handleImportMixamo} className="hidden" />
@@ -353,12 +353,12 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
           {activeCustomClip && (
             <button
               onClick={() => onSaveClipToLibrary(activeCustomClip)}
-              className="flex flex-1 items-center justify-center gap-1 rounded bg-emerald-600 py-1.5 text-[10px] font-semibold text-white hover:bg-emerald-500"
+              className="flex flex-1 items-center justify-center gap-1 rounded bg-white text-black py-1.5 text-[10px] font-semibold  hover:bg-zinc-200"
             >
               <Save className="h-3 w-3" /> Save "{activeCustomClip.name}"
             </button>
           )}
-          <label className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded border border-[#4a4d55] bg-[#27292e] py-1.5 text-[10px] text-[#d6dbe3] hover:border-[#4772b3]">
+          <label className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded border border-white/[0.12] bg-[#27292e] py-1.5 text-[10px] text-[#d6dbe3] hover:border-white/[0.12]">
             <Upload className="h-3 w-3" /> Import .json
             <input type="file" accept=".json" onChange={handleImportJson} className="hidden" />
           </label>
@@ -369,7 +369,7 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
             {savedLibrary.map((clip) => (
               <div
                 key={clip.name}
-                className="flex items-center justify-between rounded border border-[#3c4048] bg-[#1f2126] px-2 py-1.5"
+                className="flex items-center justify-between rounded border border-white/[0.10] bg-[#1f2126] px-2 py-1.5"
               >
                 <div className="min-w-0">
                   <div className="truncate text-[11px] font-medium text-[#eceff4]">{clip.name}</div>
@@ -380,21 +380,21 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
                 <div className="flex items-center gap-1">
                   <button
                     onClick={() => onLoadSavedClipOntoCharacter(clip)}
-                    className="flex items-center gap-0.5 rounded bg-emerald-600/90 px-2 py-1 text-[10px] font-semibold text-white hover:bg-emerald-500"
+                    className="flex items-center gap-0.5 rounded bg-white text-black/90 px-2 py-1 text-[10px] font-semibold  hover:bg-zinc-200"
                   >
                     <Play className="h-2.5 w-2.5" /> Apply
                   </button>
                   <button
                     onClick={() => handleExportClipJson(clip)}
                     title="Export .manas_anim.json"
-                    className="rounded border border-[#444] bg-[#2a2c31] p-1 text-[#bbb] hover:text-white"
+                    className="rounded border border-white/[0.12] bg-[#2a2c31] p-1 text-[#bbb] hover:text-white"
                   >
                     <Download className="h-3 w-3" />
                   </button>
                   <button
                     onClick={() => onDeleteSavedClip(clip.name)}
                     title="Delete"
-                    className="rounded border border-[#444] bg-[#2a2c31] p-1 text-rose-400 hover:bg-rose-950/60"
+                    className="rounded border border-white/[0.12] bg-[#2a2c31] p-1 text-rose-400 hover:bg-rose-950/60"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -406,7 +406,7 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
 
         <button
           onClick={onDownloadSharedAnimLibGlb}
-          className="flex w-full items-center justify-center gap-1.5 rounded border border-[#4772b3] bg-[#253650] py-1.5 text-[10px] font-semibold text-[#dce9ff] hover:bg-[#31486b]"
+          className="flex w-full items-center justify-center gap-1.5 rounded border border-white/[0.12] bg-[#253650] py-1.5 text-[10px] font-semibold text-[#dce9ff] hover:bg-[#31486b]"
         >
           <Sparkles className="h-3.5 w-3.5 text-[#7ab3ff]" /> Export Shared Godot AnimationLibrary (.glb)
         </button>
@@ -422,7 +422,7 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
                 onPoseModeChange(true);
                 onReplaceAllPoses(preset.poses);
               }}
-              className="rounded border border-[#3e4148] bg-[#25272c] px-2 py-1 text-[10px] text-[#d8dce3] hover:border-[#e87a24] hover:text-white"
+              className="rounded border border-white/[0.10] bg-[#25272c] px-2 py-1 text-[10px] text-[#d8dce3] hover:border-white hover:text-white"
             >
               {preset.label}
             </button>
@@ -430,16 +430,16 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
         </div>
 
         <div className="grid grid-cols-2 gap-1.5 pt-1">
-          <button onClick={onCopyPose} className="flex items-center justify-center gap-1 rounded border border-[#444] bg-[#2a2c31] py-1 text-[10px] text-[#ddd] hover:bg-[#383b42]">
+          <button onClick={onCopyPose} className="flex items-center justify-center gap-1 rounded border border-white/[0.12] bg-[#2a2c31] py-1 text-[10px] text-[#ddd] hover:bg-[#27272a]">
             <Copy className="h-3 w-3" /> Copy Pose
           </button>
-          <button onClick={onPastePose} disabled={!hasCopiedPose} className="flex items-center justify-center gap-1 rounded border border-[#444] bg-[#2a2c31] py-1 text-[10px] text-[#ddd] hover:bg-[#383b42] disabled:opacity-40">
+          <button onClick={onPastePose} disabled={!hasCopiedPose} className="flex items-center justify-center gap-1 rounded border border-white/[0.12] bg-[#2a2c31] py-1 text-[10px] text-[#ddd] hover:bg-[#27272a] disabled:opacity-40">
             <ClipboardPaste className="h-3 w-3" /> Paste Pose
           </button>
-          <button onClick={onMirrorFullPose} className="flex items-center justify-center gap-1 rounded border border-[#4772b3]/70 bg-[#253142] py-1 text-[10px] text-[#cfe0ff] hover:bg-[#2f415a]">
+          <button onClick={onMirrorFullPose} className="flex items-center justify-center gap-1 rounded border border-white/[0.12]/70 bg-[#253142] py-1 text-[10px] text-[#cfe0ff] hover:bg-[#2f415a]">
             <FlipHorizontal2 className="h-3 w-3" /> Mirror Full (L↔R)
           </button>
-          <button onClick={() => { onPoseModeChange(true); onReplaceAllPoses({}); }} className="flex items-center justify-center gap-1 rounded border border-[#444] bg-[#2a2c31] py-1 text-[10px] text-rose-300 hover:bg-[#3d2626]">
+          <button onClick={() => { onPoseModeChange(true); onReplaceAllPoses({}); }} className="flex items-center justify-center gap-1 rounded border border-white/[0.12] bg-[#2a2c31] py-1 text-[10px] text-rose-300 hover:bg-[#3d2626]">
             <RotateCcw className="h-3 w-3" /> Reset All
           </button>
         </div>
@@ -448,7 +448,7 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
       {/* 5. Direct FK Bone Fine-Tuning */}
       <Section title="FK Bone Transform (Exact Degrees)">
         <div className="flex items-center gap-1.5">
-          <Bone className="h-3.5 w-3.5 text-amber-400" />
+          <Bone className="h-3.5 w-3.5 text-white" />
           <select
             value={selectedBone}
             onChange={(e) => {
@@ -457,7 +457,7 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
               onSelectBone(e.target.value);
               onGizmoModeChange('rotate');
             }}
-            className="flex-1 rounded border border-[#4a4d55] bg-[#1a1c1f] px-2 py-1 text-[11px] text-white outline-none"
+            className="flex-1 rounded border border-white/[0.12] bg-[#1a1c1f] px-2 py-1 text-[11px] text-white outline-none"
           >
             {['Torso & Head', 'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg'].map((grp) => (
               <optgroup key={grp} label={grp}>
@@ -474,7 +474,7 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
         <SliderRow label="Rot Z (Roll)" value={curPose.rz} min={-160} max={160} step={1} onChange={(v) => onUpdateBonePose(selectedBone, { rz: v })} />
 
         {selectedBone === 'Hips' && (
-          <div className="space-y-1.5 border-t border-[#383a40] pt-1.5">
+          <div className="space-y-1.5 border-t border-white/[0.10] pt-1.5">
             <SliderRow label="Hips X" value={curPose.tx ?? 0} min={-0.6} max={0.6} step={0.01} onChange={(v) => onUpdateBonePose('Hips', { tx: v })} />
             <SliderRow label="Hips Y" value={curPose.ty ?? 0} min={-0.7} max={0.5} step={0.01} onChange={(v) => onUpdateBonePose('Hips', { ty: v })} />
             <SliderRow label="Hips Z" value={curPose.tz ?? 0} min={-0.6} max={0.6} step={0.01} onChange={(v) => onUpdateBonePose('Hips', { tz: v })} />
@@ -482,10 +482,10 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
         )}
 
         <div className="flex gap-1.5 pt-1">
-          <button onClick={onMirrorSelectedBone} className="flex-1 rounded border border-[#444] bg-[#2a2c31] py-1 text-[10px] text-[#ddd] hover:bg-[#383b42]">
+          <button onClick={onMirrorSelectedBone} className="flex-1 rounded border border-white/[0.12] bg-[#2a2c31] py-1 text-[10px] text-[#ddd] hover:bg-[#27272a]">
             Copy Bone L ↔ R
           </button>
-          <button onClick={() => onUpdateBonePose(selectedBone, { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 })} className="rounded border border-[#444] bg-[#2a2c31] px-2.5 py-1 text-[10px] text-[#ccc] hover:bg-[#383b42]">
+          <button onClick={() => onUpdateBonePose(selectedBone, { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 })} className="rounded border border-white/[0.12] bg-[#2a2c31] px-2.5 py-1 text-[10px] text-[#ccc] hover:bg-[#27272a]">
             Zero
           </button>
         </div>

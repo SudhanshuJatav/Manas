@@ -59,7 +59,7 @@ export const SmartRandomizerPanel: React.FC<SmartRandomizerPanelProps> = ({
         ].map((item) => (
           <label
             key={item.k}
-            className="flex cursor-pointer items-center gap-1.5 rounded border border-[#3a3d45] bg-[#1e2024] px-2 py-1 text-[#dce0e8] hover:border-[#4772b3]"
+            className="flex cursor-pointer items-center gap-1.5 rounded border border-white/[0.10] bg-[#09090b] px-2 py-1 text-[#dce0e8] hover:border-white/[0.12]"
           >
             <input
               type="checkbox"
@@ -77,7 +77,7 @@ export const SmartRandomizerPanel: React.FC<SmartRandomizerPanelProps> = ({
           <select
             value={filters.facial_hair_mode}
             onChange={(e) => onChange({ facial_hair_mode: e.target.value as any })}
-            className="w-full rounded border border-[#3e424b] bg-[#1c1e22] px-1.5 py-1 text-[10px] text-[#e8eaed]"
+            className="w-full rounded border border-white/[0.10] bg-[#09090b] px-1.5 py-1 text-[10px] text-[#e8eaed]"
           >
             <option value="auto">Auto</option>
             <option value="exclude">Exclude</option>
@@ -89,7 +89,7 @@ export const SmartRandomizerPanel: React.FC<SmartRandomizerPanelProps> = ({
           <select
             value={filters.headwear_mode}
             onChange={(e) => onChange({ headwear_mode: e.target.value as any })}
-            className="w-full rounded border border-[#3e424b] bg-[#1c1e22] px-1.5 py-1 text-[10px] text-[#e8eaed]"
+            className="w-full rounded border border-white/[0.10] bg-[#09090b] px-1.5 py-1 text-[10px] text-[#e8eaed]"
           >
             <option value="exclude">Exclude</option>
             <option value="allow">Allow</option>
@@ -101,7 +101,7 @@ export const SmartRandomizerPanel: React.FC<SmartRandomizerPanelProps> = ({
           <select
             value={filters.glasses_mode}
             onChange={(e) => onChange({ glasses_mode: e.target.value as any })}
-            className="w-full rounded border border-[#3e424b] bg-[#1c1e22] px-1.5 py-1 text-[10px] text-[#e8eaed]"
+            className="w-full rounded border border-white/[0.10] bg-[#09090b] px-1.5 py-1 text-[10px] text-[#e8eaed]"
           >
             <option value="allow">Allow</option>
             <option value="exclude">Exclude</option>
@@ -133,7 +133,7 @@ export const SmartRandomizerPanel: React.FC<SmartRandomizerPanelProps> = ({
       <button
         onClick={onRun}
         disabled={busy}
-        className="flex w-full items-center justify-center gap-1.5 rounded bg-[#e87a24] py-2 text-[11px] font-semibold text-black hover:bg-[#f2964b] disabled:opacity-50"
+        className="flex w-full items-center justify-center gap-1.5 rounded bg-white py-2 text-[11px] font-semibold text-black hover:bg-zinc-200 disabled:opacity-50"
       >
         <Shuffle className="h-3.5 w-3.5" />
         Randomize With Filters
@@ -171,15 +171,15 @@ export const FacePhotoOverlayPanel: React.FC<FacePhotoOverlayPanelProps> = ({
         Upload any front-facing portrait photo or painted face texture. Manas projects it directly onto the 3D face UV with feathered skin blending!
       </p>
       <div className="flex gap-1.5">
-        <label className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded border border-dashed border-[#4d5360] bg-[#1d1f23] py-2 text-[11px] text-[#dce2ec] hover:border-[#e87a24] hover:text-white">
-          <Upload className="h-3.5 w-3.5 text-[#e87a24]" />
+        <label className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded border border-dashed border-white/[0.12] bg-[#09090b] py-2 text-[11px] text-[#dce2ec] hover:border-white hover:text-white">
+          <Upload className="h-3.5 w-3.5 text-white" />
           {overlay.image_b64 ? 'Replace Face Image' : 'Upload Face Photo (PNG/JPG)'}
           <input type="file" accept="image/*" onChange={handleUploadFace} className="hidden" />
         </label>
         <button
           onClick={onZoomFace}
           title="Zoom Camera to Face"
-          className="rounded border border-[#444] bg-[#2a2c31] px-2.5 text-[#ddd] hover:bg-[#383b42]"
+          className="rounded border border-white/[0.12] bg-[#2a2c31] px-2.5 text-[#ddd] hover:bg-[#27272a]"
         >
           <Camera className="h-3.5 w-3.5" />
         </button>
@@ -187,7 +187,7 @@ export const FacePhotoOverlayPanel: React.FC<FacePhotoOverlayPanelProps> = ({
           <button
             onClick={() => onChange({ image_b64: null })}
             title="Remove Face Photo"
-            className="rounded border border-[#444] bg-[#2a2c31] px-2 text-rose-400 hover:bg-rose-950/60"
+            className="rounded border border-white/[0.12] bg-[#2a2c31] px-2 text-rose-400 hover:bg-rose-950/60"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -244,7 +244,7 @@ export const SimpleTextureSlot: React.FC<SimpleTextureSlotProps> = ({
   };
 
   return (
-    <div className="space-y-1.5 rounded border border-[#3a3c42] bg-[#212328] p-2">
+    <div className="space-y-1.5 rounded border border-white/[0.10] bg-[#212328] p-2">
       <div className="flex items-center justify-between text-[10px]">
         <span className="flex items-center gap-1 font-medium text-[#cfd5df]">
           <ImagePlus className="h-3 w-3 text-sky-400" /> {title}
@@ -255,7 +255,7 @@ export const SimpleTextureSlot: React.FC<SimpleTextureSlotProps> = ({
           </button>
         )}
       </div>
-      <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded border border-dashed border-[#4d5360] bg-[#1a1c20] py-1.5 text-[10px] text-[#c5ccd6] hover:border-sky-400 hover:text-white">
+      <label className="flex cursor-pointer items-center justify-center gap-1.5 rounded border border-dashed border-white/[0.12] bg-[#09090b] py-1.5 text-[10px] text-[#c5ccd6] hover:border-sky-400 hover:text-white">
         <Upload className="h-3 w-3 text-sky-400" />
         {imageB64 ? 'Replace Texture (PNG/JPG)' : 'Upload Custom Texture (PNG/JPG)'}
         <input type="file" accept="image/*" onChange={handleFile} className="hidden" />
@@ -348,23 +348,23 @@ export const EffortlessAssetImporter: React.FC<EffortlessAssetImporterProps> = (
         value={label}
         onChange={(e) => setLabel(e.target.value)}
         placeholder="Optional Name (e.g. Leather Jacket)"
-        className="w-full rounded border border-[#444] bg-[#1a1c1f] px-2 py-1 text-[11px] text-white outline-none"
+        className="w-full rounded border border-white/[0.12] bg-[#1a1c1f] px-2 py-1 text-[11px] text-white outline-none"
       />
 
       <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded border-2 border-dashed border-emerald-500/60 bg-[#182620] px-3 py-4 text-center text-[11px] text-emerald-200 hover:border-emerald-400 hover:bg-[#1e3129]">
-        <Sparkles className="h-5 w-5 text-emerald-400" />
+        <Sparkles className="h-5 w-5 text-white" />
         <span className="font-semibold">
           {uploading ? 'Auto-Fitting & Auto-Rigging...' : 'Choose .OBJ / .GLB / .GLTF / MakeHuman .ZIP'}
         </span>
-        <span className="text-[9px] text-emerald-300/75">
+        <span className="text-[9px] text-zinc-200/75">
           Single file — no manual rigging or .mhclo required!
         </span>
         <input type="file" accept=".obj,.glb,.gltf,.zip" onChange={handleFileDrop} className="hidden" />
       </label>
 
       {activeCustomId && (slot === 'top' || slot === 'bottom' || slot === 'footwear') && (
-        <div className="space-y-1.5 rounded border border-[#3e424c] bg-[#1d1f24] p-2.5">
-          <div className="flex items-center gap-1 text-[10px] font-semibold text-emerald-300">
+        <div className="space-y-1.5 rounded border border-white/[0.10] bg-[#1d1f24] p-2.5">
+          <div className="flex items-center gap-1 text-[10px] font-semibold text-zinc-200">
             <SlidersHorizontal className="h-3 w-3" /> Fine-Tune Fitted Custom {slot.toUpperCase()}
           </div>
           <SliderRow

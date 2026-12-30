@@ -91,8 +91,10 @@ export interface PatternPiece2D {
   offsetZ: number;
   /** 0 = flat plane, 0.5..1.0 = curved around torso/limb for clean sewing */
   wrapCurvature: number;
-  /** Extra rotation around Y in degrees for custom placements */
+  /** Extra rotation around X, Y, Z in degrees around piece 3D centroid */
+  rotateX?: number;
   rotateY: number;
+  rotateZ?: number;
   /** Flip facing normal if needed */
   flipNormal?: boolean;
   /** Per-piece garment edge thickness in mm (0.5..6.0, default 2.5) */
@@ -244,6 +246,8 @@ export const FABRIC_SIM_PRESETS: Record<ClothFabricId, FabricSimPreset> = {
   },
 };
 
+export type PatternTextileMode = 'none' | 'stripes' | 'checks' | 'dots' | 'block_print' | 'zari_border';
+
 export interface ClothPatternProject {
   id: string;
   name: string;
@@ -257,6 +261,15 @@ export interface ClothPatternProject {
   pieces: PatternPiece2D[];
   seams: SeamLink[];
   buttons?: PatternButton2D[];
+  /** Pre-bake UV-unwrapped cloth texture & procedural pattern settings */
+  customTextureB64?: string | null;
+  textureScale?: number;
+  textureRotation?: number;
+  textureOffsetX?: number;
+  textureOffsetY?: number;
+  textureOpacity?: number;
+  textilePattern?: PatternTextileMode;
+  textileAccentColor?: string;
 }
 
 export interface AvatarLandmarks {
@@ -735,9 +748,54 @@ export function arrangePieceIn3D(
   const offY = targetPiece.offsetY * 0.01;
   const offZ = (targetPiece.offsetZ + extraOffZ) * 0.01;
   const curv = Math.max(0, Math.min(1, targetPiece.wrapCurvature));
-  const rotRad = (targetPiece.rotateY * Math.PI) / 180;
-  const cosR = Math.cos(rotRad);
-  const sinR = Math.sin(rotRad);
+  const rxRad = ((targetPiece.rotateX ?? 0) * Math.PI) / 180;
+  const ryRad = ((targetPiece.rotateY ?? 0) * Math.PI) / 180;
+  const rzRad = ((targetPiece.rotateZ ?? 0) * Math.PI) / 180;
+
+  // Apply Euler XYZ rotation around the piece's own 3D centroid so rotating never flings the panel away!
+  const applyCentroidRotation3D = () => {
+    if (Math.abs(rxRad) < 1e-5 && Math.abs(ryRad) < 1e-5 && Math.abs(rzRad) < 1e-5) return;
+    let cx = 0, cy = 0, cz = 0;
+    for (let i = 0; i < n; i++) {
+      cx += out[i * 3];
+      cy += out[i * 3 + 1];
+      cz += out[i * 3 + 2];
+    }
+    cx /= n; cy /= n; cz /= n;
+
+    const cX = Math.cos(rxRad), sX = Math.sin(rxRad);
+    const cY = Math.cos(ryRad), sY = Math.sin(ryRad);
+    const cZ = Math.cos(rzRad), sZ = Math.sin(rzRad);
+
+    for (let i = 0; i < n; i++) {
+      let x = out[i * 3] - cx;
+      let y = out[i * 3 + 1] - cy;
+      let z = out[i * 3 + 2] - cz;
+
+      // Rotate X (pitch: tilt top/bottom forward or back)
+      if (Math.abs(rxRad) >= 1e-5) {
+        const y1 = y * cX - z * sX;
+        const z1 = y * sX + z * cX;
+        y = y1; z = z1;
+      }
+      // Rotate Y (yaw: spin around vertical axis to expose sewing seams)
+      if (Math.abs(ryRad) >= 1e-5) {
+        const x2 = x * cY + z * sY;
+        const z2 = -x * sY + z * cY;
+        x = x2; z = z2;
+      }
+      // Rotate Z (roll: tilt panel left/right in viewport)
+      if (Math.abs(rzRad) >= 1e-5) {
+        const x3 = x * cZ - y * sZ;
+        const y3 = x * sZ + y * cZ;
+        x = x3; y = y3;
+      }
+
+      out[i * 3] = cx + x;
+      out[i * 3 + 1] = cy + y;
+      out[i * 3 + 2] = cz + z;
+    }
+  };
 
   const zone = targetPiece.arrangement;
 
@@ -797,6 +855,7 @@ export function arrangePieceIn3D(
       out[i * 3 + 1] = ay + uy * sideComp + sy * fwdComp + offY;
       out[i * 3 + 2] = az + uz * sideComp + sz * fwdComp;
     }
+    applyCentroidRotation3D();
   };
 
   if (zone === 'left_sleeve_front') {
@@ -885,15 +944,36 @@ export function arrangePieceIn3D(
       px = -px;
     }
 
-    const rx = px * cosR + pz * sinR;
-    const rz = -px * sinR + pz * cosR;
-
-    out[i * 3] = anchorX + rx + offX;
+    out[i * 3] = anchorX + px + offX;
     out[i * 3 + 1] = anchorY - ly + offY;
-    out[i * 3 + 2] = lm.centerZ + rz;
+    out[i * 3 + 2] = lm.centerZ + pz;
   }
 
+  applyCentroidRotation3D();
+
   return { positions3D: out, flipWinding: piece.flipNormal ? !flipW : flipW };
+}
+
+/** Shared UV layout bounds helper matching buildClothSimDataFromProject pixel-for-pixel. */
+export function computePatternUvBounds(project: ClothPatternProject): { minX: number; minY: number; span: number } {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of project.pieces) {
+    for (const pt of p.points) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.y > maxY) maxY = pt.y;
+      if (pt.cx !== undefined && pt.cy !== undefined) {
+        if (pt.cx < minX) minX = pt.cx;
+        if (pt.cx > maxX) maxX = pt.cx;
+        if (pt.cy < minY) minY = pt.cy;
+        if (pt.cy > maxY) maxY = pt.cy;
+      }
+    }
+  }
+  if (!isFinite(minX)) return { minX: 0, minY: 0, span: 100 };
+  const span = Math.max(maxX - minX, maxY - minY, 10);
+  return { minX, minY, span };
 }
 
 export const DEFAULT_AVATAR_LANDMARKS: AvatarLandmarks = {
