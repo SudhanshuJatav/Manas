@@ -35,6 +35,7 @@ import type {
   SavedWardrobeItem,
 } from './types';
 import {
+  bakeCustomClothPattern,
   deleteAnimationFromLibrary,
   deleteHairFromLibrary,
   deleteWardrobeFromLibrary,
@@ -56,8 +57,13 @@ import { Viewport3D, sampleCustomClipPose, type IKHandleId } from './components/
 import { AnimationTimeline } from './components/AnimationTimeline';
 import { AnimationStudioPanel } from './components/AnimationStudioPanel';
 import { WardrobeStudioPanel } from './components/WardrobeStudioPanel';
+import { ClothDesignerPanel } from './components/ClothDesignerPanel';
 import { HairStudioPanel } from './components/HairStudioPanel';
 import { ShortcutsModal } from './components/ShortcutsModal';
+import {
+  createStarterPatternProject,
+  type ClothPatternProject,
+} from './utils/patternMesher';
 import { TextileDecalStudio } from './components/TextileDecalStudio';
 import {
   EffortlessAssetImporter,
@@ -200,6 +206,17 @@ export function App() {
   const [savedWardrobe, setSavedWardrobe] = useState<SavedWardrobeItem[]>([]);
   const [savedHairstyles, setSavedHairstyles] = useState<SavedHairstyleItem[]>([]);
 
+  // Marvelous Designer-Style 2D Pattern & Live 3D Sewing State
+  const [wardrobeSubMode, setWardrobeSubMode] = useState<'designer' | 'textiles'>('designer');
+  const [clothPatternProject, setClothPatternProject] = useState<ClothPatternProject>(() =>
+    createStarterPatternProject('kurta')
+  );
+  const [clothSimRunning, setClothSimRunning] = useState(false);
+  const [clothShowThreads, setClothShowThreads] = useState(true);
+  const [clothResetToken, setClothResetToken] = useState(0);
+  const [bakingPattern, setBakingPattern] = useState(false);
+  const clothBakeRef = useRef<(() => { positions: number[]; uvs: number[]; indices: number[] } | null) | null>(null);
+
   // Animation Studio State
   const [poseMode, setPoseMode] = useState(false);
   const [selectedBone, setSelectedBone] = useState('RightUpperArm');
@@ -329,11 +346,14 @@ export function App() {
     fetchSavedHairLibrary().then(setSavedHairstyles).catch(() => {});
   }, []);
 
+  const isClothDesignerActive = workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer';
+
   // CRITICAL ZERO-LAG FIX: Decouple `export.custom_animations` from the 3D Mesh rebuild!
   const meshOnlyKey = useMemo(() => {
     const { export: exp, ...rest } = spec;
     return JSON.stringify({
       ...rest,
+      _clothDesignerFullBody: isClothDesignerActive,
       export: {
         rig_type: exp.rig_type,
         include_spring_bones: exp.include_spring_bones,
@@ -341,7 +361,7 @@ export function App() {
         animations: exp.animations,
       },
     });
-  }, [spec]);
+  }, [spec, isClothDesignerActive]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -352,6 +372,11 @@ export function App() {
       setError(null);
       const payload = {
         ...latestSpecRef.current,
+        clothing: {
+          ...latestSpecRef.current.clothing,
+          // Keep full intact avatar skin (shoulders/chest/arms) while drafting & sewing 3D cloth!
+          cull_hidden_body: isClothDesignerActive ? false : latestSpecRef.current.clothing.cull_hidden_body,
+        },
         export: { ...latestSpecRef.current.export, custom_animations: [] },
       };
       fetchPreviewGlb(payload, ctrl.signal)
@@ -368,7 +393,7 @@ export function App() {
         });
     }, 170);
     return () => clearTimeout(timer);
-  }, [meshOnlyKey]);
+  }, [meshOnlyKey, isClothDesignerActive]);
 
   // Full Blender Keyboard Shortcut Manager
   useEffect(() => {
@@ -536,6 +561,10 @@ export function App() {
 
       if (e.key === ' ') {
         e.preventDefault();
+        if (workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer') {
+          setClothSimRunning((r) => !r);
+          return;
+        }
         setScrubTime(null);
         setPoseMode(false);
         setPlaying((p) => !p);
@@ -614,6 +643,54 @@ export function App() {
     }
   };
 
+  // --- Bake Live 3D Simulated Cloth Pattern & Auto-Rig (k-NN Weights + Hem Thickness!) ---
+  const handleBakeClothPattern = async () => {
+    const baked = clothBakeRef.current?.();
+    if (!baked || baked.positions.length === 0) {
+      setError('No 2D pattern geometry to bake! Draft or select a pattern piece first.');
+      return;
+    }
+    setClothSimRunning(false);
+    setBakingPattern(true);
+    try {
+      const res = await bakeCustomClothPattern({
+        name: clothPatternProject.name || 'Custom_Sewn_Garment',
+        slot: clothPatternProject.slot,
+        positions: baked.positions,
+        uvs: baked.uvs,
+        indices: baked.indices,
+      });
+      await fetchAssetsCatalog().then(setCatalog).catch(() => {});
+      pushHistorySnapshot(true);
+      const firstPieceColor = clothPatternProject.pieces[0]?.color || '#d97724';
+      if (res.slot === 'top') {
+        updateSection('clothing', {
+          top: 'sewn_kurta',
+          top_custom_mhclo: res.asset_id,
+          top_textile: { ...spec.clothing.top_textile, primary_color: firstPieceColor },
+        });
+      } else if (res.slot === 'bottom') {
+        updateSection('clothing', {
+          bottom: 'sewn_trousers',
+          bottom_custom_mhclo: res.asset_id,
+          bottom_textile: { ...spec.clothing.bottom_textile, primary_color: firstPieceColor },
+        });
+      } else {
+        updateSection('clothing', {
+          drape: 'sewn_apron_over',
+          drape_custom_mhclo: res.asset_id,
+          drape_textile: { ...spec.clothing.drape_textile, primary_color: firstPieceColor },
+        });
+      }
+      setWardrobeSubMode('textiles');
+      flashToast(`Baked & auto-rigged "${clothPatternProject.name}" (${res.tris} tris) onto ${spec.name}! Ready for UV paint, Mixamo & Godot!`);
+    } catch (err: any) {
+      setError(err.message || 'Failed to bake cloth pattern');
+    } finally {
+      setBakingPattern(false);
+    }
+  };
+
   // --- Saved Wardrobe & Hair Library Actions ---
   const handleSaveWardrobeToLibrary = async (name: string, slot: SavedWardrobeItem['slot']) => {
     const thumb = captureSnapshotRef.current?.() ?? null;
@@ -622,14 +699,18 @@ export function App() {
       slot,
       thumbnail_b64: thumb,
       clothing: JSON.parse(JSON.stringify(spec.clothing)),
+      pattern_project: JSON.parse(JSON.stringify(clothPatternProject)),
     };
     const updated = await saveWardrobeToLibrary(item);
     setSavedWardrobe(updated);
-    flashToast(`Saved "${name}" to Wardrobe Library!`);
+    flashToast(`Saved "${name}" + editable 2D pattern to Wardrobe Library!`);
   };
 
   const handleEquipSavedWardrobe = (item: SavedWardrobeItem) => {
     pushHistorySnapshot(true);
+    if (item.pattern_project && Array.isArray(item.pattern_project.pieces)) {
+      setClothPatternProject(item.pattern_project as ClothPatternProject);
+    }
     const src = item.clothing;
     if (item.slot === 'full_outfit') {
       updateSection('clothing', src);
@@ -1102,7 +1183,7 @@ export function App() {
               M
             </div>
             <span className="font-semibold tracking-tight text-white">Manas</span>
-            <span className="rounded bg-[#34373e] px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">v3.0</span>
+            <span className="rounded bg-[#34373e] px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">v3.1</span>
           </div>
 
           <div className="flex rounded-md border border-[#444852] bg-[#1a1b1f] p-0.5">
@@ -1266,6 +1347,19 @@ export function App() {
               pushHistorySnapshot(true);
               setSpec((prev) => ({ ...prev, shading_mode: s }));
             }}
+            clothSimActive={workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer'}
+            clothSimRunning={clothSimRunning}
+            clothShowThreads={clothShowThreads}
+            clothPatternProject={clothPatternProject}
+            clothColor={
+              clothPatternProject.slot === 'bottom'
+                ? spec.clothing.bottom_textile.primary_color
+                : clothPatternProject.slot === 'drape'
+                  ? spec.clothing.drape_textile.primary_color
+                  : spec.clothing.top_textile.primary_color
+            }
+            clothResetToken={clothResetToken}
+            clothBakeRef={clothBakeRef}
           />
 
           {workspaceMode !== 'animation' ? (
@@ -1367,8 +1461,14 @@ export function App() {
           )}
         </div>
 
-        {/* Right Side Inspector */}
-        <aside className="flex w-[380px] shrink-0 border-l border-[#3a3a3a] bg-[#25272b]">
+        {/* Right Side Inspector (Expands to 50/50 Split Screen in 2D Pattern & 3D Sewing Designer!) */}
+        <aside
+          className={`flex shrink-0 border-l border-[#3a3a3a] bg-[#25272b] transition-[width] duration-150 ${
+            workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer'
+              ? 'w-[54%] min-w-[520px] max-w-[760px]'
+              : 'w-[380px]'
+          }`}
+        >
           {workspaceMode === 'design' ? (
             <>
               <div className="flex w-12 shrink-0 flex-col items-center gap-1 border-r border-[#36383e] bg-[#1e2024] py-2">
@@ -1961,32 +2061,82 @@ export function App() {
               </div>
             </>
           ) : workspaceMode === 'wardrobe' ? (
-            <div className="flex-1 overflow-y-auto">
-              <WardrobeStudioPanel
-                spec={spec}
-                catalog={catalog}
-                savedWardrobe={savedWardrobe}
-                onChangeClothing={(patch) => updateSection('clothing', patch)}
-                onSaveToLibrary={handleSaveWardrobeToLibrary}
-                onEquipSavedItem={handleEquipSavedWardrobe}
-                onDeleteSavedItem={handleDeleteSavedWardrobe}
-                onImportSavedJson={handleImportSavedWardrobeJson}
-                onCustomAssetEquipped={(cat, aid, lbl, kind, tris) => {
-                  fetchAssetsCatalog().then(setCatalog).catch(() => {});
-                  if (cat === 'top') updateSection('clothing', { top_custom_mhclo: aid, top: 'mh_tshirt' });
-                  else if (cat === 'bottom') updateSection('clothing', { bottom_custom_mhclo: aid, bottom: 'mh_trousers' });
-                  else if (cat === 'footwear') updateSection('clothing', { footwear_custom_mhclo: aid, footwear: 'sneakers' });
-                  else if (cat === 'hair') updateSection('hair', { hair_custom_mhclo: aid, style: 'short_crop' });
-                  else if (cat === 'headwear') updateSection('hair', { headwear_custom_mhclo: aid, headwear: 'baseball_cap' });
-                  flashToast(`Auto-rigged & equipped "${lbl}" (${kind}, ${tris} tris)!`);
-                }}
-                onUpdateCustomAdjust={(slot, patch) => {
-                  const key = `${slot}_custom_adjust` as 'top_custom_adjust' | 'bottom_custom_adjust' | 'footwear_custom_adjust';
-                  const cur = spec.clothing[key] || { scale: 1, offset_y: 0, offset_z: 0, auto_conform: true };
-                  updateSection('clothing', { [key]: { ...cur, ...patch } } as any);
-                }}
-                onError={(m) => setError(m)}
-              />
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <div className="flex shrink-0 items-center gap-1 border-b border-[#3a3d46] bg-[#1a1c22] px-2 py-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setWardrobeSubMode('designer')}
+                  className={`flex flex-1 items-center justify-center gap-1.5 rounded py-1 font-semibold transition ${
+                    wardrobeSubMode === 'designer'
+                      ? 'bg-emerald-500 text-black shadow-sm'
+                      : 'text-[#aeb7c7] hover:bg-[#272b34] hover:text-white'
+                  }`}
+                >
+                  <Scissors className="h-3.5 w-3.5" /> 2D Pattern &amp; 3D Sewing Studio
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClothSimRunning(false);
+                    setWardrobeSubMode('textiles');
+                  }}
+                  className={`flex flex-1 items-center justify-center gap-1.5 rounded py-1 font-semibold transition ${
+                    wardrobeSubMode === 'textiles'
+                      ? 'bg-[#e87a24] text-black shadow-sm'
+                      : 'text-[#aeb7c7] hover:bg-[#272b34] hover:text-white'
+                  }`}
+                >
+                  <Palette className="h-3.5 w-3.5" /> Textures, UV Paint &amp; Library ({savedWardrobe.length})
+                </button>
+              </div>
+
+              {wardrobeSubMode === 'designer' ? (
+                <div className="min-h-0 flex-1 overflow-hidden">
+                  <ClothDesignerPanel
+                    project={clothPatternProject}
+                    onChangeProject={setClothPatternProject}
+                    simRunning={clothSimRunning}
+                    onToggleSim={() => setClothSimRunning((r) => !r)}
+                    onResetSim={() => {
+                      setClothSimRunning(false);
+                      setClothResetToken((t) => t + 1);
+                    }}
+                    showThreads={clothShowThreads}
+                    onToggleThreads={() => setClothShowThreads((v) => !v)}
+                    baking={bakingPattern}
+                    onBakeAndRig={handleBakeClothPattern}
+                    onError={(m) => setError(m)}
+                  />
+                </div>
+              ) : (
+                <div className="flex-1 overflow-y-auto">
+                  <WardrobeStudioPanel
+                    spec={spec}
+                    catalog={catalog}
+                    savedWardrobe={savedWardrobe}
+                    onChangeClothing={(patch) => updateSection('clothing', patch)}
+                    onSaveToLibrary={handleSaveWardrobeToLibrary}
+                    onEquipSavedItem={handleEquipSavedWardrobe}
+                    onDeleteSavedItem={handleDeleteSavedWardrobe}
+                    onImportSavedJson={handleImportSavedWardrobeJson}
+                    onCustomAssetEquipped={(cat, aid, lbl, kind, tris) => {
+                      fetchAssetsCatalog().then(setCatalog).catch(() => {});
+                      if (cat === 'top') updateSection('clothing', { top_custom_mhclo: aid, top: 'mh_tshirt' });
+                      else if (cat === 'bottom') updateSection('clothing', { bottom_custom_mhclo: aid, bottom: 'mh_trousers' });
+                      else if (cat === 'footwear') updateSection('clothing', { footwear_custom_mhclo: aid, footwear: 'sneakers' });
+                      else if (cat === 'hair') updateSection('hair', { hair_custom_mhclo: aid, style: 'short_crop' });
+                      else if (cat === 'headwear') updateSection('hair', { headwear_custom_mhclo: aid, headwear: 'baseball_cap' });
+                      flashToast(`Auto-rigged & equipped "${lbl}" (${kind}, ${tris} tris)!`);
+                    }}
+                    onUpdateCustomAdjust={(slot, patch) => {
+                      const key = `${slot}_custom_adjust` as 'top_custom_adjust' | 'bottom_custom_adjust' | 'footwear_custom_adjust';
+                      const cur = spec.clothing[key] || { scale: 1, offset_y: 0, offset_z: 0, auto_conform: true };
+                      updateSection('clothing', { [key]: { ...cur, ...patch } } as any);
+                    }}
+                    onError={(m) => setError(m)}
+                  />
+                </div>
+              )}
             </div>
           ) : workspaceMode === 'hair' ? (
             <div className="flex-1 overflow-y-auto">

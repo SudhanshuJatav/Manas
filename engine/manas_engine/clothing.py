@@ -708,6 +708,25 @@ def _build_drape(
     next_spring_bone_idx: int,
 ) -> Tuple[Optional[MeshPart], Dict[str, List[Tuple[str, np.ndarray]]]]:
     drape = spec.clothing.drape
+    if spec.clothing.drape_custom_mhclo:
+        from .mhclo_loader import fit_custom_free_mesh, load_free_mesh_library
+
+        free_lib = load_free_mesh_library()
+        if spec.clothing.drape_custom_mhclo in free_lib:
+            adj = spec.clothing.drape_custom_adjust
+            part = fit_custom_free_mesh(
+                free_lib[spec.clothing.drape_custom_mhclo],
+                assets,
+                verts,
+                name="Sewn_CustomDrape",
+                material_name="Drape",
+                scale=adj.scale,
+                offset_y=adj.offset_y,
+                offset_z=adj.offset_z,
+                auto_conform=adj.auto_conform,
+            )
+            return part, {}
+
     if drape == "none":
         return None, {}
 
@@ -1198,7 +1217,11 @@ def build_clothing(
             tri_del = del_mask_v[body_tris[:, 0]] & del_mask_v[body_tris[:, 1]] & del_mask_v[body_tris[:, 2]]
             hidden |= tri_del & (~is_hand)
 
-        if spec.clothing.top != "none" and not spec.clothing.top.startswith("sewn_"):
+        if (
+            spec.clothing.top != "none"
+            and not spec.clothing.top.startswith("sewn_")
+            and not (spec.clothing.top_custom_mhclo or "").startswith("pattern_")
+        ):
             y_top_safe = tinfo["y_neck"] - 0.11
             y_bot_safe = top_y_hem + 0.055
             if y_top_safe > y_bot_safe:
@@ -1209,7 +1232,11 @@ def build_clothing(
                 arm_t_b = np.clip((np.abs(body_c[:, 0]) - sh_x) / max(hand_x - sh_x, 0.12), 0.0, 1.0)
                 hidden |= is_arm & (~is_hand) & (arm_t_b > 0.08) & (arm_t_b < top_sleeve_t - 0.14)
 
-        if spec.clothing.bottom != "none" and not spec.clothing.bottom.startswith("sewn_"):
+        if (
+            spec.clothing.bottom != "none"
+            and not spec.clothing.bottom.startswith("sewn_")
+            and not (spec.clothing.bottom_custom_mhclo or "").startswith("pattern_")
+        ):
             y_top_safe = bot_y_top - 0.045
             y_bot_safe = bot_y_bot + 0.065
             if y_top_safe > y_bot_safe:

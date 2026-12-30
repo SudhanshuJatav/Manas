@@ -418,3 +418,20 @@ export async function deleteHairFromLibrary(name: string): Promise<SavedHairstyl
   }
   return next;
 }
+
+export async function bakeCustomClothPattern(payload: {
+  name: string;
+  slot: 'top' | 'bottom' | 'drape';
+  positions: number[];
+  uvs: number[];
+  indices: number[];
+}): Promise<{ baked: boolean; asset_id: string; slot: 'top' | 'bottom' | 'drape'; verts: number; tris: number }> {
+  const base = await getEngineBaseUrl();
+  const res = await fetch(`${base}/api/wardrobe/bake-pattern`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Failed to bake cloth pattern (${res.status})`);
+  return res.json();
+}

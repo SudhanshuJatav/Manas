@@ -395,6 +395,8 @@ export interface CharacterSpec {
     drape: DrapeStyle;
     drape_width: number;
     drape_length: number;
+    drape_custom_mhclo?: string | null;
+    drape_custom_adjust?: CustomMeshAdjust;
     drape_textile: GarmentTextile;
     footwear: FootwearStyle;
     footwear_color: string;
@@ -431,6 +433,7 @@ export interface SavedWardrobeItem {
   description?: string;
   thumbnail_b64?: string | null;
   clothing: CharacterSpec['clothing'];
+  pattern_project?: any | null;
 }
 
 export interface SavedHairstyleItem {

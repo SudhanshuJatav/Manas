@@ -118,27 +118,28 @@ jobs:
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v3.0.0' }}
-          name: Manas v3.0.0 — Physics Cloth Sewing, Wardrobe & Hair Studios, Blender Animation Suite
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v3.1.0' }}
+          name: Manas v3.1.0 — Marvelous Designer–Style 2D Pattern Drafting & Live 3D Cloth Sewing Studio
           make_latest: true
           body: |
-            ## Manas v3.0.0 — Full 4-Studio Procedural 3D Character Suite for Indie Games & Godot 4
+            ## Manas v3.1.0 — Marvelous Designer–Style 2D Pattern Drafting & Live 3D Cloth Sewing Studio
 
             **No Python, No Node.js, No Terminal Required!** Just download and double-click:
 
-            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-3.0.0.exe`
-            - **Windows Portable (Instant Run, No Install):** `Manas-3.0.0-Portable.exe`
-            - **Linux:** `Manas-3.0.0.AppImage`
+            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-3.1.0.exe`
+            - **Windows Portable (Instant Run, No Install):** `Manas-3.1.0-Portable.exe`
+            - **Linux:** `Manas-3.1.0.AppImage`
 
             *(Windows SmartScreen note: Since this is an unsigned indie open-source `.exe`, Windows Defender may show "Windows protected your PC" on first run — click **More info → Run anyway**.)*
 
-            ### Major New Features in v3.0.0
-            - **Physics-Based Cloth Sewing & Dedicated Wardrobe Studio**: Real 2D sewing patterns (Kurta, Shirt, T-Shirt, Hoodie, Nehru Vest, Chai-Wala Apron & Over-Apron, Trousers, Pleated Skirt, Dhoti Wrap, Dupatta, Shawl, Gamcha) simulated via an XPBD cloth-sewing & gravity-drape solver with automatic body collision push-out, tailored hem thickness, and smooth k-NN skin weight transfer!
-            - **Interactive 2D UV Unwrap & Paint Canvas**: View live 2D sewing pattern blueprints, paint directly onto garments with an X-Mirror brush/eraser, drag decals directly on the UV layout, and tweak UV offset/rotation/mirroring.
-            - **Persistent Saved Wardrobe Library + Crowd Factory Integration**: Save single garments or full outfits with auto-captured 3D thumbnails, equip on any character, or dress entire NPC crowds using **"My Saved Wardrobe Library"** inside Batch Crowd Factory.
-            - **Dedicated Modular Hair Studio & Hair Library**: 3-part modular hair mixer (12 CC0 sculpted bases + 4 front bangs + 5 back buns/ponytail/braids), 3D region sculpting (Crown Lift, Side Width, Hairline, Wave/Curl, Part Shift), Ombre tips, Highlight streaks, Temples-first graying, Oiled sheen, Hair accessories (Gajra, Headband, Ribbon, Hairpin), and persistent Saved Hair Library.
-            - **Blender-Grade Animation Studio & Global Undo/Redo**: Pointer-draggable Dope Sheet keyframes + All-Bones Summary Row retiming, `24/30 fps` frame scrubber, **Make Loop Seamless** button, clickable **2D Humanoid Rig Picker**, full **Blender Keyboard Shortcuts** (`G`, `R`, `X/Y/Z` axis lock, `I`, `Alt+R`, `Alt+G`, `Ctrl+C/V/Shift+V`, `Shift+D`, `Space`, `←/→`, `Numpad 1/3/7/9`, `Z`, `Ctrl+Z` / `Ctrl+Shift+Z` 40-step Global Undo/Redo, `?` Cheatsheet).
-            - **Godot 4 Game Extras (100% Mixamo-Compatible Rig Preserved)**: 4 leaf Prop Attachment Sockets (`Socket_Hand_R`, `Socket_Hand_L`, `Socket_Head`, `Socket_Back`) appended after core bones `0..52` (zero impact on Mixamo FBX/GLB retargeting!) + live Talking/Yelling/Blink facial BlendShapes (`Mouth_Open`, `Mouth_Oh`, `Angry_Brows`, `Blink`, `Smile`, `Frown`).
+            ### Major New Features in v3.1.0
+            - **True 50/50 Split-Screen 2D CAD Pattern Drafting & Live 3D Sewing Studio**: Design custom garments from scratch or editable starter blocks (*Blank Board, Kurta, T-Shirt, Pleated Skirt, Chai-Wala Apron, Shawl*) on an interactive cm-grid SVG CAD drafting board!
+              - **Freeform Polygon Cutter**, draggable orange vertices, draggable blue **Bezier Curve Handles** for armholes & necklines, double-click edges to add vertices, `+Rect / +Sleeve / +Skirt`, **Mirror Copy**, live cm edge lengths, and per-piece **3D Arrangement Zones** (Wrap Curvature, Height, Depth, Shift X).
+              - **Segment Sewing Tool**: Click Edge A → click Edge B to stitch any two pattern edges with color-coded 2D & 3D sewing threads, flip stitch direction (`⇄`), or sew unequal-length edges for automatic pleats/gathering!
+              - **Pin / Tack Edge Tool** to anchor waistbands, collars, or apron bibs during live simulation.
+            - **Real-Time 60 FPS 3D XPBD Cloth Sewing & Interactive Mouse Tug**: Press **Simulate & Sew** (or `Space`) to watch floating 2D panels pull together along colored 3D sewing threads and drape around your morphed avatar (with full skin + underlying trouser collision, trapezius shoulder support, and real-time mouse grab & tug!). Switch fabrics live (*Cotton, Silk, Chiffon, Khadi, Linen, Denim, Wool, Leather*) and tune Gravity, Pressure, Shrinkage, and Bend Stiffness without resetting.
+            - **One-Click Bake & Auto-Rig to Character (`k-NN` Weight Transfer + Hem Thickness)**: Welds sewn seams, applies tailored hem thickness, transfers smooth k-NN skinning weights from your character's body, equips the custom garment permanently for UV painting & decals, saves the editable 2D pattern project inside **Saved Wardrobe Library**, and exports cleanly to **Godot 4 `.glb`** with **100% untouched Mixamo animation retargeting**!
+            - **Plus all v3.0.0 Studio Features**: Interactive 2D UV Unwrap & Paint Canvas, Modular Hair Studio & Library, Pointer-Draggable Blender Dope Sheet & 2D Rig Picker, Blender Keyboard Shortcuts + 40-Step Undo/Redo, 4 Godot Prop Sockets, and 6 Facial BlendShapes.
           files: |
             release-assets/Manas-*.exe
             release-assets/Manas-*.AppImage
@@ -167,5 +168,5 @@ jobs:
       - name: Attach macOS DMG to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v3.0.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v3.1.0' }}
           files: dist-desktop/Manas-*.dmg

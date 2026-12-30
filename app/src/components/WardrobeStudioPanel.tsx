@@ -347,6 +347,49 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
             }
             defaultOpen
           >
+            {activeSlot === 'top' && c.top_custom_mhclo?.startsWith('pattern_') && (
+              <div className="mb-1.5 flex items-center justify-between rounded border border-emerald-500/50 bg-emerald-950/40 px-2 py-1.5 text-[10px] text-emerald-200">
+                <span>
+                  Baked 2D Sewn Top: <b className="text-white">{c.top_custom_mhclo.replace(/^pattern_/, '').replace(/_\d+$/, '')}</b>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onChangeClothing({ top_custom_mhclo: null })}
+                  className="rounded border border-emerald-500/40 px-1.5 py-0.5 text-[9px] text-emerald-100 hover:bg-emerald-900/60"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+            {activeSlot === 'bottom' && c.bottom_custom_mhclo?.startsWith('pattern_') && (
+              <div className="mb-1.5 flex items-center justify-between rounded border border-emerald-500/50 bg-emerald-950/40 px-2 py-1.5 text-[10px] text-emerald-200">
+                <span>
+                  Baked 2D Sewn Bottom: <b className="text-white">{c.bottom_custom_mhclo.replace(/^pattern_/, '').replace(/_\d+$/, '')}</b>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onChangeClothing({ bottom_custom_mhclo: null })}
+                  className="rounded border border-emerald-500/40 px-1.5 py-0.5 text-[9px] text-emerald-100 hover:bg-emerald-900/60"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+            {activeSlot === 'drape' && c.drape_custom_mhclo?.startsWith('pattern_') && (
+              <div className="mb-1.5 flex items-center justify-between rounded border border-emerald-500/50 bg-emerald-950/40 px-2 py-1.5 text-[10px] text-emerald-200">
+                <span>
+                  Baked 2D Sewn Drape: <b className="text-white">{c.drape_custom_mhclo.replace(/^pattern_/, '').replace(/_\d+$/, '')}</b>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onChangeClothing({ drape_custom_mhclo: null })}
+                  className="rounded border border-emerald-500/40 px-1.5 py-0.5 text-[9px] text-emerald-100 hover:bg-emerald-900/60"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+
             {activeSlot === 'top' && (
               <SelectRow
                 label="Top Pattern"
@@ -370,7 +413,7 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
                 label="Drape Pattern"
                 value={c.drape}
                 options={SEWN_DRAPE_OPTIONS}
-                onChange={(v) => onChangeClothing({ drape: v })}
+                onChange={(v) => onChangeClothing({ drape: v, drape_custom_mhclo: null })}
               />
             )}
 

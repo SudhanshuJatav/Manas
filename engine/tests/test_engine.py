@@ -387,7 +387,26 @@ def test_v3_physics_sewing_modular_hair_sockets_and_libraries():
 
     assert delete_wardrobe_item("Test_ChaiWala_Outfit")["deleted"] is True
     assert delete_hairstyle_item("Test_Festive_Gajra")["deleted"] is True
-    print("  [OK] Manas v3.0 Physics Sewing + Modular Hair + 4 Prop Sockets + 6 Facial Visemes + Wardrobe/Hair Libraries verified!")
+
+    # 4. Marvelous Designer 2D Pattern Baker -> Automatic k-NN Rigging & Hem Thickness
+    from manas_engine.server import BakeClothPatternRequest, bake_custom_cloth_pattern
+    req = BakeClothPatternRequest(
+        name="QA_Baked_Vest",
+        slot="top",
+        positions=[
+            -0.18, 1.38, 0.14,  0.18, 1.38, 0.14,  0.20, 0.96, 0.14,  -0.20, 0.96, 0.14,
+            -0.18, 1.38, -0.14, 0.18, 1.38, -0.14, 0.20, 0.96, -0.14, -0.20, 0.96, -0.14,
+        ],
+        uvs=[0.1, 0.1, 0.4, 0.1, 0.4, 0.8, 0.1, 0.8, 0.6, 0.1, 0.9, 0.1, 0.9, 0.8, 0.6, 0.8],
+        indices=[0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6],
+    )
+    b_res = bake_custom_cloth_pattern(req)
+    assert b_res["baked"] is True and b_res["asset_id"].startswith("pattern_top_")
+    spec_b = CharacterSpec(name="BakedPatternChar")
+    spec_b.clothing.top_custom_mhclo = b_res["asset_id"]
+    asm_b = assemble_character(spec_b, assets=assets, for_preview=True)
+    _assert_valid_glb(export_glb_bytes(asm_b))
+    print("  [OK] Manas v3.1 Marvelous Designer Pattern Baker + k-NN Rigging + Modular Hair + Sockets verified!")
 
 
 if __name__ == "__main__":

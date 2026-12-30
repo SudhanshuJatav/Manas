@@ -308,6 +308,34 @@ def delete_wardrobe_item(item_name: str):
     return {"deleted": False, "name": item_name}
 
 
+class BakeClothPatternRequest(BaseModel):
+    name: str = "Custom_Sewn_Garment"
+    slot: str = "top"  # "top" | "bottom" | "drape"
+    positions: List[float]
+    uvs: List[float]
+    indices: List[int]
+
+
+@app.post("/api/wardrobe/bake-pattern")
+def bake_custom_cloth_pattern(req: BakeClothPatternRequest):
+    """Register & persist a live-simulated 2D cloth pattern mesh with automatic k-NN rigging & hem thickness."""
+    import numpy as np
+    from .mhclo_loader import register_baked_pattern_mesh
+
+    slot = req.slot if req.slot in ("top", "bottom", "drape") else "top"
+    slug = _safe_slug(req.name)
+    aid = f"pattern_{slot}_{slug}"
+    res = register_baked_pattern_mesh(
+        asset_id=aid,
+        category=slot,
+        label=req.name,
+        positions=np.asarray(req.positions, dtype=np.float32),
+        uvs=np.asarray(req.uvs, dtype=np.float32),
+        indices=np.asarray(req.indices, dtype=np.uint32),
+    )
+    return {"baked": True, "slot": slot, **res}
+
+
 @app.get("/api/hair/library")
 def list_saved_hairstyles():
     lib_dir = _resolve_hair_library_dir()

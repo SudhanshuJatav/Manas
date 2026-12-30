@@ -22,6 +22,16 @@ import type {
   StyleMode,
 } from '../types';
 import { RIGIFY_IK_CHAINS, solveTwoBoneIK } from '../utils/ikSolver';
+import {
+  buildClothSimDataFromProject,
+  FABRIC_SIM_PRESETS,
+  type ClothPatternProject,
+} from '../utils/patternMesher';
+import {
+  buildAvatarCollisionFromThreeGroup,
+  LiveClothSimulator3D,
+  type AvatarCollisionMesh,
+} from '../utils/clothSimulator3D';
 
 export const POSEABLE_BONES: { id: string; label: string; group: string }[] = [
   { id: 'Hips', label: 'Hips (COG)', group: 'Torso & Head' },
@@ -190,6 +200,14 @@ interface Viewport3DProps {
   >;
   onStyleModeChange: (m: StyleMode) => void;
   onShadingModeChange: (s: ShadingMode) => void;
+  // Marvelous Designer-style Live 3D Cloth Sewing Overlay
+  clothSimActive?: boolean;
+  clothSimRunning?: boolean;
+  clothShowThreads?: boolean;
+  clothPatternProject?: ClothPatternProject | null;
+  clothColor?: string;
+  clothResetToken?: number;
+  clothBakeRef?: React.MutableRefObject<(() => { positions: number[]; uvs: number[]; indices: number[] } | null) | null>;
 }
 
 export const Viewport3D: React.FC<Viewport3DProps> = ({
@@ -225,6 +243,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   cameraPresetRef,
   onStyleModeChange,
   onShadingModeChange,
+  clothSimActive = false,
+  clothSimRunning = false,
+  clothShowThreads = true,
+  clothPatternProject = null,
+  clothColor = '#d97724',
+  clothResetToken = 0,
+  clothBakeRef,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -247,6 +272,17 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   // Zero-latency mutable drag buffer so React NEVER stalls 60 FPS gizmo dragging!
   const pendingDragPatchRef = useRef<Record<string, BonePose>>({});
 
+  // Live 3D Cloth Sewing refs
+  const clothGroupRef = useRef<THREE.Group | null>(null);
+  const clothMeshRef = useRef<THREE.Mesh | null>(null);
+  const clothThreadsRef = useRef<THREE.LineSegments | null>(null);
+  const clothPinsRef = useRef<THREE.Points | null>(null);
+  const clothSimRef = useRef<LiveClothSimulator3D | null>(null);
+  const avatarColRef = useRef<AvatarCollisionMesh | null>(null);
+  const clothGrabPlaneRef = useRef<THREE.Plane>(new THREE.Plane());
+  const isGrabbingClothRef = useRef<boolean>(false);
+  const [avatarMeshVersion, setAvatarMeshVersion] = useState(0);
+
   const [wireframe, setWireframe] = useState(false);
   const [solidClay, setSolidClay] = useState(false);
   const [showSkeleton, setShowSkeleton] = useState(false);
@@ -267,6 +303,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     selectedIKHandle,
     gizmoMode,
     showRigWidgets,
+    clothSimActive,
+    clothSimRunning,
+    clothShowThreads,
+    clothPatternProject,
     onBatchBonePoseChange,
     onSelectBone,
     onSelectIKHandle,
@@ -288,6 +328,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     selectedIKHandle,
     gizmoMode,
     showRigWidgets,
+    clothSimActive,
+    clothSimRunning,
+    clothShowThreads,
+    clothPatternProject,
     onBatchBonePoseChange,
     onSelectBone,
     onSelectIKHandle,
@@ -670,23 +714,79 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       pendingDragPatchRef.current[boneId] = patch;
     });
 
+    const clothGroup = new THREE.Group();
+    scene.add(clothGroup);
+    clothGroupRef.current = clothGroup;
+
     const raycaster = new THREE.Raycaster();
     const pointerDownPos = { x: 0, y: 0 };
+    const grabHitVec = new THREE.Vector3();
+
+    const getNdc = (e: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      return new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1
+      );
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       pointerDownPos.x = e.clientX;
       pointerDownPos.y = e.clientY;
+
+      // Marvelous Designer-style live 3D Cloth Grab & Tug while simulating!
+      const st = stateRef.current;
+      if (st.clothSimActive && st.clothSimRunning && clothMeshRef.current && clothSimRef.current && e.button === 0) {
+        raycaster.setFromCamera(getNdc(e), camera);
+        const hits = raycaster.intersectObject(clothMeshRef.current, false);
+        if (hits.length > 0) {
+          const hitPt = hits[0].point;
+          const posArr = clothSimRef.current.data.positions;
+          let bestIdx = -1;
+          let bestD2 = Infinity;
+          for (let i = 0; i < posArr.length / 3; i++) {
+            const dx = posArr[i * 3] - hitPt.x;
+            const dy = posArr[i * 3 + 1] - hitPt.y;
+            const dz = posArr[i * 3 + 2] - hitPt.z;
+            const d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              bestIdx = i;
+            }
+          }
+          if (bestIdx >= 0) {
+            clothSimRef.current.grabVertIdx = bestIdx;
+            clothSimRef.current.grabTarget.copy(hitPt);
+            const camDir = new THREE.Vector3();
+            camera.getWorldDirection(camDir);
+            clothGrabPlaneRef.current.setFromNormalAndCoplanarPoint(camDir.negate(), hitPt);
+            isGrabbingClothRef.current = true;
+            controls.enabled = false;
+          }
+        }
+      }
     };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!isGrabbingClothRef.current || !clothSimRef.current) return;
+      raycaster.setFromCamera(getNdc(e), camera);
+      if (raycaster.ray.intersectPlane(clothGrabPlaneRef.current, grabHitVec)) {
+        clothSimRef.current.grabTarget.copy(grabHitVec);
+      }
+    };
+
     const onPointerUp = (e: PointerEvent) => {
+      if (isGrabbingClothRef.current) {
+        isGrabbingClothRef.current = false;
+        if (clothSimRef.current) clothSimRef.current.grabVertIdx = -1;
+        controls.enabled = true;
+        return;
+      }
       if (isDraggingGizmoRef.current) return;
       if (Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y) > 5) return;
       if (stateRef.current.workspaceMode !== 'animation' || !stateRef.current.showRigWidgets) return;
 
-      const rect = renderer.domElement.getBoundingClientRect();
-      const ndc = new THREE.Vector2(
-        ((e.clientX - rect.left) / rect.width) * 2 - 1,
-        -((e.clientY - rect.top) / rect.height) * 2 + 1
-      );
-      raycaster.setFromCamera(ndc, camera);
+      raycaster.setFromCamera(getNdc(e), camera);
       const targets = [
         ...Object.values(ikMarkerMapRef.current),
         ...Object.values(fkMarkerMapRef.current),
@@ -706,6 +806,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       }
     };
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerup', onPointerUp);
 
     const clock = new THREE.Clock();
@@ -717,7 +818,38 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const dt = Math.min(clock.getDelta(), 0.05);
       const st = stateRef.current;
 
-      if (st.poseMode) {
+      if (st.clothSimActive) {
+        // Hold avatar cleanly in A-Pose during 2D->3D Cloth Sewing & Draping!
+        applyPoseToBones({});
+        if (st.clothSimRunning && clothSimRef.current && avatarColRef.current && st.clothPatternProject) {
+          const sim = clothSimRef.current;
+          sim.step(st.clothPatternProject, avatarColRef.current, 2);
+
+          if (clothMeshRef.current) {
+            const geo = clothMeshRef.current.geometry;
+            const posAttr = geo.attributes.position as THREE.BufferAttribute;
+            posAttr.needsUpdate = true;
+            geo.computeVertexNormals();
+          }
+          if (clothThreadsRef.current && clothThreadsRef.current.visible) {
+            const tPos = clothThreadsRef.current.geometry.attributes.position as THREE.BufferAttribute;
+            const arr = tPos.array as Float32Array;
+            const seams = sim.data.seamPairs;
+            const p = sim.data.positions;
+            for (let i = 0; i < seams.length / 2; i++) {
+              const ia = seams[i * 2] * 3;
+              const ib = seams[i * 2 + 1] * 3;
+              arr[i * 6] = p[ia];
+              arr[i * 6 + 1] = p[ia + 1];
+              arr[i * 6 + 2] = p[ia + 2];
+              arr[i * 6 + 3] = p[ib];
+              arr[i * 6 + 4] = p[ib + 1];
+              arr[i * 6 + 5] = p[ib + 2];
+            }
+            tPos.needsUpdate = true;
+          }
+        }
+      } else if (st.poseMode) {
         if (!isDraggingGizmoRef.current) {
           applyPoseToBones(st.bonePoses);
         }
@@ -755,7 +887,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       }
       syncRigMarkers();
 
-      if (st.autoRotate && modelGroupRef.current && !isDraggingGizmoRef.current) {
+      if (st.autoRotate && modelGroupRef.current && !isDraggingGizmoRef.current && !st.clothSimActive) {
         modelGroupRef.current.rotation.y += dt * 0.45;
       }
 
@@ -777,6 +909,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       cancelAnimationFrame(rafId);
       ro.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
       tCtrl.dispose();
       controls.dispose();
@@ -895,6 +1028,15 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         modelGroupRef.current = root;
         scene.add(root);
 
+        // Extract exact morphed body surface + landmarks in bind A-pose for live 3D cloth sewing collision!
+        applyPoseToBones({});
+        root.updateMatrixWorld(true);
+        avatarColRef.current = buildAvatarCollisionFromThreeGroup(
+          root,
+          stateRef.current.clothPatternProject?.slot ?? 'top'
+        );
+        setAvatarMeshVersion((v) => v + 1);
+
         const skelHelper = new THREE.SkeletonHelper(root);
         skelHelper.visible = showSkeleton;
         skeletonHelperRef.current = skelHelper;
@@ -907,7 +1049,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         const names = clipsRef.current.map((c) => c.name);
         onBuiltInClipsLoaded(names);
 
-        if (stateRef.current.poseMode) {
+        if (stateRef.current.clothSimActive) {
+          applyPoseToBones({});
+        } else if (stateRef.current.poseMode) {
           applyPoseToBones(stateRef.current.bonePoses);
         } else {
           const target = clipsRef.current.find((c) => c.name === stateRef.current.activeClip) || clipsRef.current[0];
@@ -918,11 +1062,183 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     );
   }, [glbBuffer]);
 
+  // Build / rebuild Live 3D Cloth Mesh, Colored 3D Sewing Threads, and Tack Pins from 2D CAD Pattern!
+  useEffect(() => {
+    const group = clothGroupRef.current;
+    const root = modelGroupRef.current;
+    if (!group) return;
+
+    // Clear previous live cloth meshes
+    while (group.children.length > 0) {
+      const child = group.children[0] as any;
+      group.remove(child);
+      child.geometry?.dispose?.();
+      child.material?.dispose?.();
+    }
+    clothMeshRef.current = null;
+    clothThreadsRef.current = null;
+    clothPinsRef.current = null;
+    clothSimRef.current = null;
+
+    // Restore visibility of avatar's existing slot meshes when leaving live sewing mode
+    if (root) {
+      root.traverse((obj: any) => {
+        if (obj.isMesh && obj.userData.hiddenByClothSim) {
+          obj.visible = true;
+          obj.userData.hiddenByClothSim = false;
+        }
+      });
+    }
+
+    if (!clothSimActive || !clothPatternProject || !root) return;
+
+    // Lock avatar in clean Bind A-Pose & rebuild layer-aware collision (Body + underlying pants for Tops/Drapes!)
+    if (mixerRef.current) mixerRef.current.stopAllAction();
+    applyPoseToBones({});
+    root.updateMatrixWorld(true);
+    avatarColRef.current = buildAvatarCollisionFromThreeGroup(root, clothPatternProject.slot);
+
+    // Hide existing avatar mesh for the slot currently being drafted so panels hover cleanly over skin/underlayer!
+    {
+      const targetMat =
+        clothPatternProject.slot === 'bottom'
+          ? 'bottom'
+          : clothPatternProject.slot === 'drape'
+            ? 'drape'
+            : 'top';
+      root.traverse((obj: any) => {
+        if (!obj.isMesh) return;
+        const nm = (obj.name || '').toLowerCase();
+        const mn = (obj.userData.origMaterial?.name || '').toLowerCase();
+        if (nm.includes(targetMat) || mn === targetMat) {
+          obj.visible = false;
+          obj.userData.hiddenByClothSim = true;
+        }
+      });
+    }
+
+    if (clothPatternProject.pieces.length === 0) return;
+
+    const built = buildClothSimDataFromProject(clothPatternProject, avatarColRef.current.landmarks);
+    if (built.positions.length === 0 || built.indices.length === 0) return;
+
+    const sim = new LiveClothSimulator3D(built);
+    clothSimRef.current = sim;
+
+    // 1. Live 3D Cloth Mesh (Vertex-colored per pattern piece blended with active fabric color!)
+    const clothGeo = new THREE.BufferGeometry();
+    clothGeo.setAttribute('position', new THREE.BufferAttribute(built.positions, 3));
+    clothGeo.setAttribute('uv', new THREE.BufferAttribute(built.uvs, 2));
+    clothGeo.setIndex(new THREE.BufferAttribute(built.indices, 1));
+
+    // Subtle per-piece tinting so multi-panel patterns are easy to distinguish while sewing
+    const nVerts = built.positions.length / 3;
+    const vColors = new Float32Array(nVerts * 3);
+    const pieceColorMap = new Map(clothPatternProject.pieces.map((p) => [p.id, new THREE.Color(p.color || clothColor)]));
+    const fallbackCol = new THREE.Color(clothColor);
+    for (let i = 0; i < nVerts; i++) {
+      const c = pieceColorMap.get(built.pieceIdsPerVert[i]) || fallbackCol;
+      vColors[i * 3] = c.r;
+      vColors[i * 3 + 1] = c.g;
+      vColors[i * 3 + 2] = c.b;
+    }
+    clothGeo.setAttribute('color', new THREE.BufferAttribute(vColors, 3));
+    clothGeo.computeVertexNormals();
+
+    const fab = FABRIC_SIM_PRESETS[clothPatternProject.fabric] || FABRIC_SIM_PRESETS.cotton;
+    const clothMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: fab.roughness,
+      metalness: clothPatternProject.fabric === 'silk' ? 0.12 : 0.02,
+      side: THREE.DoubleSide,
+    });
+    const clothMesh = new THREE.Mesh(clothGeo, clothMat);
+    clothMesh.castShadow = true;
+    clothMesh.receiveShadow = true;
+    group.add(clothMesh);
+    clothMeshRef.current = clothMesh;
+
+    // 2. Live 3D Colored Sewing Thread Lines connecting stitched edges!
+    const nSeams = built.seamPairs.length / 2;
+    if (nSeams > 0) {
+      const threadPos = new Float32Array(nSeams * 6);
+      const threadCol = new Float32Array(nSeams * 6);
+      const tmpC = new THREE.Color();
+      for (let i = 0; i < nSeams; i++) {
+        const ia = built.seamPairs[i * 2] * 3;
+        const ib = built.seamPairs[i * 2 + 1] * 3;
+        threadPos[i * 6] = built.positions[ia];
+        threadPos[i * 6 + 1] = built.positions[ia + 1];
+        threadPos[i * 6 + 2] = built.positions[ia + 2];
+        threadPos[i * 6 + 3] = built.positions[ib];
+        threadPos[i * 6 + 4] = built.positions[ib + 1];
+        threadPos[i * 6 + 5] = built.positions[ib + 2];
+        tmpC.set(built.seamColors[i] || '#38bdf8');
+        threadCol[i * 6] = threadCol[i * 6 + 3] = tmpC.r;
+        threadCol[i * 6 + 1] = threadCol[i * 6 + 4] = tmpC.g;
+        threadCol[i * 6 + 2] = threadCol[i * 6 + 5] = tmpC.b;
+      }
+      const tGeo = new THREE.BufferGeometry();
+      tGeo.setAttribute('position', new THREE.BufferAttribute(threadPos, 3));
+      tGeo.setAttribute('color', new THREE.BufferAttribute(threadCol, 3));
+      const tMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9 });
+      const lines = new THREE.LineSegments(tGeo, tMat);
+      lines.visible = clothShowThreads;
+      group.add(lines);
+      clothThreadsRef.current = lines;
+    }
+
+    // 3. Red 3D Tack Pins
+    if (built.pinIndices.length > 0) {
+      const pGeo = new THREE.BufferGeometry();
+      pGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(built.pinTargets), 3));
+      const pMat = new THREE.PointsMaterial({ color: '#f43f5e', size: 0.016, sizeAttenuation: true });
+      const pts = new THREE.Points(pGeo, pMat);
+      group.add(pts);
+      clothPinsRef.current = pts;
+    }
+  }, [
+    clothSimActive,
+    clothResetToken,
+    avatarMeshVersion,
+    clothColor,
+    clothPatternProject?.id,
+    clothPatternProject?.slot,
+    clothPatternProject?.particleDistanceMm,
+    clothPatternProject?.shrinkage,
+    clothPatternProject?.pieces,
+    clothPatternProject?.seams,
+  ]);
+
+  // Live update fabric surface roughness/sheen without resetting draped folds!
+  useEffect(() => {
+    if (!clothMeshRef.current || !clothPatternProject) return;
+    const mat = clothMeshRef.current.material as THREE.MeshStandardMaterial;
+    const fab = FABRIC_SIM_PRESETS[clothPatternProject.fabric] || FABRIC_SIM_PRESETS.cotton;
+    mat.roughness = fab.roughness;
+    mat.metalness = clothPatternProject.fabric === 'silk' ? 0.12 : 0.02;
+    mat.needsUpdate = true;
+  }, [clothPatternProject?.fabric]);
+
+  // Toggle 3D Sewing Thread visibility cleanly without rebuilding sim!
+  useEffect(() => {
+    if (clothThreadsRef.current) clothThreadsRef.current.visible = clothShowThreads;
+  }, [clothShowThreads]);
+
+  // Expose live baked mesh getter for "Bake & Auto-Rig to Character"
+  useEffect(() => {
+    if (!clothBakeRef) return;
+    clothBakeRef.current = () => {
+      if (!clothSimRef.current) return null;
+      return clothSimRef.current.getBakedMeshPayload();
+    };
+  }, [clothBakeRef]);
+
   useEffect(() => {
     const mixer = mixerRef.current;
     if (!mixer || poseMode) return;
     mixer.stopAllAction();
-    if (activeClip === 'BindPose') {
+    if (clothSimActive || activeClip === 'BindPose') {
       applyPoseToBones({});
       return;
     }
@@ -933,7 +1249,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const act = mixer.clipAction(clip);
       act.reset().play();
     }
-  }, [activeClip, poseMode, customClips]);
+  }, [activeClip, poseMode, customClips, clothSimActive]);
 
   useEffect(() => {
     const root = modelGroupRef.current;

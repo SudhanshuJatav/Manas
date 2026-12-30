@@ -322,21 +322,97 @@ def register_user_mhclo(
 
 @dataclass
 class CustomFreeMeshAsset:
-    """Any user-imported .obj or .glb/.gltf garment, shoe, hat, or hair auto-fitted & auto-rigged to Manas."""
+    """Any user-imported .obj/.glb OR live-simulated 2D-pattern baked garment auto-rigged to Manas."""
 
     asset_id: str
-    category: str  # "top", "bottom", "footwear", "headwear", "hair"
+    category: str  # "top", "bottom", "drape", "footwear", "headwear", "hair"
     label: str
-    positions: np.ndarray  # (N, 3) float32 centered around local origin (normalized meters)
+    positions: np.ndarray  # (N, 3) float32
     uvs: np.ndarray  # (N, 2) float32
     indices: np.ndarray  # (M, 3) uint32
+    world_fitted: bool = False  # True for live-simulated 2D cloth patterns already draped in avatar world meters!
 
 
 _RUNTIME_FREE_MESHES: Dict[str, CustomFreeMeshAsset] = {}
+_BAKED_DIR_LOADED = False
+
+
+def _resolve_baked_mesh_dir() -> pathlib.Path:
+    import os
+
+    base = os.environ.get("MANAS_WARDROBE_DIR")
+    if base:
+        d = pathlib.Path(base) / "baked_meshes"
+    else:
+        d = pathlib.Path(__file__).resolve().parents[2] / "saved_wardrobe" / "baked_meshes"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def load_free_mesh_library() -> Dict[str, CustomFreeMeshAsset]:
+    global _BAKED_DIR_LOADED
+    if not _BAKED_DIR_LOADED:
+        _BAKED_DIR_LOADED = True
+        bdir = _resolve_baked_mesh_dir()
+        for npz_path in sorted(bdir.glob("*.npz")):
+            try:
+                aid = npz_path.stem
+                if aid in _RUNTIME_FREE_MESHES:
+                    continue
+                d = np.load(npz_path, allow_pickle=False)
+                _RUNTIME_FREE_MESHES[aid] = CustomFreeMeshAsset(
+                    asset_id=aid,
+                    category=str(d["category"].item()),
+                    label=str(d["label"].item()),
+                    positions=np.asarray(d["positions"], dtype=np.float32),
+                    uvs=np.asarray(d["uvs"], dtype=np.float32),
+                    indices=np.asarray(d["indices"], dtype=np.uint32),
+                    world_fitted=bool(d["world_fitted"].item()) if "world_fitted" in d else True,
+                )
+            except Exception:
+                continue
     return dict(_RUNTIME_FREE_MESHES)
+
+
+def register_baked_pattern_mesh(
+    asset_id: str,
+    category: str,
+    label: str,
+    positions: np.ndarray,
+    uvs: np.ndarray,
+    indices: np.ndarray,
+) -> dict:
+    """Persist and register a live-simulated 2D cloth pattern mesh for automatic k-NN rigging & Godot export."""
+    pos = np.asarray(positions, dtype=np.float32).reshape(-1, 3)
+    uv = np.asarray(uvs, dtype=np.float32).reshape(-1, 2)
+    idx = np.asarray(indices, dtype=np.uint32).reshape(-1, 3)
+    if len(pos) < 3 or len(idx) < 1:
+        raise ValueError("Baked cloth pattern has empty geometry")
+
+    asset = CustomFreeMeshAsset(
+        asset_id=asset_id,
+        category=category,
+        label=label,
+        positions=pos,
+        uvs=uv,
+        indices=idx,
+        world_fitted=True,
+    )
+    _RUNTIME_FREE_MESHES[asset_id] = asset
+    try:
+        out_path = _resolve_baked_mesh_dir() / f"{asset_id}.npz"
+        np.savez_compressed(
+            out_path,
+            category=np.array(category),
+            label=np.array(label),
+            positions=pos,
+            uvs=uv,
+            indices=idx,
+            world_fitted=np.array(True),
+        )
+    except Exception:
+        pass
+    return {"kind": "baked_pattern", "asset_id": asset_id, "verts": len(pos), "tris": len(idx)}
 
 
 def register_custom_mesh_file(
@@ -436,6 +512,41 @@ def fit_custom_free_mesh(
     (Top, Bottom, Footwear, Headwear, Hair) with smooth KDTree skin weight transfer!
     """
     from scipy.spatial import cKDTree
+
+    if mesh.world_fitted:
+        from .cloth_sewing import build_body_collision_field, transfer_skin_weights_knn
+        from .mesh_ops import add_hem_thickness
+
+        pos = mesh.positions.copy().astype(np.float32)
+        if abs(scale - 1.0) > 1e-4:
+            c = pos.mean(axis=0)
+            pos = (pos - c) * float(scale) + c
+        pos[:, 1] += float(offset_y)
+        pos[:, 2] += float(offset_z)
+
+        body_field = build_body_collision_field(assets, verts_m)
+        if auto_conform and len(body_field.body_v) > 0:
+            dists, nn = body_field.tree.query(pos, k=1)
+            p_b = body_field.body_v[nn]
+            n_b = body_field.body_nrm[nn]
+            sd = np.sum((pos - p_b) * n_b, axis=1)
+            too_close = (sd < 0.0085) & (dists < 0.055)
+            if np.any(too_close):
+                pos[too_close] += (0.0085 - sd[too_close])[:, None] * n_b[too_close]
+
+        joints, weights = transfer_skin_weights_knn(pos, mesh.indices, assets, body_field, k_neighbors=6, smooth_passes=4)
+        part = MeshPart(
+            name=name,
+            material_name=material_name,
+            positions=pos,
+            normals=compute_smooth_normals(pos, mesh.indices),
+            uvs=mesh.uvs.copy(),
+            indices=mesh.indices.copy(),
+            joints=joints,
+            weights=weights,
+            double_sided=True,
+        )
+        return add_hem_thickness(part, thickness_m=0.0034)
 
     body_idx = assets.groups["body"]["verts"]
     body_v = verts_m[body_idx].astype(np.float32)

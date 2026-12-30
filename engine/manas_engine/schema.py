@@ -366,6 +366,8 @@ class ClothingParams(BaseModel):
     drape: DrapeStyle = "none"
     drape_width: float = Field(0.55, ge=0.2, le=1.0)
     drape_length: float = Field(0.65, ge=0.2, le=1.0)
+    drape_custom_mhclo: Optional[str] = None
+    drape_custom_adjust: CustomMeshAdjust = Field(default_factory=CustomMeshAdjust)
     drape_textile: GarmentTextile = Field(
         default_factory=lambda: GarmentTextile(
             primary_color="#9e1b32", accent_color="#f2c94c", pattern="zari_border"
@@ -394,6 +396,7 @@ class SavedWardrobeItem(BaseModel):
     description: str = ""
     thumbnail_b64: Optional[str] = None
     clothing: ClothingParams = Field(default_factory=ClothingParams)
+    pattern_project: Optional[dict] = None
 
 
 class SavedHairstyleItem(BaseModel):
