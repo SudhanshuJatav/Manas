@@ -388,7 +388,7 @@ def test_v3_physics_sewing_modular_hair_sockets_and_libraries():
     assert delete_wardrobe_item("Test_ChaiWala_Outfit")["deleted"] is True
     assert delete_hairstyle_item("Test_Festive_Gajra")["deleted"] is True
 
-    # 4. Marvelous Designer 2D Pattern Baker -> Automatic k-NN Rigging & Hem Thickness
+    # 4. Marvelous Designer 2D Pattern Baker -> Automatic k-NN Rigging, Tier 1 Thickness, 3D Buttons & Normal Map GLB
     from manas_engine.server import BakeClothPatternRequest, bake_custom_cloth_pattern
     req = BakeClothPatternRequest(
         name="QA_Baked_Vest",
@@ -399,14 +399,32 @@ def test_v3_physics_sewing_modular_hair_sockets_and_libraries():
         ],
         uvs=[0.1, 0.1, 0.4, 0.1, 0.4, 0.8, 0.1, 0.8, 0.6, 0.1, 0.9, 0.1, 0.9, 0.8, 0.6, 0.8],
         indices=[0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6],
+        vert_thickness_m=[0.001, 0.002, 0.005, 0.004, 0.0015, 0.0025, 0.0035, 0.003],
+        buttons=[
+            {"pos": [0.0, 1.25, 0.145], "normal": [0.0, 0.0, 1.0], "radiusM": 0.008, "style": "brass", "color": "#d4a338"},
+            {"pos": [0.0, 1.18, 0.145], "normal": [0.0, 0.0, 1.0], "radiusM": 0.007, "style": "wood", "color": "#7b4b2a"},
+            {"pos": [0.0, 1.11, 0.145], "normal": [0.0, 0.0, 1.0], "radiusM": 0.007, "style": "pearl", "color": "#f4f1ea"},
+        ],
     )
     b_res = bake_custom_cloth_pattern(req)
     assert b_res["baked"] is True and b_res["asset_id"].startswith("pattern_top_")
     spec_b = CharacterSpec(name="BakedPatternChar")
     spec_b.clothing.top_custom_mhclo = b_res["asset_id"]
+    spec_b.clothing.top_textile.pattern_trim_b64 = _make_test_png_b64((230, 190, 60))
+    spec_b.clothing.top_textile.pattern_normal_b64 = _make_test_png_b64((128, 128, 255))
     asm_b = assemble_character(spec_b, assets=assets, for_preview=True)
-    _assert_valid_glb(export_glb_bytes(asm_b))
-    print("  [OK] Manas v3.1 Marvelous Designer Pattern Baker + k-NN Rigging + Modular Hair + Sockets verified!")
+    doc_b = _assert_valid_glb(export_glb_bytes(asm_b))
+    assert any(p.name == "Top_Hardware" for p in asm_b.parts), "Missing Top_Hardware 3D button mesh!"
+    assert any(m.normalTexture is not None for m in doc_b.materials), "Missing embedded normalTexture in preview GLB!"
+    assert len(asm_b.bones) >= 68, f"Expected >= 68 bones, got {len(asm_b.bones)}"
+    assert [getattr(b, "export_name", "") for b in asm_b.bones[:2]] == ["Root", "Hips"], "Core bones 0..1 modified!"
+
+    # Also verify ORM atlas packs atlas_normal cleanly into exported GLB
+    spec_b.export.material_mode = "orm_atlas"
+    asm_atlas = assemble_character(spec_b, assets=assets, for_preview=False)
+    doc_atlas = _assert_valid_glb(export_glb_bytes(asm_atlas))
+    assert any(m.normalTexture is not None for m in doc_atlas.materials), "Missing embedded normalTexture in ORM atlas GLB!"
+    print("  [OK] Manas v3.2 Tier 1 Tailoring (thickness, rigid buttons, normal maps, ORM atlas, 68 bones) verified!")
 
 
 if __name__ == "__main__":

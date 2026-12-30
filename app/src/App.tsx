@@ -53,7 +53,7 @@ import {
   saveHairToLibrary,
   saveWardrobeToLibrary,
 } from './api';
-import { Viewport3D, sampleCustomClipPose, type IKHandleId } from './components/Viewport3D';
+import { Viewport3D, sampleCustomClipPose, type ClothBakePayload, type IKHandleId } from './components/Viewport3D';
 import { AnimationTimeline } from './components/AnimationTimeline';
 import { AnimationStudioPanel } from './components/AnimationStudioPanel';
 import { WardrobeStudioPanel } from './components/WardrobeStudioPanel';
@@ -215,7 +215,7 @@ export function App() {
   const [clothShowThreads, setClothShowThreads] = useState(true);
   const [clothResetToken, setClothResetToken] = useState(0);
   const [bakingPattern, setBakingPattern] = useState(false);
-  const clothBakeRef = useRef<(() => { positions: number[]; uvs: number[]; indices: number[] } | null) | null>(null);
+  const clothBakeRef = useRef<(() => ClothBakePayload | null) | null>(null);
 
   // Animation Studio State
   const [poseMode, setPoseMode] = useState(false);
@@ -643,7 +643,7 @@ export function App() {
     }
   };
 
-  // --- Bake Live 3D Simulated Cloth Pattern & Auto-Rig (k-NN Weights + Hem Thickness!) ---
+  // --- Bake Live 3D Simulated Cloth Pattern & Auto-Rig (Per-Vertex Thickness + 3D Buttons + Normal Map + k-NN Weights!) ---
   const handleBakeClothPattern = async () => {
     const baked = clothBakeRef.current?.();
     if (!baked || baked.positions.length === 0) {
@@ -659,31 +659,40 @@ export function App() {
         positions: baked.positions,
         uvs: baked.uvs,
         indices: baked.indices,
+        vert_thickness_m: baked.vertThicknessM,
+        buttons: baked.buttons,
       });
       await fetchAssetsCatalog().then(setCatalog).catch(() => {});
       pushHistorySnapshot(true);
       const firstPieceColor = clothPatternProject.pieces[0]?.color || '#d97724';
+      const texPatch = {
+        primary_color: firstPieceColor,
+        pattern: 'solid_cotton' as const,
+        pattern_trim_b64: baked.trimOverlayB64,
+        pattern_normal_b64: baked.normalMapB64,
+      };
       if (res.slot === 'top') {
         updateSection('clothing', {
           top: 'sewn_kurta',
           top_custom_mhclo: res.asset_id,
-          top_textile: { ...spec.clothing.top_textile, primary_color: firstPieceColor },
+          top_textile: { ...spec.clothing.top_textile, ...texPatch },
         });
       } else if (res.slot === 'bottom') {
         updateSection('clothing', {
           bottom: 'sewn_trousers',
           bottom_custom_mhclo: res.asset_id,
-          bottom_textile: { ...spec.clothing.bottom_textile, primary_color: firstPieceColor },
+          bottom_textile: { ...spec.clothing.bottom_textile, ...texPatch },
         });
       } else {
         updateSection('clothing', {
           drape: 'sewn_apron_over',
           drape_custom_mhclo: res.asset_id,
-          drape_textile: { ...spec.clothing.drape_textile, primary_color: firstPieceColor },
+          drape_textile: { ...spec.clothing.drape_textile, ...texPatch },
         });
       }
       setWardrobeSubMode('textiles');
-      flashToast(`Baked & auto-rigged "${clothPatternProject.name}" (${res.tris} tris) onto ${spec.name}! Ready for UV paint, Mixamo & Godot!`);
+      const btnNote = (res.buttons || 0) > 0 ? `, ${res.buttons} 3D buttons` : '';
+      flashToast(`Baked & auto-rigged "${clothPatternProject.name}" (${res.tris} tris${btnNote}, normal-mapped trims) onto ${spec.name}!`);
     } catch (err: any) {
       setError(err.message || 'Failed to bake cloth pattern');
     } finally {
@@ -1183,7 +1192,7 @@ export function App() {
               M
             </div>
             <span className="font-semibold tracking-tight text-white">Manas</span>
-            <span className="rounded bg-[#34373e] px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">v3.1</span>
+            <span className="rounded bg-[#34373e] px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">v3.2</span>
           </div>
 
           <div className="flex rounded-md border border-[#444852] bg-[#1a1b1f] p-0.5">

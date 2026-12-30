@@ -32,6 +32,23 @@ import {
   LiveClothSimulator3D,
   type AvatarCollisionMesh,
 } from '../utils/clothSimulator3D';
+import { bakePatternTextures, canvasToPngBase64 } from '../utils/patternTextureBaker';
+
+export interface ClothBakePayload {
+  positions: number[];
+  uvs: number[];
+  indices: number[];
+  vertThicknessM: number[];
+  buttons: {
+    pos: [number, number, number];
+    normal: [number, number, number];
+    radiusM: number;
+    style: string;
+    color: string;
+  }[];
+  trimOverlayB64: string;
+  normalMapB64: string;
+}
 
 export const POSEABLE_BONES: { id: string; label: string; group: string }[] = [
   { id: 'Hips', label: 'Hips (COG)', group: 'Torso & Head' },
@@ -207,7 +224,7 @@ interface Viewport3DProps {
   clothPatternProject?: ClothPatternProject | null;
   clothColor?: string;
   clothResetToken?: number;
-  clothBakeRef?: React.MutableRefObject<(() => { positions: number[]; uvs: number[]; indices: number[] } | null) | null>;
+  clothBakeRef?: React.MutableRefObject<(() => ClothBakePayload | null) | null>;
 }
 
 export const Viewport3D: React.FC<Viewport3DProps> = ({
@@ -275,8 +292,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   // Live 3D Cloth Sewing refs
   const clothGroupRef = useRef<THREE.Group | null>(null);
   const clothMeshRef = useRef<THREE.Mesh | null>(null);
+  const clothRimRef = useRef<THREE.Mesh | null>(null);
+  const clothButtonsGroupRef = useRef<THREE.Group | null>(null);
   const clothThreadsRef = useRef<THREE.LineSegments | null>(null);
   const clothPinsRef = useRef<THREE.Points | null>(null);
+  const clothAlbedoTexRef = useRef<THREE.CanvasTexture | null>(null);
+  const clothNormalTexRef = useRef<THREE.CanvasTexture | null>(null);
   const clothSimRef = useRef<LiveClothSimulator3D | null>(null);
   const avatarColRef = useRef<AvatarCollisionMesh | null>(null);
   const clothGrabPlaneRef = useRef<THREE.Plane>(new THREE.Plane());
@@ -496,6 +517,78 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       }
     };
   }, [captureSnapshotRef]);
+
+  // Helper: extrude live open-boundary cloth rims inward along vertex normals to preview real Cloth Thickness (mm)
+  const syncRimFromSim = (sim: LiveClothSimulator3D, clothGeo: THREE.BufferGeometry) => {
+    const rimMesh = clothRimRef.current;
+    if (!rimMesh) return;
+    const bnd = sim.data.boundaryEdges;
+    const nBnd = bnd.length / 2;
+    if (nBnd === 0) return;
+    const pos = sim.data.positions;
+    const nrmAttr = clothGeo.attributes.normal as THREE.BufferAttribute | undefined;
+    if (!nrmAttr) return;
+    const nrm = nrmAttr.array as Float32Array;
+    const thickArr = sim.data.vertThicknessM;
+    const rimPosAttr = rimMesh.geometry.attributes.position as THREE.BufferAttribute;
+    const rArr = rimPosAttr.array as Float32Array;
+
+    for (let i = 0; i < nBnd; i++) {
+      const a = bnd[i * 2];
+      const b = bnd[i * 2 + 1];
+      const a3 = a * 3;
+      const b3 = b * 3;
+      const ta = thickArr[a];
+      const tb = thickArr[b];
+      const base = i * 12; // 4 verts * 3 coords per boundary edge quad
+
+      rArr[base] = pos[a3];
+      rArr[base + 1] = pos[a3 + 1];
+      rArr[base + 2] = pos[a3 + 2];
+
+      rArr[base + 3] = pos[b3];
+      rArr[base + 4] = pos[b3 + 1];
+      rArr[base + 5] = pos[b3 + 2];
+
+      rArr[base + 6] = pos[a3] - nrm[a3] * ta;
+      rArr[base + 7] = pos[a3 + 1] - nrm[a3 + 1] * ta;
+      rArr[base + 8] = pos[a3 + 2] - nrm[a3 + 2] * ta;
+
+      rArr[base + 9] = pos[b3] - nrm[b3] * tb;
+      rArr[base + 10] = pos[b3 + 1] - nrm[b3 + 1] * tb;
+      rArr[base + 11] = pos[b3 + 2] - nrm[b3 + 2] * tb;
+    }
+    rimPosAttr.needsUpdate = true;
+    rimMesh.geometry.computeVertexNormals();
+  };
+
+  // Helper: attach 3D button hardware meshes rigidly onto their barycentric cloth triangles
+  const _btnUp = new THREE.Vector3(0, 1, 0);
+  const _btnNrm = new THREE.Vector3();
+  const _btnA = new THREE.Vector3();
+  const _btnB = new THREE.Vector3();
+  const syncButtonsFromSim = (sim: LiveClothSimulator3D) => {
+    const bGroup = clothButtonsGroupRef.current;
+    if (!bGroup) return;
+    const pos = sim.data.positions;
+    const btns = sim.data.buttons;
+    for (let i = 0; i < bGroup.children.length && i < btns.length; i++) {
+      const mesh = bGroup.children[i] as THREE.Mesh;
+      const b = btns[i];
+      const i0 = b.v0 * 3, i1 = b.v1 * 3, i2 = b.v2 * 3;
+      const px = b.w0 * pos[i0] + b.w1 * pos[i1] + b.w2 * pos[i2];
+      const py = b.w0 * pos[i0 + 1] + b.w1 * pos[i1 + 1] + b.w2 * pos[i2 + 1];
+      const pz = b.w0 * pos[i0 + 2] + b.w1 * pos[i1 + 2] + b.w2 * pos[i2 + 2];
+      _btnA.set(pos[i1] - pos[i0], pos[i1 + 1] - pos[i0 + 1], pos[i1 + 2] - pos[i0 + 2]);
+      _btnB.set(pos[i2] - pos[i0], pos[i2 + 1] - pos[i0 + 1], pos[i2 + 2] - pos[i0 + 2]);
+      _btnNrm.crossVectors(_btnA, _btnB);
+      if (_btnNrm.lengthSq() < 1e-10) _btnNrm.set(0, 0, 1);
+      else _btnNrm.normalize();
+      const lift = b.radiusM * 0.22 + 0.0012;
+      mesh.position.set(px + _btnNrm.x * lift, py + _btnNrm.y * lift, pz + _btnNrm.z * lift);
+      mesh.quaternion.setFromUnitVectors(_btnUp, _btnNrm);
+    }
+  };
 
   // Initialize Blender-style 3D Viewport + Zero-Latency TransformControls once
   useEffect(() => {
@@ -830,6 +923,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             const posAttr = geo.attributes.position as THREE.BufferAttribute;
             posAttr.needsUpdate = true;
             geo.computeVertexNormals();
+            syncRimFromSim(sim, geo);
+            syncButtonsFromSim(sim);
           }
           if (clothThreadsRef.current && clothThreadsRef.current.visible) {
             const tPos = clothThreadsRef.current.geometry.attributes.position as THREE.BufferAttribute;
@@ -1062,20 +1157,107 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     );
   }, [glbBuffer]);
 
-  // Build / rebuild Live 3D Cloth Mesh, Colored 3D Sewing Threads, and Tack Pins from 2D CAD Pattern!
+  // Structural geometry key — excludes color, thickness, trims & buttons so tweaking them updates LIVE without resetting folds!
+  const clothGeomKey = clothPatternProject
+    ? JSON.stringify({
+        id: clothPatternProject.id,
+        slot: clothPatternProject.slot,
+        pd: clothPatternProject.particleDistanceMm,
+        sh: clothPatternProject.shrinkage,
+        pieces: clothPatternProject.pieces.map((p) => ({
+          id: p.id,
+          pts: p.points,
+          pin: p.pinnedEdges,
+          arr: p.arrangement,
+          ox: p.offsetX,
+          oy: p.offsetY,
+          oz: p.offsetZ,
+          wc: p.wrapCurvature,
+          ry: p.rotateY,
+          fn: p.flipNormal,
+          el: p.elasticEdges,
+          il: p.internalLines?.map((l) => ({ id: l.id, k: l.kind, p: l.points })),
+          hp: p.hostPieceId,
+          hi: p.hostInternalLineId,
+        })),
+        seams: clothPatternProject.seams,
+      })
+    : '';
+
+  const clothTrimKey = clothPatternProject
+    ? JSON.stringify({
+        f: clothPatternProject.fabric,
+        c: clothColor,
+        tr: clothPatternProject.pieces.map((p) => ({
+          id: p.id,
+          col: p.color,
+          et: p.edgeTrims,
+          ilt: p.internalLines?.map((l) => ({ id: l.id, k: l.kind, ts: l.topstitch })),
+        })),
+        seams: clothPatternProject.seams.map((s) => `${s.pieceA}:${s.edgeA}:${s.internalLineA || ''}`),
+      })
+    : '';
+
+  const clothThicknessKey = clothPatternProject
+    ? clothPatternProject.pieces.map((p) => `${p.id}:${p.thicknessMm ?? 2.5}`).join(',')
+    : '';
+
+  const clothButtonKey = clothPatternProject ? JSON.stringify(clothPatternProject.buttons || []) : '';
+
+  const rebuildLiveButtonMeshes = (sim: LiveClothSimulator3D, targetGroup: THREE.Group) => {
+    while (targetGroup.children.length > 0) {
+      const ch = targetGroup.children[0] as THREE.Mesh;
+      targetGroup.remove(ch);
+      ch.geometry?.dispose?.();
+      (ch.material as THREE.Material | undefined)?.dispose?.();
+    }
+    const baseBtnGeo = new THREE.CylinderGeometry(1.0, 1.08, 0.36, 12);
+    for (const b of sim.data.buttons) {
+      const rough =
+        b.style === 'brass' ? 0.24 : b.style === 'stud' ? 0.20 : b.style === 'pearl' ? 0.18 : b.style === 'wood' ? 0.68 : 0.84;
+      const metal =
+        b.style === 'brass' ? 0.86 : b.style === 'stud' ? 0.92 : b.style === 'pearl' ? 0.15 : 0.0;
+      const bMat = new THREE.MeshStandardMaterial({
+        color: b.color || '#d4a338',
+        roughness: rough,
+        metalness: metal,
+      });
+      const bMesh = new THREE.Mesh(baseBtnGeo.clone(), bMat);
+      bMesh.scale.setScalar(b.radiusM);
+      bMesh.castShadow = true;
+      targetGroup.add(bMesh);
+    }
+    baseBtnGeo.dispose();
+    syncButtonsFromSim(sim);
+  };
+
+  // Build / rebuild Live 3D Cloth Mesh, Thickness Rims, 3D Buttons, Sewing Threads & Tack Pins from 2D CAD Pattern!
   useEffect(() => {
     const group = clothGroupRef.current;
     const root = modelGroupRef.current;
     if (!group) return;
 
-    // Clear previous live cloth meshes
+    // Clear previous live cloth meshes & textures safely
     while (group.children.length > 0) {
       const child = group.children[0] as any;
       group.remove(child);
-      child.geometry?.dispose?.();
-      child.material?.dispose?.();
+      if (child.isGroup) {
+        child.traverse((sub: any) => {
+          sub.geometry?.dispose?.();
+          sub.material?.dispose?.();
+        });
+      } else {
+        child.geometry?.dispose?.();
+        child.material?.dispose?.();
+      }
     }
+    clothAlbedoTexRef.current?.dispose();
+    clothNormalTexRef.current?.dispose();
+    clothAlbedoTexRef.current = null;
+    clothNormalTexRef.current = null;
     clothMeshRef.current = null;
+    clothRimRef.current = null;
+    clothButtonsGroupRef.current = null;
     clothThreadsRef.current = null;
     clothPinsRef.current = null;
     clothSimRef.current = null;
@@ -1092,13 +1274,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     if (!clothSimActive || !clothPatternProject || !root) return;
 
-    // Lock avatar in clean Bind A-Pose & rebuild layer-aware collision (Body + underlying pants for Tops/Drapes!)
+    // Lock avatar in clean Bind A-Pose & rebuild layer-aware collision
     if (mixerRef.current) mixerRef.current.stopAllAction();
     applyPoseToBones({});
     root.updateMatrixWorld(true);
     avatarColRef.current = buildAvatarCollisionFromThreeGroup(root, clothPatternProject.slot);
 
-    // Hide existing avatar mesh for the slot currently being drafted so panels hover cleanly over skin/underlayer!
+    // Hide existing avatar mesh for the slot currently being drafted
     {
       const targetMat =
         clothPatternProject.slot === 'bottom'
@@ -1125,29 +1307,27 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const sim = new LiveClothSimulator3D(built);
     clothSimRef.current = sim;
 
-    // 1. Live 3D Cloth Mesh (Vertex-colored per pattern piece blended with active fabric color!)
+    // 1. Bake live 2D UV Albedo (bindings, borders, topstitches, weave) + Tangent-Space Normal Map!
+    const bakedTex = bakePatternTextures(clothPatternProject, built.uvBounds, 512);
+    const albedoTex = new THREE.CanvasTexture(bakedTex.previewAlbedoCanvas);
+    albedoTex.flipY = false;
+    albedoTex.colorSpace = THREE.SRGBColorSpace;
+    const normalTex = new THREE.CanvasTexture(bakedTex.normalCanvas);
+    normalTex.flipY = false;
+    clothAlbedoTexRef.current = albedoTex;
+    clothNormalTexRef.current = normalTex;
+
     const clothGeo = new THREE.BufferGeometry();
     clothGeo.setAttribute('position', new THREE.BufferAttribute(built.positions, 3));
     clothGeo.setAttribute('uv', new THREE.BufferAttribute(built.uvs, 2));
     clothGeo.setIndex(new THREE.BufferAttribute(built.indices, 1));
-
-    // Subtle per-piece tinting so multi-panel patterns are easy to distinguish while sewing
-    const nVerts = built.positions.length / 3;
-    const vColors = new Float32Array(nVerts * 3);
-    const pieceColorMap = new Map(clothPatternProject.pieces.map((p) => [p.id, new THREE.Color(p.color || clothColor)]));
-    const fallbackCol = new THREE.Color(clothColor);
-    for (let i = 0; i < nVerts; i++) {
-      const c = pieceColorMap.get(built.pieceIdsPerVert[i]) || fallbackCol;
-      vColors[i * 3] = c.r;
-      vColors[i * 3 + 1] = c.g;
-      vColors[i * 3 + 2] = c.b;
-    }
-    clothGeo.setAttribute('color', new THREE.BufferAttribute(vColors, 3));
     clothGeo.computeVertexNormals();
 
     const fab = FABRIC_SIM_PRESETS[clothPatternProject.fabric] || FABRIC_SIM_PRESETS.cotton;
     const clothMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
+      map: albedoTex,
+      normalMap: normalTex,
+      normalScale: new THREE.Vector2(0.85, 0.85),
       roughness: fab.roughness,
       metalness: clothPatternProject.fabric === 'silk' ? 0.12 : 0.02,
       side: THREE.DoubleSide,
@@ -1158,7 +1338,43 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     group.add(clothMesh);
     clothMeshRef.current = clothMesh;
 
-    // 2. Live 3D Colored Sewing Thread Lines connecting stitched edges!
+    // 2. Live 3D Boundary Thickness Rim Mesh (shows real Cloth Thickness mm on open hems/collars!)
+    const nBnd = built.boundaryEdges.length / 2;
+    if (nBnd > 0) {
+      const rPos = new Float32Array(nBnd * 12);
+      const rIdx = new Uint32Array(nBnd * 6);
+      for (let i = 0; i < nBnd; i++) {
+        const vb = i * 4;
+        const ib = i * 6;
+        rIdx[ib] = vb;
+        rIdx[ib + 1] = vb + 3;
+        rIdx[ib + 2] = vb + 1;
+        rIdx[ib + 3] = vb;
+        rIdx[ib + 4] = vb + 2;
+        rIdx[ib + 5] = vb + 3;
+      }
+      const rimGeo = new THREE.BufferGeometry();
+      rimGeo.setAttribute('position', new THREE.BufferAttribute(rPos, 3));
+      rimGeo.setIndex(new THREE.BufferAttribute(rIdx, 1));
+      const rimMat = new THREE.MeshStandardMaterial({
+        color: clothPatternProject.pieces[0]?.color || clothColor,
+        roughness: fab.roughness,
+        metalness: 0.02,
+        side: THREE.DoubleSide,
+      });
+      const rimMesh = new THREE.Mesh(rimGeo, rimMat);
+      group.add(rimMesh);
+      clothRimRef.current = rimMesh;
+      syncRimFromSim(sim, clothGeo);
+    }
+
+    // 3. Live 3D Barycentric Button Hardware Meshes!
+    const btnGroup = new THREE.Group();
+    group.add(btnGroup);
+    clothButtonsGroupRef.current = btnGroup;
+    rebuildLiveButtonMeshes(sim, btnGroup);
+
+    // 4. Live 3D Colored Sewing Thread Lines connecting stitched edges!
     const nSeams = built.seamPairs.length / 2;
     if (nSeams > 0) {
       const threadPos = new Float32Array(nSeams * 6);
@@ -1188,7 +1404,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       clothThreadsRef.current = lines;
     }
 
-    // 3. Red 3D Tack Pins
+    // 5. Red 3D Tack Pins
     if (built.pinIndices.length > 0) {
       const pGeo = new THREE.BufferGeometry();
       pGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(built.pinTargets), 3));
@@ -1197,40 +1413,121 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       group.add(pts);
       clothPinsRef.current = pts;
     }
-  }, [
-    clothSimActive,
-    clothResetToken,
-    avatarMeshVersion,
-    clothColor,
-    clothPatternProject?.id,
-    clothPatternProject?.slot,
-    clothPatternProject?.particleDistanceMm,
-    clothPatternProject?.shrinkage,
-    clothPatternProject?.pieces,
-    clothPatternProject?.seams,
-  ]);
+  }, [clothSimActive, clothResetToken, avatarMeshVersion, clothGeomKey]);
 
-  // Live update fabric surface roughness/sheen without resetting draped folds!
+  // Live update textures (bindings, topstitching, piece colors, fabric sheen) WITHOUT resetting draped folds!
   useEffect(() => {
-    if (!clothMeshRef.current || !clothPatternProject) return;
+    if (!clothMeshRef.current || !clothSimRef.current || !clothPatternProject) return;
+    const bakedTex = bakePatternTextures(clothPatternProject, clothSimRef.current.data.uvBounds, 512);
+    const nextAlb = new THREE.CanvasTexture(bakedTex.previewAlbedoCanvas);
+    nextAlb.flipY = false;
+    nextAlb.colorSpace = THREE.SRGBColorSpace;
+    const nextNrm = new THREE.CanvasTexture(bakedTex.normalCanvas);
+    nextNrm.flipY = false;
+
     const mat = clothMeshRef.current.material as THREE.MeshStandardMaterial;
     const fab = FABRIC_SIM_PRESETS[clothPatternProject.fabric] || FABRIC_SIM_PRESETS.cotton;
+    clothAlbedoTexRef.current?.dispose();
+    clothNormalTexRef.current?.dispose();
+    clothAlbedoTexRef.current = nextAlb;
+    clothNormalTexRef.current = nextNrm;
+    mat.map = nextAlb;
+    mat.normalMap = nextNrm;
     mat.roughness = fab.roughness;
     mat.metalness = clothPatternProject.fabric === 'silk' ? 0.12 : 0.02;
     mat.needsUpdate = true;
-  }, [clothPatternProject?.fabric]);
+
+    if (clothRimRef.current) {
+      const rMat = clothRimRef.current.material as THREE.MeshStandardMaterial;
+      rMat.color.set(clothPatternProject.pieces[0]?.color || clothColor);
+      rMat.roughness = fab.roughness;
+      rMat.needsUpdate = true;
+    }
+  }, [clothTrimKey]);
+
+  // Live update per-piece Cloth Thickness (mm) rim extrusion WITHOUT resetting draped folds!
+  useEffect(() => {
+    if (!clothSimRef.current || !clothMeshRef.current || !clothPatternProject) return;
+    const sim = clothSimRef.current;
+    const tMap = new Map(clothPatternProject.pieces.map((p) => [p.id, Math.max(0.0005, Math.min(0.007, (p.thicknessMm ?? 2.5) * 0.001))]));
+    for (let i = 0; i < sim.data.vertThicknessM.length; i++) {
+      const th = tMap.get(sim.data.pieceIdsPerVert[i]);
+      if (th !== undefined) sim.data.vertThicknessM[i] = th;
+    }
+    syncRimFromSim(sim, clothMeshRef.current.geometry);
+  }, [clothThicknessKey]);
+
+  // Live update 3D Buttons when user drops/edits/deletes buttons WITHOUT resetting draped folds!
+  useEffect(() => {
+    const sim = clothSimRef.current;
+    const btnGroup = clothButtonsGroupRef.current;
+    if (!sim || !btnGroup || !clothPatternProject) return;
+    const pieceMap = new Map(sim.data.pieces.map((tp) => [tp.pieceId, tp]));
+    const pieceSpecMap = new Map(clothPatternProject.pieces.map((p) => [p.id, p]));
+    const rebound = [] as typeof sim.data.buttons;
+    for (const btn of clothPatternProject.buttons || []) {
+      const tri = pieceMap.get(btn.pieceId);
+      const spec = pieceSpecMap.get(btn.pieceId);
+      if (!tri || !spec || tri.indices.length < 3) continue;
+      const off = tri.globalOffset;
+      const pts = tri.pts2D;
+      const tris = tri.indices;
+      let bestT = 0, bestD = Infinity, w0 = 1 / 3, w1 = 1 / 3, w2 = 1 / 3;
+      for (let t = 0; t < tris.length; t += 3) {
+        const i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
+        const x0 = pts[i0][0], y0 = pts[i0][1];
+        const x1 = pts[i1][0], y1 = pts[i1][1];
+        const x2 = pts[i2][0], y2 = pts[i2][1];
+        const denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+        if (Math.abs(denom) < 1e-6) continue;
+        const u = ((y1 - y2) * (btn.x - x2) + (x2 - x1) * (btn.y - y2)) / denom;
+        const v = ((y2 - y0) * (btn.x - x2) + (x0 - x2) * (btn.y - y2)) / denom;
+        const w = 1 - u - v;
+        if (u >= -0.02 && v >= -0.02 && w >= -0.02) {
+          bestT = t;
+          w0 = Math.max(0, u); w1 = Math.max(0, v); w2 = Math.max(0, w);
+          const s = w0 + w1 + w2; w0 /= s; w1 /= s; w2 /= s;
+          break;
+        }
+        const cx = (x0 + x1 + x2) / 3, cy = (y0 + y1 + y2) / 3;
+        const d = (cx - btn.x) ** 2 + (cy - btn.y) ** 2;
+        if (d < bestD) { bestD = d; bestT = t; }
+      }
+      rebound.push({
+        id: btn.id,
+        v0: tris[bestT] + off,
+        v1: tris[bestT + 1] + off,
+        v2: tris[bestT + 2] + off,
+        w0, w1, w2,
+        radiusM: Math.max(0.004, Math.min(0.024, (btn.radiusMm || 8) * 0.001)),
+        style: btn.style,
+        color: btn.color,
+        thicknessM: Math.max(0.0005, (spec.thicknessMm ?? 2.5) * 0.001),
+      });
+    }
+    sim.data.buttons = rebound;
+    rebuildLiveButtonMeshes(sim, btnGroup);
+  }, [clothButtonKey]);
 
   // Toggle 3D Sewing Thread visibility cleanly without rebuilding sim!
   useEffect(() => {
     if (clothThreadsRef.current) clothThreadsRef.current.visible = clothShowThreads;
   }, [clothShowThreads]);
 
-  // Expose live baked mesh getter for "Bake & Auto-Rig to Character"
+  // Expose full Tier-1 live baked payload (mesh + thickness + buttons + trim overlay + normal map)
   useEffect(() => {
     if (!clothBakeRef) return;
     clothBakeRef.current = () => {
-      if (!clothSimRef.current) return null;
-      return clothSimRef.current.getBakedMeshPayload();
+      const sim = clothSimRef.current;
+      const proj = stateRef.current.clothPatternProject;
+      if (!sim || !proj) return null;
+      const payload = sim.getBakedMeshPayload();
+      const bakedTex = bakePatternTextures(proj, sim.data.uvBounds, 1024);
+      return {
+        ...payload,
+        trimOverlayB64: canvasToPngBase64(bakedTex.trimOverlayCanvas),
+        normalMapB64: canvasToPngBase64(bakedTex.normalCanvas),
+      };
     };
   }, [clothBakeRef]);
 

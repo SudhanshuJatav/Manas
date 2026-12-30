@@ -15,7 +15,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .assets import load_assets
 from .batch import generate_batch_crowd
@@ -314,17 +314,20 @@ class BakeClothPatternRequest(BaseModel):
     positions: List[float]
     uvs: List[float]
     indices: List[int]
+    vert_thickness_m: Optional[List[float]] = None
+    buttons: List[dict] = Field(default_factory=list)
 
 
 @app.post("/api/wardrobe/bake-pattern")
 def bake_custom_cloth_pattern(req: BakeClothPatternRequest):
-    """Register & persist a live-simulated 2D cloth pattern mesh with automatic k-NN rigging & hem thickness."""
+    """Register & persist a live-simulated 2D cloth pattern mesh with per-vertex thickness, 3D buttons & k-NN rigging."""
     import numpy as np
     from .mhclo_loader import register_baked_pattern_mesh
 
     slot = req.slot if req.slot in ("top", "bottom", "drape") else "top"
     slug = _safe_slug(req.name)
     aid = f"pattern_{slot}_{slug}"
+    vt = np.asarray(req.vert_thickness_m, dtype=np.float32) if req.vert_thickness_m else None
     res = register_baked_pattern_mesh(
         asset_id=aid,
         category=slot,
@@ -332,6 +335,8 @@ def bake_custom_cloth_pattern(req: BakeClothPatternRequest):
         positions=np.asarray(req.positions, dtype=np.float32),
         uvs=np.asarray(req.uvs, dtype=np.float32),
         indices=np.asarray(req.indices, dtype=np.uint32),
+        vert_thickness=vt,
+        buttons=req.buttons,
     )
     return {"baked": True, "slot": slot, **res}
 

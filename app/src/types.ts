@@ -199,6 +199,8 @@ export interface GarmentTextile {
   uv_rotation_deg?: number;
   uv_mirror_x?: boolean;
   uv_paint_b64?: string | null;
+  pattern_trim_b64?: string | null;
+  pattern_normal_b64?: string | null;
   decals?: GarmentDecal[];
 }
 

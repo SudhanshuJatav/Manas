@@ -277,6 +277,12 @@ export class LiveClothSimulator3D {
   public resetToArrangement(): void {
     this.data.positions.set(this.data.restPositions);
     this.prevPositions.set(this.data.restPositions);
+    // Restore elastic edges back to drafted 2D rest lengths
+    const elIdx = this.data.elasticStructIdx;
+    const elInit = this.data.elasticInitLen;
+    for (let k = 0; k < elIdx.length; k++) {
+      this.data.structRest[elIdx[k]] = elInit[k];
+    }
     this.stepCount = 0;
     this.grabVertIdx = -1;
   }
@@ -300,10 +306,23 @@ export class LiveClothSimulator3D {
     const bEdges = this.data.bendEdges;
     const bRest = this.data.bendRest;
     const seamPairs = this.data.seamPairs;
+    const seamIsPatch = this.data.seamIsPatch;
+    const vertIsPatch = this.data.vertIsPatch;
+    const elIdx = this.data.elasticStructIdx;
+    const elInit = this.data.elasticInitLen;
+    const elTarget = this.data.elasticTargetLen;
     const nSeams = seamPairs.length / 2;
 
     for (let sub = 0; sub < substeps; sub++) {
       this.stepCount += 1;
+
+      // Smoothly ramp elastic edges (waistbands, cuffs, gathering!) from drafted length -> target elastic ratio
+      if (elIdx.length > 0) {
+        const elT = Math.min(1.0, this.stepCount / 55.0);
+        for (let k = 0; k < elIdx.length; k++) {
+          sRest[elIdx[k]] = elInit[k] + (elTarget[k] - elInit[k]) * elT;
+        }
+      }
 
       // 1. Verlet Integration + Gravity (gentle initial ramp so shoulder/side seams zip cleanly before full gravity!)
       const sewRamp = Math.min(1.0, this.stepCount / 75.0);
@@ -322,43 +341,74 @@ export class LiveClothSimulator3D {
         pos[i3 + 2] += Math.max(-0.022, Math.min(0.022, vz));
       }
 
-      // Optional subtle Pressure (puffiness outward from avatar center)
-      if (Math.abs(project.pressure) > 0.01) {
-        const pForce = project.pressure * 0.00045;
-        for (let i = 0; i < n; i++) {
-          const i3 = i * 3;
-          const rx = pos[i3];
-          const rz = pos[i3 + 2] - col.landmarks.centerZ;
-          const rl = Math.max(Math.hypot(rx, rz), 0.05);
-          pos[i3] += (rx / rl) * pForce;
-          pos[i3 + 2] += (rz / rl) * pForce;
-        }
+      // Optional subtle Pressure (puffiness outward from avatar center) + patch-pocket outward separation bias
+      const hasPressure = Math.abs(project.pressure) > 0.01;
+      const pForce = hasPressure ? project.pressure * 0.00045 : 0;
+      for (let i = 0; i < n; i++) {
+        const isPatch = vertIsPatch[i] === 1;
+        if (!hasPressure && !isPatch) continue;
+        const i3 = i * 3;
+        const rx = pos[i3];
+        const rz = pos[i3 + 2] - col.landmarks.centerZ;
+        const rl = Math.max(Math.hypot(rx, rz), 0.05);
+        const f = pForce + (isPatch ? 0.00032 : 0);
+        pos[i3] += (rx / rl) * f;
+        pos[i3 + 2] += (rz / rl) * f;
       }
 
-      // 2. Progressive Seam-Sewing Constraints (2 passes so stitched edges zip cleanly together!)
+      // 2. Progressive Seam-Sewing Constraints (2 passes; patch pocket seams keep pocket seated cleanly in front of host!)
       if (nSeams > 0) {
         const targetFactor = Math.max(0.0, 1.0 - this.stepCount / 60.0);
         const kSew = this.stepCount < 60 ? 0.34 : 0.48;
         for (let pass = 0; pass < 2; pass++) {
           for (let s = 0; s < nSeams; s++) {
-            const ia = seamPairs[s * 2] * 3;
-            const ib = seamPairs[s * 2 + 1] * 3;
-            const dx = pos[ib] - pos[ia];
-            const dy = pos[ib + 1] - pos[ia + 1];
-            const dz = pos[ib + 2] - pos[ia + 2];
-            const dist = Math.hypot(dx, dy, dz);
-            const targetGap = this.seamInitDist[s] * targetFactor;
-            if (dist > targetGap + 1e-5) {
-              const corrScale = ((dist - targetGap) / Math.max(dist, 1e-6)) * kSew;
-              const cx = dx * corrScale;
-              const cy = dy * corrScale;
-              const cz = dz * corrScale;
-              pos[ia] += cx;
-              pos[ia + 1] += cy;
-              pos[ia + 2] += cz;
-              pos[ib] -= cx;
-              pos[ib + 1] -= cy;
-              pos[ib + 2] -= cz;
+            const va = seamPairs[s * 2];
+            const vb = seamPairs[s * 2 + 1];
+            const ia = va * 3;
+            const ib = vb * 3;
+            const isPatchS = seamIsPatch[s] === 1;
+
+            if (isPatchS) {
+              const aIsP = vertIsPatch[va] === 1;
+              const bIsP = vertIsPatch[vb] === 1;
+              const pIdx = aIsP ? ia : bIsP ? ib : ia;
+              const hIdx = aIsP ? ib : bIsP ? ia : ib;
+              const rx = pos[hIdx];
+              const rz = pos[hIdx + 2] - col.landmarks.centerZ;
+              const rl = Math.max(Math.hypot(rx, rz), 0.05);
+              const offM = 0.0045;
+              const tx = pos[hIdx] + (rx / rl) * offM;
+              const ty = pos[hIdx + 1];
+              const tz = pos[hIdx + 2] + (rz / rl) * offM;
+              const dx = tx - pos[pIdx];
+              const dy = ty - pos[pIdx + 1];
+              const dz = tz - pos[pIdx + 2];
+              const dist = Math.hypot(dx, dy, dz);
+              const targetGap = this.seamInitDist[s] * targetFactor;
+              if (dist > targetGap + 1e-5) {
+                const corrScale = ((dist - targetGap) / Math.max(dist, 1e-6)) * Math.min(0.82, kSew * 1.65);
+                pos[pIdx] += dx * corrScale;
+                pos[pIdx + 1] += dy * corrScale;
+                pos[pIdx + 2] += dz * corrScale;
+              }
+            } else {
+              const dx = pos[ib] - pos[ia];
+              const dy = pos[ib + 1] - pos[ia + 1];
+              const dz = pos[ib + 2] - pos[ia + 2];
+              const dist = Math.hypot(dx, dy, dz);
+              const targetGap = this.seamInitDist[s] * targetFactor;
+              if (dist > targetGap + 1e-5) {
+                const corrScale = ((dist - targetGap) / Math.max(dist, 1e-6)) * kSew;
+                const cx = dx * corrScale;
+                const cy = dy * corrScale;
+                const cz = dz * corrScale;
+                pos[ia] += cx;
+                pos[ia + 1] += cy;
+                pos[ia + 2] += cz;
+                pos[ib] -= cx;
+                pos[ib + 1] -= cy;
+                pos[ib + 2] -= cz;
+              }
             }
           }
         }
@@ -432,14 +482,15 @@ export class LiveClothSimulator3D {
         }
       }
 
-      // 5. Pinned / Tacked Edges (hold vertical height strongly while allowing X/Z seam closure so waistbands cinch cleanly!)
+      // 5. Pinned / Tacked Edges (hold vertical height strongly while relaxing XZ smoothly on elastic waistbands!)
       const pinIdx = this.data.pinIndices;
       const pinT = this.data.pinTargets;
       const pinS = this.data.pinStrengths;
+      const pinEl = this.data.pinIsElastic;
       for (let p = 0; p < pinIdx.length; p++) {
         const i3 = pinIdx[p] * 3;
         const stY = pinS[p];
-        const stXZ = nSeams > 0 ? stY * 0.14 : stY * 0.65;
+        const stXZ = pinEl[p] === 1 ? 0.03 : nSeams > 0 ? stY * 0.14 : stY * 0.65;
         pos[i3] = pos[i3] * (1 - stXZ) + pinT[p * 3] * stXZ;
         pos[i3 + 1] = pos[i3 + 1] * (1 - stY) + pinT[p * 3 + 1] * stY;
         pos[i3 + 2] = pos[i3 + 2] * (1 - stXZ) + pinT[p * 3 + 2] * stXZ;
@@ -566,24 +617,111 @@ export class LiveClothSimulator3D {
     }
   }
 
-  /** Weld sewn seams cleanly right before baking/exporting to Godot! */
-  public getBakedMeshPayload(): { positions: number[]; uvs: number[]; indices: number[] } {
+  /** Weld sewn seams cleanly (with outward normal offset for patch pockets) and emit per-vertex thickness + 3D button transforms! */
+  public getBakedMeshPayload(): {
+    positions: number[];
+    uvs: number[];
+    indices: number[];
+    vertThicknessM: number[];
+    buttons: {
+      pos: [number, number, number];
+      normal: [number, number, number];
+      radiusM: number;
+      style: string;
+      color: string;
+    }[];
+  } {
     const pos = new Float32Array(this.data.positions);
     const seams = this.data.seamPairs;
-    for (let i = 0; i < seams.length; i += 2) {
-      const ia = seams[i] * 3;
-      const ib = seams[i + 1] * 3;
-      const mx = 0.5 * (pos[ia] + pos[ib]);
-      const my = 0.5 * (pos[ia + 1] + pos[ib + 1]);
-      const mz = 0.5 * (pos[ia + 2] + pos[ib + 2]);
-      pos[ia] = pos[ib] = mx;
-      pos[ia + 1] = pos[ib + 1] = my;
-      pos[ia + 2] = pos[ib + 2] = mz;
+    const seamIsPatch = this.data.seamIsPatch;
+    const vertIsPatch = this.data.vertIsPatch;
+    const tris = this.data.indices;
+
+    // Compute smooth outward normals for patch-pocket offset
+    const nVerts = pos.length / 3;
+    const nrms = new Float32Array(pos.length);
+    for (let t = 0; t < tris.length; t += 3) {
+      const a = tris[t] * 3;
+      const b = tris[t + 1] * 3;
+      const c = tris[t + 2] * 3;
+      const ax = pos[b] - pos[a], ay = pos[b + 1] - pos[a + 1], az = pos[b + 2] - pos[a + 2];
+      const bx = pos[c] - pos[a], by = pos[c + 1] - pos[a + 1], bz = pos[c + 2] - pos[a + 2];
+      const nx = ay * bz - az * by;
+      const ny = az * bx - ax * bz;
+      const nz = ax * by - ay * bx;
+      nrms[a] += nx; nrms[a + 1] += ny; nrms[a + 2] += nz;
+      nrms[b] += nx; nrms[b + 1] += ny; nrms[b + 2] += nz;
+      nrms[c] += nx; nrms[c + 1] += ny; nrms[c + 2] += nz;
     }
+    for (let i = 0; i < nVerts; i++) {
+      const i3 = i * 3;
+      const l = Math.hypot(nrms[i3], nrms[i3 + 1], nrms[i3 + 2]);
+      if (l > 1e-6) {
+        nrms[i3] /= l; nrms[i3 + 1] /= l; nrms[i3 + 2] /= l;
+      } else {
+        nrms[i3 + 2] = 1;
+      }
+    }
+
+    for (let i = 0; i < seams.length; i += 2) {
+      const s = i >> 1;
+      const va = seams[i];
+      const vb = seams[i + 1];
+      const ia = va * 3;
+      const ib = vb * 3;
+      if (seamIsPatch[s] === 1) {
+        const aIsP = vertIsPatch[va] === 1;
+        const pIdx = aIsP ? ia : ib;
+        const hIdx = aIsP ? ib : ia;
+        const off = 0.0028;
+        pos[pIdx] = pos[hIdx] + nrms[hIdx] * off;
+        pos[pIdx + 1] = pos[hIdx + 1] + nrms[hIdx + 1] * off;
+        pos[pIdx + 2] = pos[hIdx + 2] + nrms[hIdx + 2] * off;
+      } else {
+        const mx = 0.5 * (pos[ia] + pos[ib]);
+        const my = 0.5 * (pos[ia + 1] + pos[ib + 1]);
+        const mz = 0.5 * (pos[ia + 2] + pos[ib + 2]);
+        pos[ia] = pos[ib] = mx;
+        pos[ia + 1] = pos[ib + 1] = my;
+        pos[ia + 2] = pos[ib + 2] = mz;
+      }
+    }
+
+    // Evaluate final draped 3D button world positions & outward triangle normals
+    const buttons: {
+      pos: [number, number, number];
+      normal: [number, number, number];
+      radiusM: number;
+      style: string;
+      color: string;
+    }[] = [];
+    for (const btn of this.data.buttons) {
+      const i0 = btn.v0 * 3, i1 = btn.v1 * 3, i2 = btn.v2 * 3;
+      const px = btn.w0 * pos[i0] + btn.w1 * pos[i1] + btn.w2 * pos[i2];
+      const py = btn.w0 * pos[i0 + 1] + btn.w1 * pos[i1 + 1] + btn.w2 * pos[i2 + 1];
+      const pz = btn.w0 * pos[i0 + 2] + btn.w1 * pos[i1 + 2] + btn.w2 * pos[i2 + 2];
+      const ax = pos[i1] - pos[i0], ay = pos[i1 + 1] - pos[i0 + 1], az = pos[i1 + 2] - pos[i0 + 2];
+      const bx = pos[i2] - pos[i0], by = pos[i2 + 1] - pos[i0 + 1], bz = pos[i2 + 2] - pos[i0 + 2];
+      let nx = ay * bz - az * by;
+      let ny = az * bx - ax * bz;
+      let nz = ax * by - ay * bx;
+      const nl = Math.hypot(nx, ny, nz);
+      if (nl > 1e-6) { nx /= nl; ny /= nl; nz /= nl; } else { nx = 0; ny = 0; nz = 1; }
+      buttons.push({
+        pos: [px, py, pz],
+        normal: [nx, ny, nz],
+        radiusM: btn.radiusM,
+        style: btn.style,
+        color: btn.color,
+      });
+    }
+
     return {
       positions: Array.from(pos),
       uvs: Array.from(this.data.uvs),
       indices: Array.from(this.data.indices),
+      vertThicknessM: Array.from(this.data.vertThicknessM),
+      buttons,
     };
   }
 }

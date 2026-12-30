@@ -354,7 +354,12 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => onChangeClothing({ top_custom_mhclo: null })}
+                  onClick={() =>
+                    onChangeClothing({
+                      top_custom_mhclo: null,
+                      top_textile: { ...c.top_textile, pattern_trim_b64: null, pattern_normal_b64: null },
+                    })
+                  }
                   className="rounded border border-emerald-500/40 px-1.5 py-0.5 text-[9px] text-emerald-100 hover:bg-emerald-900/60"
                 >
                   Clear
@@ -368,7 +373,12 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => onChangeClothing({ bottom_custom_mhclo: null })}
+                  onClick={() =>
+                    onChangeClothing({
+                      bottom_custom_mhclo: null,
+                      bottom_textile: { ...c.bottom_textile, pattern_trim_b64: null, pattern_normal_b64: null },
+                    })
+                  }
                   className="rounded border border-emerald-500/40 px-1.5 py-0.5 text-[9px] text-emerald-100 hover:bg-emerald-900/60"
                 >
                   Clear
@@ -382,7 +392,12 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => onChangeClothing({ drape_custom_mhclo: null })}
+                  onClick={() =>
+                    onChangeClothing({
+                      drape_custom_mhclo: null,
+                      drape_textile: { ...c.drape_textile, pattern_trim_b64: null, pattern_normal_b64: null },
+                    })
+                  }
                   className="rounded border border-emerald-500/40 px-1.5 py-0.5 text-[9px] text-emerald-100 hover:bg-emerald-900/60"
                 >
                   Clear
@@ -395,7 +410,13 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
                 label="Top Pattern"
                 value={c.top}
                 options={SEWN_TOP_OPTIONS}
-                onChange={(v) => onChangeClothing({ top: v, top_custom_mhclo: null })}
+                onChange={(v) =>
+                  onChangeClothing({
+                    top: v,
+                    top_custom_mhclo: null,
+                    top_textile: { ...c.top_textile, pattern_trim_b64: null, pattern_normal_b64: null },
+                  })
+                }
               />
             )}
 
@@ -404,7 +425,13 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
                 label="Bottom Pattern"
                 value={c.bottom}
                 options={SEWN_BOTTOM_OPTIONS}
-                onChange={(v) => onChangeClothing({ bottom: v, bottom_custom_mhclo: null })}
+                onChange={(v) =>
+                  onChangeClothing({
+                    bottom: v,
+                    bottom_custom_mhclo: null,
+                    bottom_textile: { ...c.bottom_textile, pattern_trim_b64: null, pattern_normal_b64: null },
+                  })
+                }
               />
             )}
 
@@ -413,7 +440,13 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
                 label="Drape Pattern"
                 value={c.drape}
                 options={SEWN_DRAPE_OPTIONS}
-                onChange={(v) => onChangeClothing({ drape: v, drape_custom_mhclo: null })}
+                onChange={(v) =>
+                  onChangeClothing({
+                    drape: v,
+                    drape_custom_mhclo: null,
+                    drape_textile: { ...c.drape_textile, pattern_trim_b64: null, pattern_normal_b64: null },
+                  })
+                }
               />
             )}
 

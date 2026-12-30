@@ -320,6 +320,8 @@ class GarmentTextile(BaseModel):
     uv_rotation_deg: float = Field(0.0, ge=-180.0, le=180.0)
     uv_mirror_x: bool = False
     uv_paint_b64: Optional[str] = None
+    pattern_trim_b64: Optional[str] = None
+    pattern_normal_b64: Optional[str] = None
     decals: List[GarmentDecal] = Field(default_factory=list)
 
 

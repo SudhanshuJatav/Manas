@@ -285,17 +285,29 @@ def clip_mesh_by_scalar_field(
     )
 
 
-def add_hem_thickness(part: MeshPart, thickness_m: float = 0.0045) -> MeshPart:
+def add_hem_thickness(
+    part: MeshPart,
+    thickness_m: float = 0.0045,
+    per_vertex_thickness: Optional[np.ndarray] = None,
+) -> MeshPart:
     """
     Extrude a crisp inward-turned tailored hem/cuff/collar rim along every open boundary edge
     so garments have real sewn fabric thickness instead of razor-thin paper edges!
+    Supports per-vertex thickness arrays (0.5mm chiffon -> 6mm jacket/leather) and adds
+    a 2-step rounded bevel rim when thickness >= 2.8mm.
     """
-    if len(part.indices) == 0 or len(part.positions) == 0 or thickness_m <= 1e-5:
+    has_pv = per_vertex_thickness is not None and len(per_vertex_thickness) == len(part.positions)
+    if len(part.indices) == 0 or len(part.positions) == 0 or (not has_pv and thickness_m <= 1e-5):
         return part
 
     pos = part.positions
     tris = part.indices
     nrm = compute_smooth_normals(pos, tris)
+
+    if has_pv:
+        v_thick = np.clip(np.asarray(per_vertex_thickness, dtype=np.float32), 0.0004, 0.008)
+    else:
+        v_thick = np.full(len(pos), float(thickness_m), dtype=np.float32)
 
     # Weld geometrically close vertices (2mm) for accurate boundary edge detection across UV/center seams
     qpos = np.round(pos * 500.0).astype(np.int64)
@@ -321,43 +333,65 @@ def add_hem_thickness(part: MeshPart, thickness_m: float = 0.0045) -> MeshPart:
     if len(bnd_edges) == 0:
         return part
 
-    # Create inward-offset rim vertices for every boundary vertex
+    # Create inward-offset rim vertices (plus optional mid-bevel ring for plush >=2.8mm rims!)
     bnd_verts = np.unique(bnd_edges.reshape(-1))
+    use_bevel = bool(np.max(v_thick[bnd_verts]) >= 0.0028)
     n_orig = len(pos)
+    vert_to_mid: Dict[int, int] = {}
     vert_to_inner: Dict[int, int] = {}
 
-    in_pos = []
-    in_uvs = []
-    in_jnt = []
-    in_wgt = []
-    in_morphs: Dict[str, List[np.ndarray]] = {k: [] for k in part.morph_deltas}
+    extra_pos = []
+    extra_uvs = []
+    extra_jnt = []
+    extra_wgt = []
+    extra_morphs: Dict[str, List[np.ndarray]] = {k: [] for k in part.morph_deltas}
 
-    for i, vi in enumerate(bnd_verts):
+    next_idx = n_orig
+    for vi in bnd_verts:
         v_idx = int(vi)
-        vert_to_inner[v_idx] = n_orig + i
-        in_pos.append(pos[v_idx] - nrm[v_idx] * float(thickness_m))
-        in_uvs.append(part.uvs[v_idx].copy())
-        in_jnt.append(part.joints[v_idx].copy())
-        in_wgt.append(part.weights[v_idx].copy())
+        t_val = float(v_thick[v_idx])
+        if use_bevel:
+            vert_to_mid[v_idx] = next_idx
+            extra_pos.append(pos[v_idx] - nrm[v_idx] * (t_val * 0.48))
+            extra_uvs.append(part.uvs[v_idx].copy())
+            extra_jnt.append(part.joints[v_idx].copy())
+            extra_wgt.append(part.weights[v_idx].copy())
+            for mk, mv in part.morph_deltas.items():
+                extra_morphs[mk].append(mv[v_idx].copy())
+            next_idx += 1
+
+        vert_to_inner[v_idx] = next_idx
+        extra_pos.append(pos[v_idx] - nrm[v_idx] * t_val)
+        extra_uvs.append(part.uvs[v_idx].copy())
+        extra_jnt.append(part.joints[v_idx].copy())
+        extra_wgt.append(part.weights[v_idx].copy())
         for mk, mv in part.morph_deltas.items():
-            in_morphs[mk].append(mv[v_idx].copy())
+            extra_morphs[mk].append(mv[v_idx].copy())
+        next_idx += 1
 
     rim_tris = []
     for u, v in bnd_edges:
         u_i, v_i = int(u), int(v)
         ui = vert_to_inner[u_i]
         vi_in = vert_to_inner[v_i]
-        # Outward-facing rim quad bridging outer edge (u->v) to inner lip (ui->vi_in)
-        rim_tris.append([u_i, vi_in, v_i])
-        rim_tris.append([u_i, ui, vi_in])
+        if use_bevel:
+            um = vert_to_mid[u_i]
+            vm = vert_to_mid[v_i]
+            rim_tris.append([u_i, vm, v_i])
+            rim_tris.append([u_i, um, vm])
+            rim_tris.append([um, vi_in, vm])
+            rim_tris.append([um, ui, vi_in])
+        else:
+            rim_tris.append([u_i, vi_in, v_i])
+            rim_tris.append([u_i, ui, vi_in])
 
-    p_out = np.vstack([pos, np.asarray(in_pos, dtype=np.float32)]).astype(np.float32)
-    uv_out = np.vstack([part.uvs, np.asarray(in_uvs, dtype=np.float32)]).astype(np.float32)
-    j_out = np.vstack([part.joints, np.asarray(in_jnt, dtype=np.uint8)]).astype(np.uint8)
-    w_out = np.vstack([part.weights, np.asarray(in_wgt, dtype=np.float32)]).astype(np.float32)
+    p_out = np.vstack([pos, np.asarray(extra_pos, dtype=np.float32)]).astype(np.float32)
+    uv_out = np.vstack([part.uvs, np.asarray(extra_uvs, dtype=np.float32)]).astype(np.float32)
+    j_out = np.vstack([part.joints, np.asarray(extra_jnt, dtype=np.uint8)]).astype(np.uint8)
+    w_out = np.vstack([part.weights, np.asarray(extra_wgt, dtype=np.float32)]).astype(np.float32)
     t_out = np.vstack([tris, np.asarray(rim_tris, dtype=np.uint32)]).astype(np.uint32)
     m_out = {
-        mk: np.vstack([mv, np.asarray(in_morphs[mk], dtype=np.float32)]).astype(np.float32)
+        mk: np.vstack([mv, np.asarray(extra_morphs[mk], dtype=np.float32)]).astype(np.float32)
         for mk, mv in part.morph_deltas.items()
     }
 

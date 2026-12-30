@@ -39,6 +39,7 @@ from .skin_textiles import (
     generate_eye_textures,
     generate_footwear_textures,
     generate_hair_textures,
+    generate_hardware_palette_material,
     generate_skin_textures,
     generate_solid_material,
     generate_textile_textures,
@@ -236,6 +237,19 @@ def assemble_character(
     if "Glasses" in used_mats:
         materials["Glasses"] = generate_solid_material("Glasses", spec.skin.glasses_color, roughness=0.25, metallic=0.75)
 
+    # Tier 1 Baked Pattern 3D Button / Rivet Hardware Palettes
+    hw_slots = (
+        ("Top_Hardware", spec.clothing.top_custom_mhclo),
+        ("Bottom_Hardware", spec.clothing.bottom_custom_mhclo),
+        ("Drape_Hardware", spec.clothing.drape_custom_mhclo),
+    )
+    if any(m in used_mats for m, _ in hw_slots):
+        from .mhclo_loader import load_free_mesh_library
+        free_lib = load_free_mesh_library()
+        for mat_name, aid in hw_slots:
+            if mat_name in used_mats and aid and aid in free_lib:
+                materials[mat_name] = generate_hardware_palette_material(mat_name, free_lib[aid].buttons)
+
     # 7. Material Packing & Mesh Merging
     final_parts = raw_parts
     final_materials = materials
@@ -389,6 +403,16 @@ def export_glb_bytes(
             orm_tex_idx = len(textures)
             textures.append(gltf.Texture(sampler=0, source=orm_img_idx))
 
+            # Optional tangent-space Normal Map (topstitching, seam puckering, borders & fold creases!)
+            normal_tex_info = None
+            if mat.normal is not None:
+                nrm_bv = bb.add_bytes(_pil_to_png_bytes(mat.normal))
+                nrm_img_idx = len(images)
+                images.append(gltf.Image(bufferView=nrm_bv, mimeType="image/png", name=f"{mname}_Normal"))
+                nrm_tex_idx = len(textures)
+                textures.append(gltf.Texture(sampler=0, source=nrm_img_idx))
+                normal_tex_info = gltf.NormalMaterialTexture(index=nrm_tex_idx, scale=1.0)
+
             mat_idx = len(materials_gltf)
             mat_name_to_idx[mname] = mat_idx
             materials_gltf.append(
@@ -401,6 +425,7 @@ def export_glb_bytes(
                         roughnessFactor=mat.roughness_factor,
                         metallicRoughnessTexture=gltf.TextureInfo(index=orm_tex_idx),
                     ),
+                    normalTexture=normal_tex_info,
                     occlusionTexture=gltf.OcclusionTextureInfo(index=orm_tex_idx, strength=0.85),
                     doubleSided=mat.double_sided,
                 )

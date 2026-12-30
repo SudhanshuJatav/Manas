@@ -280,6 +280,7 @@ class PBRMaterialTextures:
     name: str
     albedo: Image.Image  # RGB
     orm: Image.Image  # RGB: R=AO, G=Roughness, B=Metallic (Godot 4 & glTF 2.0 native!)
+    normal: Optional[Image.Image] = None  # Tangent-space RGB normal map
     base_color_factor: Tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
     roughness_factor: float = 1.0
     metallic_factor: float = 1.0
@@ -843,8 +844,19 @@ def generate_textile_textures(
         ao -= np.abs(fold) * 1.2
 
     albedo_img = Image.fromarray(np.clip(albedo, 10, 250).astype(np.uint8), mode="RGB")
+    if textile.pattern_trim_b64:
+        trim_im = _decode_b64_image(textile.pattern_trim_b64)
+        if trim_im is not None:
+            trim_im = trim_im.resize((size, size), Image.Resampling.BILINEAR)
+            albedo_img = Image.alpha_composite(albedo_img.convert("RGBA"), trim_im).convert("RGB")
     if textile.custom_texture_b64 or textile.uv_paint_b64 or textile.decals:
         albedo_img = _apply_custom_texture_and_decals(albedo_img, textile, size=size)
+
+    normal_img: Optional[Image.Image] = None
+    if textile.pattern_normal_b64:
+        nrm_raw = _decode_b64_image(textile.pattern_normal_b64)
+        if nrm_raw is not None:
+            normal_img = nrm_raw.convert("RGB").resize((size, size), Image.Resampling.BILINEAR)
 
     orm_arr = np.stack(
         [
@@ -858,6 +870,7 @@ def generate_textile_textures(
         name=mat_name,
         albedo=albedo_img,
         orm=Image.fromarray(orm_arr, mode="RGB"),
+        normal=normal_img,
         double_sided=double_sided,
     )
 
@@ -929,6 +942,26 @@ def generate_solid_material(
     return PBRMaterialTextures(name=name, albedo=albedo, orm=orm)
 
 
+def generate_hardware_palette_material(mat_name: str, buttons: List[dict]) -> PBRMaterialTextures:
+    """Build a crisp 256x32 horizontal palette strip with exact per-button color, roughness, and metallic values."""
+    w, h = 256, 32
+    alb = Image.new("RGB", (w, h), (212, 163, 56))
+    orm = Image.new("RGB", (w, h), (245, 62, 220))
+    d_alb = ImageDraw.Draw(alb)
+    d_orm = ImageDraw.Draw(orm)
+    n = max(len(buttons), 1)
+    for i, btn in enumerate(buttons):
+        x0 = int(round((i / float(n)) * w))
+        x1 = int(round(((i + 1) / float(n)) * w)) + 1
+        rgb = hex_to_rgb(str(btn.get("color", "#d4a338")))
+        style = str(btn.get("style", "brass"))
+        rough = {"brass": 62, "stud": 52, "pearl": 46, "wood": 174, "matte": 216}.get(style, 120)
+        metal = {"brass": 220, "stud": 236, "pearl": 38, "wood": 0, "matte": 0}.get(style, 0)
+        d_alb.rectangle([x0, 0, x1, h], fill=rgb)
+        d_orm.rectangle([x0, 0, x1, h], fill=(245, rough, metal))
+    return PBRMaterialTextures(name=mat_name, albedo=alb, orm=orm, double_sided=False)
+
+
 def pack_orm_atlas(
     materials: Dict[str, PBRMaterialTextures], atlas_size: int = 1024
 ) -> Tuple[PBRMaterialTextures, Dict[str, Tuple[float, float, float, float]]]:
@@ -938,9 +971,11 @@ def pack_orm_atlas(
     tile = atlas_size // grid
     pad = max(2, tile // 64)
     inner = tile - 2 * pad
+    has_normal = any(m.normal is not None for m in materials.values())
 
     atlas_albedo = Image.new("RGB", (atlas_size, atlas_size), (128, 128, 128))
     atlas_orm = Image.new("RGB", (atlas_size, atlas_size), (240, 200, 0))
+    atlas_normal = Image.new("RGB", (atlas_size, atlas_size), (128, 128, 255)) if has_normal else None
     uv_rects: Dict[str, Tuple[float, float, float, float]] = {}
 
     for idx, mname in enumerate(names):
@@ -962,6 +997,12 @@ def pack_orm_atlas(
         atlas_albedo.paste(inner_a, (x0 + pad, y0 + pad))
         atlas_orm.paste(inner_o, (x0 + pad, y0 + pad))
 
+        if atlas_normal is not None and mat.normal is not None:
+            full_n = mat.normal.resize((tile, tile), Image.Resampling.BILINEAR)
+            inner_n = mat.normal.resize((inner, inner), Image.Resampling.BILINEAR)
+            atlas_normal.paste(full_n, (x0, y0))
+            atlas_normal.paste(inner_n, (x0 + pad, y0 + pad))
+
         u0 = (x0 + pad) / float(atlas_size)
         v0 = (y0 + pad) / float(atlas_size)
         us = inner / float(atlas_size)
@@ -970,6 +1011,6 @@ def pack_orm_atlas(
 
     any_ds = any(m.double_sided for m in materials.values())
     return (
-        PBRMaterialTextures(name="Manas_Atlas", albedo=atlas_albedo, orm=atlas_orm, double_sided=any_ds),
+        PBRMaterialTextures(name="Manas_Atlas", albedo=atlas_albedo, orm=atlas_orm, normal=atlas_normal, double_sided=any_ds),
         uv_rects,
     )

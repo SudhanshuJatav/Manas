@@ -425,7 +425,22 @@ export async function bakeCustomClothPattern(payload: {
   positions: number[];
   uvs: number[];
   indices: number[];
-}): Promise<{ baked: boolean; asset_id: string; slot: 'top' | 'bottom' | 'drape'; verts: number; tris: number }> {
+  vert_thickness_m?: number[];
+  buttons?: {
+    pos: [number, number, number];
+    normal: [number, number, number];
+    radiusM: number;
+    style: string;
+    color: string;
+  }[];
+}): Promise<{
+  baked: boolean;
+  asset_id: string;
+  slot: 'top' | 'bottom' | 'drape';
+  verts: number;
+  tris: number;
+  buttons?: number;
+}> {
   const base = await getEngineBaseUrl();
   const res = await fetch(`${base}/api/wardrobe/bake-pattern`, {
     method: 'POST',

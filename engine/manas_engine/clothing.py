@@ -1160,11 +1160,22 @@ def build_clothing(
     spring_chains: Dict[str, List[Tuple[str, np.ndarray]]] = {}
     mh_delete_verts: List[np.ndarray] = []
 
+    from .mhclo_loader import build_baked_pattern_hardware
+    free_lib_hw = load_free_mesh_library()
+
     top_part, top_y_hem, top_sleeve_t, top_del = _build_top(
         assets, verts, spec, tinfo, body_tree, body_pos, body_nrm, morph_deltas_full
     )
     if top_part is not None and len(top_part.positions) > 0:
         parts.append(top_part)
+        if spec.clothing.top_custom_mhclo and spec.clothing.top_custom_mhclo in free_lib_hw:
+            adj = spec.clothing.top_custom_adjust
+            hw = build_baked_pattern_hardware(
+                free_lib_hw[spec.clothing.top_custom_mhclo], top_part, "Top_Hardware", "Top_Hardware",
+                scale=adj.scale, offset_y=adj.offset_y, offset_z=adj.offset_z,
+            )
+            if hw is not None:
+                parts.append(hw)
         if len(top_del) > 0:
             mh_delete_verts.append(top_del)
 
@@ -1173,6 +1184,14 @@ def build_clothing(
     )
     if bot_part is not None and len(bot_part.positions) > 0:
         parts.append(bot_part)
+        if spec.clothing.bottom_custom_mhclo and spec.clothing.bottom_custom_mhclo in free_lib_hw:
+            adj = spec.clothing.bottom_custom_adjust
+            hw = build_baked_pattern_hardware(
+                free_lib_hw[spec.clothing.bottom_custom_mhclo], bot_part, "Bottom_Hardware", "Bottom_Hardware",
+                scale=adj.scale, offset_y=adj.offset_y, offset_z=adj.offset_z,
+            )
+            if hw is not None:
+                parts.append(hw)
         if len(bot_del) > 0:
             mh_delete_verts.append(bot_del)
 
@@ -1181,6 +1200,14 @@ def build_clothing(
     )
     if drape_part is not None and len(drape_part.positions) > 0:
         parts.append(drape_part)
+        if spec.clothing.drape_custom_mhclo and spec.clothing.drape_custom_mhclo in free_lib_hw:
+            adj = spec.clothing.drape_custom_adjust
+            hw = build_baked_pattern_hardware(
+                free_lib_hw[spec.clothing.drape_custom_mhclo], drape_part, "Drape_Hardware", "Drape_Hardware",
+                scale=adj.scale, offset_y=adj.offset_y, offset_z=adj.offset_z,
+            )
+            if hw is not None:
+                parts.append(hw)
         spring_chains.update(d_springs)
 
     fw_part, fw_del = _build_footwear(assets, verts, spec)

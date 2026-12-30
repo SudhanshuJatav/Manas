@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import pathlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -331,6 +331,8 @@ class CustomFreeMeshAsset:
     uvs: np.ndarray  # (N, 2) float32
     indices: np.ndarray  # (M, 3) uint32
     world_fitted: bool = False  # True for live-simulated 2D cloth patterns already draped in avatar world meters!
+    vert_thickness: Optional[np.ndarray] = None  # (N,) float32 in meters
+    buttons: List[dict] = field(default_factory=list)
 
 
 _RUNTIME_FREE_MESHES: Dict[str, CustomFreeMeshAsset] = {}
@@ -360,6 +362,8 @@ def load_free_mesh_library() -> Dict[str, CustomFreeMeshAsset]:
                 if aid in _RUNTIME_FREE_MESHES:
                     continue
                 d = np.load(npz_path, allow_pickle=False)
+                vt = np.asarray(d["vert_thickness"], dtype=np.float32) if "vert_thickness" in d else None
+                btns = json.loads(str(d["buttons_json"].item())) if "buttons_json" in d else []
                 _RUNTIME_FREE_MESHES[aid] = CustomFreeMeshAsset(
                     asset_id=aid,
                     category=str(d["category"].item()),
@@ -368,6 +372,8 @@ def load_free_mesh_library() -> Dict[str, CustomFreeMeshAsset]:
                     uvs=np.asarray(d["uvs"], dtype=np.float32),
                     indices=np.asarray(d["indices"], dtype=np.uint32),
                     world_fitted=bool(d["world_fitted"].item()) if "world_fitted" in d else True,
+                    vert_thickness=vt,
+                    buttons=btns if isinstance(btns, list) else [],
                 )
             except Exception:
                 continue
@@ -381,13 +387,22 @@ def register_baked_pattern_mesh(
     positions: np.ndarray,
     uvs: np.ndarray,
     indices: np.ndarray,
+    vert_thickness: Optional[np.ndarray] = None,
+    buttons: Optional[List[dict]] = None,
 ) -> dict:
-    """Persist and register a live-simulated 2D cloth pattern mesh for automatic k-NN rigging & Godot export."""
+    """Persist and register a live-simulated 2D cloth pattern mesh with per-vertex thickness & 3D buttons."""
     pos = np.asarray(positions, dtype=np.float32).reshape(-1, 3)
     uv = np.asarray(uvs, dtype=np.float32).reshape(-1, 2)
     idx = np.asarray(indices, dtype=np.uint32).reshape(-1, 3)
     if len(pos) < 3 or len(idx) < 1:
         raise ValueError("Baked cloth pattern has empty geometry")
+
+    vt: Optional[np.ndarray] = None
+    if vert_thickness is not None:
+        vt_arr = np.asarray(vert_thickness, dtype=np.float32).reshape(-1)
+        if len(vt_arr) == len(pos):
+            vt = np.clip(vt_arr, 0.0004, 0.008)
+    btns = list(buttons) if buttons else []
 
     asset = CustomFreeMeshAsset(
         asset_id=asset_id,
@@ -397,22 +412,33 @@ def register_baked_pattern_mesh(
         uvs=uv,
         indices=idx,
         world_fitted=True,
+        vert_thickness=vt,
+        buttons=btns,
     )
     _RUNTIME_FREE_MESHES[asset_id] = asset
     try:
         out_path = _resolve_baked_mesh_dir() / f"{asset_id}.npz"
-        np.savez_compressed(
-            out_path,
+        save_kwargs = dict(
             category=np.array(category),
             label=np.array(label),
             positions=pos,
             uvs=uv,
             indices=idx,
             world_fitted=np.array(True),
+            buttons_json=np.array(json.dumps(btns)),
         )
+        if vt is not None:
+            save_kwargs["vert_thickness"] = vt
+        np.savez_compressed(out_path, **save_kwargs)
     except Exception:
         pass
-    return {"kind": "baked_pattern", "asset_id": asset_id, "verts": len(pos), "tris": len(idx)}
+    return {
+        "kind": "baked_pattern",
+        "asset_id": asset_id,
+        "verts": len(pos),
+        "tris": len(idx),
+        "buttons": len(btns),
+    }
 
 
 def register_custom_mesh_file(
@@ -546,7 +572,7 @@ def fit_custom_free_mesh(
             weights=weights,
             double_sided=True,
         )
-        return add_hem_thickness(part, thickness_m=0.0034)
+        return add_hem_thickness(part, thickness_m=0.0034, per_vertex_thickness=mesh.vert_thickness)
 
     body_idx = assets.groups["body"]["verts"]
     body_v = verts_m[body_idx].astype(np.float32)
@@ -624,4 +650,107 @@ def fit_custom_free_mesh(
         joints=joints,
         weights=weights,
         double_sided=True,
+    )
+
+
+def build_baked_pattern_hardware(
+    mesh: CustomFreeMeshAsset,
+    cloth_part: MeshPart,
+    name: str,
+    material_name: str,
+    scale: float = 1.0,
+    offset_y: float = 0.0,
+    offset_z: float = 0.0,
+) -> Optional[MeshPart]:
+    """
+    Build crisp low-poly 10-sided beveled 3D button/rivet hardware meshes for a baked cloth pattern.
+    Each button binds 100% rigidly to its SINGLE nearest cloth vertex's skin weights so it never skews
+    or stretches during Mixamo animations!
+    """
+    if not mesh.buttons or len(cloth_part.positions) == 0:
+        return None
+    from scipy.spatial import cKDTree
+
+    cloth_tree = cKDTree(cloth_part.positions)
+    center = mesh.positions.mean(axis=0).astype(np.float32)
+    n_btns = len(mesh.buttons)
+    n_sides = 10
+    angs = np.linspace(0.0, 2.0 * np.pi, n_sides, endpoint=False, dtype=np.float32)
+    cos_a = np.cos(angs)
+    sin_a = np.sin(angs)
+
+    all_pos, all_uvs, all_jnt, all_wgt, all_tris = [], [], [], [], []
+    v_off = 0
+
+    for bi, btn in enumerate(mesh.buttons):
+        bp = np.asarray(btn.get("pos", [0, 1, 0]), dtype=np.float32)
+        bn = np.asarray(btn.get("normal", [0, 0, 1]), dtype=np.float32)
+        r = float(np.clip(btn.get("radiusM", 0.0075), 0.0035, 0.024)) * float(scale)
+        h = r * 0.36
+
+        if abs(scale - 1.0) > 1e-4:
+            bp = (bp - center) * float(scale) + center
+        bp = bp.copy()
+        bp[1] += float(offset_y)
+        bp[2] += float(offset_z)
+
+        nl = float(np.linalg.norm(bn))
+        n_vec = bn / nl if nl > 1e-5 else np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        ref = np.array([0.0, 1.0, 0.0], dtype=np.float32) if abs(n_vec[1]) < 0.9 else np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        t_u = np.cross(ref, n_vec)
+        t_u /= max(float(np.linalg.norm(t_u)), 1e-5)
+        t_v = np.cross(n_vec, t_u)
+        t_v /= max(float(np.linalg.norm(t_v)), 1e-5)
+
+        _, nn = cloth_tree.query(bp, k=1)
+        j_rigid = cloth_part.joints[int(nn)].copy()
+        w_rigid = cloth_part.weights[int(nn)].copy()
+        u_mid = (bi + 0.5) / float(max(n_btns, 1))
+
+        base_c = bp + n_vec * 0.0010
+        top_c = base_c + n_vec * h
+        # Ring 0: bottom perimeter (r * 1.04), Ring 1: beveled top perimeter (r * 0.96), Top center (2*n_sides), Bot center (2*n_sides+1)
+        for s in range(n_sides):
+            all_pos.append(base_c + (t_u * cos_a[s] + t_v * sin_a[s]) * (r * 1.04))
+            all_uvs.append([u_mid, 0.5])
+            all_jnt.append(j_rigid)
+            all_wgt.append(w_rigid)
+        for s in range(n_sides):
+            all_pos.append(top_c + (t_u * cos_a[s] + t_v * sin_a[s]) * (r * 0.96))
+            all_uvs.append([u_mid, 0.5])
+            all_jnt.append(j_rigid)
+            all_wgt.append(w_rigid)
+        tc_idx = v_off + 2 * n_sides
+        bc_idx = tc_idx + 1
+        all_pos.append(top_c + n_vec * (h * 0.22))
+        all_uvs.append([u_mid, 0.5])
+        all_jnt.append(j_rigid)
+        all_wgt.append(w_rigid)
+        all_pos.append(base_c)
+        all_uvs.append([u_mid, 0.5])
+        all_jnt.append(j_rigid)
+        all_wgt.append(w_rigid)
+
+        for s in range(n_sides):
+            sn = (s + 1) % n_sides
+            b0, b1 = v_off + s, v_off + sn
+            t0, t1 = v_off + n_sides + s, v_off + n_sides + sn
+            all_tris.append([b0, b1, t1])
+            all_tris.append([b0, t1, t0])
+            all_tris.append([tc_idx, t0, t1])
+            all_tris.append([bc_idx, b1, b0])
+        v_off += 2 * n_sides + 2
+
+    pos_arr = np.asarray(all_pos, dtype=np.float32)
+    tri_arr = np.asarray(all_tris, dtype=np.uint32)
+    return MeshPart(
+        name=name,
+        material_name=material_name,
+        positions=pos_arr,
+        normals=compute_smooth_normals(pos_arr, tri_arr),
+        uvs=np.asarray(all_uvs, dtype=np.float32),
+        indices=tri_arr,
+        joints=np.asarray(all_jnt, dtype=np.uint8),
+        weights=np.asarray(all_wgt, dtype=np.float32),
+        double_sided=False,
     )

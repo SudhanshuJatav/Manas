@@ -33,6 +33,49 @@ export interface PatternPoint2D {
   cy?: number; // cm absolute board Y
 }
 
+export interface EdgeElasticSpec {
+  ratio: number; // 0.40..1.25 (e.g. 0.72 = 72% length elastic gather)
+  strength: number; // 0.2..1.0
+}
+
+export interface TopstitchSpec {
+  style: 'single' | 'double' | 'zigzag';
+  color: string;
+  offsetMm: number; // inset distance from edge in mm
+  spi: number; // stitches per inch (4..18)
+}
+
+export interface EdgeBindingSpec {
+  color: string;
+  widthMm: number; // band width in mm (4..36)
+  accentStripe?: boolean; // subtle contrasting inner zari/trim hairline
+}
+
+export interface EdgeTrimSpec {
+  topstitch?: TopstitchSpec;
+  binding?: EdgeBindingSpec;
+}
+
+export interface InternalLine2D {
+  id: string;
+  name: string;
+  kind: 'stitch' | 'fold';
+  points: { x: number; y: number }[];
+  topstitch?: TopstitchSpec;
+}
+
+export type ButtonStyleId = 'wood' | 'brass' | 'pearl' | 'matte' | 'stud';
+
+export interface PatternButton2D {
+  id: string;
+  pieceId: string;
+  x: number; // cm on 2D drafting board
+  y: number; // cm on 2D drafting board
+  radiusMm: number; // 4..20 mm
+  style: ButtonStyleId;
+  color: string;
+}
+
 export interface PatternPiece2D {
   id: string;
   name: string;
@@ -52,16 +95,30 @@ export interface PatternPiece2D {
   rotateY: number;
   /** Flip facing normal if needed */
   flipNormal?: boolean;
+  /** Per-piece garment edge thickness in mm (0.5..6.0, default 2.5) */
+  thicknessMm?: number;
+  /** Per-edge elastic gathering specs (keyed by edge index) */
+  elasticEdges?: Record<number, EdgeElasticSpec>;
+  /** Per-edge texture-baked topstitching & border/binding trim specs */
+  edgeTrims?: Record<number, EdgeTrimSpec>;
+  /** Internal stitch lines (for patch pockets) and fold crease lines */
+  internalLines?: InternalLine2D[];
+  /** Optional host piece ID so patch pockets project cleanly in front of their target internal line */
+  hostPieceId?: string;
+  /** Optional host internal line ID aligned with this patch pocket */
+  hostInternalLineId?: string;
 }
 
 export interface SeamLink {
   id: string;
   pieceA: string;
-  edgeA: number; // index of starting vertex in pieceA.points
+  edgeA: number; // index of starting vertex in pieceA.points (or segment idx in internalLineA)
   pieceB: string;
-  edgeB: number; // index of starting vertex in pieceB.points
+  edgeB: number; // index of starting vertex in pieceB.points (or segment idx in internalLineB)
   reversed: boolean; // flip stitch direction if edges run opposite
   color: string;
+  internalLineA?: string;
+  internalLineB?: string;
 }
 
 export type ClothFabricId = 'cotton' | 'silk' | 'chiffon' | 'khadi' | 'linen' | 'denim' | 'wool' | 'leather';
@@ -181,6 +238,7 @@ export interface ClothPatternProject {
   bendMultiplier: number; // 0.2..2.0
   pieces: PatternPiece2D[];
   seams: SeamLink[];
+  buttons?: PatternButton2D[];
 }
 
 export interface AvatarLandmarks {
@@ -210,6 +268,20 @@ export interface AvatarLandmarks {
   rightKnee: [number, number, number];
 }
 
+export interface BoundButton3D {
+  id: string;
+  v0: number;
+  v1: number;
+  v2: number;
+  w0: number;
+  w1: number;
+  w2: number;
+  radiusM: number;
+  style: ButtonStyleId;
+  color: string;
+  thicknessM: number;
+}
+
 export interface TriangulatedPiece {
   pieceId: string;
   /** Local 2D coordinates in cm */
@@ -222,26 +294,39 @@ export interface TriangulatedPiece {
   indices: Uint32Array;
   /** Ordered boundary vertex indices for each polygon edge i */
   edgeVerts: number[][];
+  /** Ordered segment vertex chains for each internal line id */
+  internalLineVerts: Record<string, number[][]>;
   /** Global vertex offset once merged into simulator */
   globalOffset: number;
 }
 
 export interface BuiltClothSimData {
   pieces: TriangulatedPiece[];
+  uvBounds: { minX: number; minY: number; span: number };
   positions: Float32Array; // N * 3
   restPositions: Float32Array; // N * 3
   uvs: Float32Array; // N * 2
   indices: Uint32Array; // M * 3
   pieceIdsPerVert: string[];
+  vertThicknessM: Float32Array; // N (in meters)
+  vertIsPatch: Uint8Array; // N (1 if patch pocket / host-attached piece)
   structEdges: Int32Array; // E * 2
   structRest: Float32Array; // E
+  elasticStructIdx: Int32Array; // K indices into structRest
+  elasticInitLen: Float32Array; // K
+  elasticTargetLen: Float32Array; // K
   bendEdges: Int32Array; // B * 2
   bendRest: Float32Array; // B
+  foldBendIndices: Int32Array; // subset of bendEdges indices crossing fold lines
   seamPairs: Int32Array; // S * 2
+  seamIsPatch: Uint8Array; // S (1 if connected to an internal line)
   seamColors: string[]; // S
   pinIndices: Int32Array; // P
   pinTargets: Float32Array; // P * 3
   pinStrengths: Float32Array; // P
+  pinIsElastic: Uint8Array; // P
+  boundaryEdges: Int32Array; // pairs of global vertex indices on unsewn outer edges
+  buttons: BoundButton3D[];
 }
 
 /** Evaluate a point along edge i -> i+1 (straight or quadratic Bezier) at t in [0,1]. */
@@ -404,10 +489,15 @@ function bowyerWatsonDelaunay(pts: [number, number][]): [number, number, number]
 export function triangulatePatternPiece2D(
   piece: PatternPiece2D,
   spacingCm: number
-): { pts2D: [number, number][]; indices: Uint32Array; edgeVerts: number[][] } {
+): {
+  pts2D: [number, number][];
+  indices: Uint32Array;
+  edgeVerts: number[][];
+  internalLineVerts: Record<string, number[][]>;
+} {
   const nCorners = piece.points.length;
   if (nCorners < 3) {
-    return { pts2D: [], indices: new Uint32Array(0), edgeVerts: [] };
+    return { pts2D: [], indices: new Uint32Array(0), edgeVerts: [], internalLineVerts: {} };
   }
 
   const step = Math.max(1.4, Math.min(4.5, spacingCm));
@@ -447,6 +537,49 @@ export function triangulatePatternPiece2D(
     edgeVerts.push(chain);
   }
 
+  const pts2D: [number, number][] = [...boundaryPts];
+
+  // 1b. Sample Internal Lines (stitch lines for patch pockets + fold crease lines) into the triangulation!
+  const internalLineVerts: Record<string, number[][]> = {};
+  const intSegs2D: [[number, number], [number, number]][] = [];
+  const addOrReuseIntPt = (x: number, y: number): number => {
+    for (let i = 0; i < pts2D.length; i++) {
+      if (Math.hypot(pts2D[i][0] - x, pts2D[i][1] - y) < 0.35) return i;
+    }
+    const idx = pts2D.length;
+    pts2D.push([x, y]);
+    return idx;
+  };
+
+  for (const line of piece.internalLines || []) {
+    if (!line.points || line.points.length < 2) continue;
+    const segChains: number[][] = [];
+    for (let s = 0; s < line.points.length - 1; s++) {
+      const a = line.points[s];
+      const b = line.points[s + 1];
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      const segs = Math.max(2, Math.round(len / step));
+      const chain: number[] = [];
+      for (let k = 0; k <= segs; k++) {
+        const t = k / segs;
+        const px = a.x + (b.x - a.x) * t;
+        const py = a.y + (b.y - a.y) * t;
+        if (!pointInPoly(px, py, boundaryPts)) continue;
+        const vIdx = addOrReuseIntPt(px, py);
+        if (chain.length === 0 || chain[chain.length - 1] !== vIdx) {
+          chain.push(vIdx);
+        }
+      }
+      if (chain.length >= 2) {
+        segChains.push(chain);
+        intSegs2D.push([[a.x, a.y], [b.x, b.y]]);
+      } else {
+        segChains.push([]);
+      }
+    }
+    internalLineVerts[line.id] = segChains;
+  }
+
   // 2. Generate staggered hexagonal interior grid points inside the polygon
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const [x, y] of boundaryPts) {
@@ -456,7 +589,6 @@ export function triangulatePatternPiece2D(
     if (y > maxY) maxY = y;
   }
 
-  const pts2D: [number, number][] = [...boundaryPts];
   const minClear = step * 0.56;
   const rowStep = step * 0.866;
   let rowIdx = 0;
@@ -465,7 +597,7 @@ export function triangulatePatternPiece2D(
     rowIdx++;
     for (let x = minX + step * 0.5 + xOff; x < maxX - step * 0.4; x += step) {
       if (!pointInPoly(x, y, boundaryPts)) continue;
-      // Ensure not crowding any boundary edge
+      // Ensure not crowding any boundary edge or internal line segment
       let tooClose = false;
       for (let k = 0; k < boundaryPts.length; k++) {
         const a = boundaryPts[k];
@@ -473,6 +605,15 @@ export function triangulatePatternPiece2D(
         if (distToSeg(x, y, a[0], a[1], b[0], b[1]) < minClear) {
           tooClose = true;
           break;
+        }
+      }
+      if (!tooClose && intSegs2D.length > 0) {
+        for (let k = 0; k < intSegs2D.length; k++) {
+          const [a, b] = intSegs2D[k];
+          if (distToSeg(x, y, a[0], a[1], b[0], b[1]) < minClear * 0.85) {
+            tooClose = true;
+            break;
+          }
         }
       }
       if (!tooClose) pts2D.push([x, y]);
@@ -502,7 +643,7 @@ export function triangulatePatternPiece2D(
     kept.push(a, b, c);
   }
 
-  return { pts2D, indices: new Uint32Array(kept), edgeVerts };
+  return { pts2D, indices: new Uint32Array(kept), edgeVerts, internalLineVerts };
 }
 
 /**
@@ -513,14 +654,54 @@ export function triangulatePatternPiece2D(
 export function arrangePieceIn3D(
   piece: PatternPiece2D,
   pts2D: [number, number][],
-  lm: AvatarLandmarks
+  lm: AvatarLandmarks,
+  allPieces?: PatternPiece2D[]
 ): { positions3D: Float32Array; flipWinding: boolean } {
   const n = pts2D.length;
   const out = new Float32Array(n * 3);
   if (n === 0) return { positions3D: out, flipWinding: false };
 
+  // Host-aligned patch pocket arrangement: hover cleanly 2.2cm directly in front of the host's internal stitch line!
+  let targetPiece = piece;
+  let mappedPts = pts2D;
+  let extraOffZ = 0;
+
+  if (piece.hostPieceId && allPieces) {
+    const host = allPieces.find((p) => p.id === piece.hostPieceId);
+    if (host && host.points.length >= 3) {
+      let hMinX = Infinity, hMaxX = -Infinity, hMinY = Infinity, hMaxY = -Infinity;
+      for (const hp of host.points) {
+        if (hp.x < hMinX) hMinX = hp.x;
+        if (hp.x > hMaxX) hMaxX = hp.x;
+        if (hp.y < hMinY) hMinY = hp.y;
+        if (hp.y > hMaxY) hMaxY = hp.y;
+      }
+      const hostLine = host.internalLines?.find((l) => l.id === piece.hostInternalLineId);
+      if (hostLine && hostLine.points.length >= 2) {
+        let iMinX = Infinity, iMaxX = -Infinity, iMinY = Infinity;
+        for (const ip of hostLine.points) {
+          if (ip.x < iMinX) iMinX = ip.x;
+          if (ip.x > iMaxX) iMaxX = ip.x;
+          if (ip.y < iMinY) iMinY = ip.y;
+        }
+        let pMinX = Infinity, pMaxX = -Infinity, pMinY = Infinity;
+        for (const [x, y] of pts2D) {
+          if (x < pMinX) pMinX = x;
+          if (x > pMaxX) pMaxX = x;
+          if (y < pMinY) pMinY = y;
+        }
+        const iCx = 0.5 * (iMinX + iMaxX);
+        const pCx = 0.5 * (pMinX + pMaxX);
+        mappedPts = pts2D.map(([x, y]) => [x - pCx + iCx, y - pMinY + iMinY]);
+        targetPiece = host;
+        extraOffZ = Math.max(2.0, piece.offsetZ || 2.2);
+      }
+    }
+  }
+
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const [x, y] of pts2D) {
+  const refPts = targetPiece !== piece ? targetPiece.points.map((p) => [p.x, p.y] as [number, number]) : mappedPts;
+  for (const [x, y] of refPts) {
     if (x < minX) minX = x;
     if (x > maxX) maxX = x;
     if (y < minY) minY = y;
@@ -530,15 +711,15 @@ export function arrangePieceIn3D(
   const cy2 = minY; // Top of pattern piece anchors to top of zone (shoulder/waist)!
   const widthM = Math.max((maxX - minX) * 0.01, 0.05);
 
-  const offX = piece.offsetX * 0.01;
-  const offY = piece.offsetY * 0.01;
-  const offZ = piece.offsetZ * 0.01;
-  const curv = Math.max(0, Math.min(1, piece.wrapCurvature));
-  const rotRad = (piece.rotateY * Math.PI) / 180;
+  const offX = targetPiece.offsetX * 0.01;
+  const offY = targetPiece.offsetY * 0.01;
+  const offZ = (targetPiece.offsetZ + extraOffZ) * 0.01;
+  const curv = Math.max(0, Math.min(1, targetPiece.wrapCurvature));
+  const rotRad = (targetPiece.rotateY * Math.PI) / 180;
   const cosR = Math.cos(rotRad);
   const sinR = Math.sin(rotRad);
 
-  const zone = piece.arrangement;
+  const zone = targetPiece.arrangement;
 
   // Helper to project onto an arm axis (for sleeve pieces!)
   const projectSleeve = (
@@ -552,15 +733,12 @@ export function arrangePieceIn3D(
     const dz = ha[2] - sh[2];
     const armLen = Math.max(Math.hypot(dx, dy, dz), 0.35);
     const tx = dx / armLen, ty = dy / armLen, tz = dz / armLen; // along arm
-    // Side vector roughly +Z (front)
     let sx = 0, sy = 0, sz = 1;
-    // Perpendicular radial up/down around arm
     let ux = ty * sz - tz * sy;
     let uy = tz * sx - tx * sz;
     let uz = tx * sy - ty * sx;
     const ul = Math.max(Math.hypot(ux, uy, uz), 1e-5);
     ux /= ul; uy /= ul; uz /= ul;
-    // Re-orthogonalize front vector
     sx = uy * tz - uz * ty;
     sy = uz * tx - ux * tz;
     sz = ux * ty - uy * tx;
@@ -572,8 +750,8 @@ export function arrangePieceIn3D(
     const zSign = isFront ? 1 : -1;
 
     for (let i = 0; i < n; i++) {
-      const lx = (pts2D[i][0] - cx2) * 0.01; // wraps around arm
-      const ly = (pts2D[i][1] - cy2) * 0.01; // down along arm from shoulder
+      const lx = (mappedPts[i][0] - cx2) * 0.01;
+      const ly = (mappedPts[i][1] - cy2) * 0.01;
       const frac = ly / armLen;
       let ax: number, ay: number, az: number;
       if (frac < 0.5) {
@@ -664,13 +842,12 @@ export function arrangePieceIn3D(
   }
 
   for (let i = 0; i < n; i++) {
-    const lx = (pts2D[i][0] - cx2) * 0.01; // meters horizontal
-    const ly = (pts2D[i][1] - cy2) * 0.01; // meters down from top of piece
+    const lx = (mappedPts[i][0] - cx2) * 0.01;
+    const ly = (mappedPts[i][1] - cy2) * 0.01;
 
     let px: number;
     let pz: number;
     if (curv > 0.02) {
-      // Gently bend panel around an elliptical cylinder of radius (baseRadX, baseRadZ)
       const wrapR = Math.max(baseRadX, widthM / (Math.PI * 0.92));
       const theta = (lx / wrapR) * curv;
       const flatX = lx * (1 - curv);
@@ -688,7 +865,6 @@ export function arrangePieceIn3D(
       px = -px;
     }
 
-    // Optional Y rotation
     const rx = px * cosR + pz * sinR;
     const rz = -px * sinR + pz * cosR;
 
@@ -701,8 +877,8 @@ export function arrangePieceIn3D(
 }
 
 /**
- * Compile an entire 2D Pattern Project (multiple pieces + edge-to-edge seams + pins)
- * into a ready-to-simulate 3D XPBD Cloth Sim mesh with UV atlas packing!
+ * Compile an entire 2D Pattern Project (multiple pieces + edge-to-edge seams + internal lines + elastic + buttons)
+ * into a ready-to-simulate 3D XPBD Cloth Sim mesh with UV atlas packing and guaranteed outward normals!
  */
 export function buildClothSimDataFromProject(
   project: ClothPatternProject,
@@ -722,16 +898,60 @@ export function buildClothSimDataFromProject(
     }
   }
   const bSpan = Math.max(bMaxX - bMinX, bMaxY - bMinY, 40);
+  const uvBounds = { minX: bMinX, minY: bMinY, span: bSpan };
 
   let totalVerts = 0;
   let totalTris = 0;
 
   for (const piece of project.pieces) {
-    const { pts2D, indices, edgeVerts } = triangulatePatternPiece2D(piece, spacingCm);
-    const { positions3D, flipWinding } = arrangePieceIn3D(piece, pts2D, lm);
+    const { pts2D, indices, edgeVerts, internalLineVerts } = triangulatePatternPiece2D(piece, spacingCm);
+    const { positions3D } = arrangePieceIn3D(piece, pts2D, lm, project.pieces);
+
+    // Guarantee exact outward-facing geometric winding in 3D (critical for 3D buttons, normal maps & hem rims!)
+    const hostPiece = piece.hostPieceId ? project.pieces.find((hp) => hp.id === piece.hostPieceId) : undefined;
+    const effZone = hostPiece ? hostPiece.arrangement : piece.arrangement;
+    let avgNx = 0, avgNy = 0, avgNz = 0;
+    let cenX = 0, cenZ = 0;
+    const nPts = pts2D.length;
+    if (nPts > 0) {
+      for (let i = 0; i < nPts; i++) {
+        cenX += positions3D[i * 3];
+        cenZ += positions3D[i * 3 + 2];
+      }
+      cenX /= nPts;
+      cenZ /= nPts;
+    }
+    for (let t = 0; t < indices.length; t += 3) {
+      const i0 = indices[t] * 3;
+      const i1 = indices[t + 1] * 3;
+      const i2 = indices[t + 2] * 3;
+      const ax = positions3D[i1] - positions3D[i0];
+      const ay = positions3D[i1 + 1] - positions3D[i0 + 1];
+      const az = positions3D[i1 + 2] - positions3D[i0 + 2];
+      const bx = positions3D[i2] - positions3D[i0];
+      const by = positions3D[i2 + 1] - positions3D[i0 + 1];
+      const bz = positions3D[i2 + 2] - positions3D[i0 + 2];
+      avgNx += ay * bz - az * by;
+      avgNy += az * bx - ax * bz;
+      avgNz += ax * by - ay * bx;
+    }
+    let outX = 0, outY = 0, outZ = 1;
+    if (effZone.includes('back')) {
+      outZ = -1;
+    } else if (effZone === 'custom') {
+      const dz = cenZ - lm.centerZ;
+      const rl = Math.hypot(cenX, dz);
+      if (rl > 1e-4) {
+        outX = cenX / rl;
+        outZ = dz / rl;
+      }
+    }
+    const dot = avgNx * outX + avgNy * outY + avgNz * outZ;
+    const shouldFlip = piece.flipNormal ? dot > 0 : dot < 0;
+
     const finalIdx = new Uint32Array(indices.length);
     for (let t = 0; t < indices.length; t += 3) {
-      if (flipWinding) {
+      if (shouldFlip) {
         finalIdx[t] = indices[t];
         finalIdx[t + 1] = indices[t + 2];
         finalIdx[t + 2] = indices[t + 1];
@@ -755,6 +975,7 @@ export function buildClothSimDataFromProject(
       uvs,
       indices: finalIdx,
       edgeVerts,
+      internalLineVerts,
       globalOffset: totalVerts,
     });
     totalVerts += pts2D.length;
@@ -766,16 +987,31 @@ export function buildClothSimDataFromProject(
   const uvs = new Float32Array(totalVerts * 2);
   const indices = new Uint32Array(totalTris * 3);
   const pieceIdsPerVert: string[] = new Array(totalVerts);
+  const vertThicknessM = new Float32Array(totalVerts);
+  const vertIsPatch = new Uint8Array(totalVerts);
 
   const structEdgeList: number[] = [];
   const structRestList: number[] = [];
+  const elasticStructIdxList: number[] = [];
+  const elasticInitLenList: number[] = [];
+  const elasticTargetLenList: number[] = [];
   const bendEdgeList: number[] = [];
   const bendRestList: number[] = [];
+  const foldBendIdxList: number[] = [];
   const pinIdxList: number[] = [];
   const pinTargetList: number[] = [];
   const pinStrengthList: number[] = [];
+  const pinIsElasticList: number[] = [];
+  const boundaryEdgeList: number[] = [];
 
   const shrink = Math.max(0.85, Math.min(1.15, project.shrinkage || 1.0));
+
+  // Track which outer edges belong to seams so we only build live 3D thickness rims on raw/unsewn open hems!
+  const sewnOuterEdges = new Set<string>();
+  for (const s of project.seams) {
+    if (!s.internalLineA) sewnOuterEdges.add(`${s.pieceA}:${s.edgeA}`);
+    if (!s.internalLineB) sewnOuterEdges.add(`${s.pieceB}:${s.edgeB}`);
+  }
 
   let triCursor = 0;
   const pieceMap = new Map<string, { piece: PatternPiece2D; tri: TriangulatedPiece }>();
@@ -785,12 +1021,45 @@ export function buildClothSimDataFromProject(
     const tp = triPieces[pi];
     pieceMap.set(piece.id, { piece, tri: tp });
     const off = tp.globalOffset;
+    const thickM = Math.max(0.0005, Math.min(0.007, (piece.thicknessMm ?? 2.5) * 0.001));
+    const isPatch = piece.hostPieceId ? 1 : 0;
 
     positions.set(tp.positions3D, off * 3);
     restPositions.set(tp.positions3D, off * 3);
     uvs.set(tp.uvs, off * 2);
     for (let i = 0; i < tp.pts2D.length; i++) {
       pieceIdsPerVert[off + i] = piece.id;
+      vertThicknessM[off + i] = thickM;
+      vertIsPatch[off + i] = isPatch;
+    }
+
+    // Build lookup of undirected local edge keys belonging to Elastic edges
+    const elasticRatioMap = new Map<string, number>();
+    const elasticVertSet = new Set<number>();
+    if (piece.elasticEdges) {
+      for (const [eStr, eSpec] of Object.entries(piece.elasticEdges)) {
+        const eIdx = Number(eStr);
+        const chain = tp.edgeVerts[eIdx];
+        if (!chain || !eSpec) continue;
+        const ratio = Math.max(0.4, Math.min(1.25, eSpec.ratio));
+        for (let k = 0; k < chain.length - 1; k++) {
+          const u = chain[k];
+          const v = chain[k + 1];
+          elasticVertSet.add(u);
+          elasticVertSet.add(v);
+          const a = u < v ? u : v;
+          const b = u < v ? v : u;
+          elasticRatioMap.set(`${a}_${b}`, ratio);
+        }
+      }
+    }
+
+    // Collect fold internal line vertex sets so bend constraints crossing them hold crisp creases
+    const foldVertSet = new Set<number>();
+    for (const line of piece.internalLines || []) {
+      if (line.kind !== 'fold') continue;
+      const segs = tp.internalLineVerts[line.id] || [];
+      for (const ch of segs) for (const v of ch) foldVertSet.add(v);
     }
 
     // Build structural edges (rest length measured from TRUE 2D PATTERN cm * 0.01 * shrink!)
@@ -817,22 +1086,46 @@ export function buildClothSimDataFromProject(
         const key = `${a}_${b}`;
         if (!seenStruct.has(key)) {
           seenStruct.add(key);
-          const d2d = Math.hypot(tp.pts2D[b][0] - tp.pts2D[a][0], tp.pts2D[b][1] - tp.pts2D[a][1]) * 0.01 * shrink;
+          const d2d = Math.max(
+            0.004,
+            Math.hypot(tp.pts2D[b][0] - tp.pts2D[a][0], tp.pts2D[b][1] - tp.pts2D[a][1]) * 0.01 * shrink
+          );
+          const sIdx = structRestList.length;
           structEdgeList.push(a + off, b + off);
-          structRestList.push(Math.max(d2d, 0.004));
+          structRestList.push(d2d);
+          const elRatio = elasticRatioMap.get(key);
+          if (elRatio !== undefined) {
+            elasticStructIdxList.push(sIdx);
+            elasticInitLenList.push(d2d);
+            elasticTargetLenList.push(Math.max(0.003, d2d * elRatio));
+          }
         }
         const prevOpp = edgeToOppVert.get(key);
         if (prevOpp !== undefined && prevOpp !== opp) {
           const d2d = Math.hypot(tp.pts2D[opp][0] - tp.pts2D[prevOpp][0], tp.pts2D[opp][1] - tp.pts2D[prevOpp][1]) * 0.01 * shrink;
+          const bIdx = bendRestList.length;
           bendEdgeList.push(prevOpp + off, opp + off);
           bendRestList.push(Math.max(d2d, 0.006));
+          if (foldVertSet.has(a) && foldVertSet.has(b)) {
+            foldBendIdxList.push(bIdx);
+          }
         } else {
           edgeToOppVert.set(key, opp);
         }
       }
     }
 
-    // Collect pinned/tacked edges
+    // Collect unsewn boundary edge segments for live 3D edge thickness rim rendering
+    for (let eIdx = 0; eIdx < tp.edgeVerts.length; eIdx++) {
+      if (sewnOuterEdges.has(`${piece.id}:${eIdx}`)) continue;
+      const chain = tp.edgeVerts[eIdx];
+      if (!chain) continue;
+      for (let k = 0; k < chain.length - 1; k++) {
+        boundaryEdgeList.push(chain[k] + off, chain[k + 1] + off);
+      }
+    }
+
+    // Collect pinned/tacked edges (mark whether pin sits on an elastic waistband/cuff!)
     const pinnedSet = new Set<number>();
     for (const eIdx of piece.pinnedEdges) {
       const chain = tp.edgeVerts[eIdx];
@@ -844,21 +1137,28 @@ export function buildClothSimDataFromProject(
         pinIdxList.push(gv);
         pinTargetList.push(positions[gv * 3], positions[gv * 3 + 1], positions[gv * 3 + 2]);
         pinStrengthList.push(0.85);
+        pinIsElasticList.push(elasticVertSet.has(lv) ? 1 : 0);
       }
     }
   }
 
-  // Build Edge-to-Edge Seam-Sewing Pairs (supports unequal edge lengths -> real gathering/pleats!)
+  // Build Edge-to-Edge & Edge-to-InternalLine Seam-Sewing Pairs (supports unequal edge lengths -> gathering/pleats!)
   const seamPairsList: number[] = [];
+  const seamIsPatchList: number[] = [];
   const seamColors: string[] = [];
   for (const seam of project.seams) {
     const entryA = pieceMap.get(seam.pieceA);
     const entryB = pieceMap.get(seam.pieceB);
     if (!entryA || !entryB) continue;
-    const chainA = entryA.tri.edgeVerts[seam.edgeA];
-    const chainB = entryB.tri.edgeVerts[seam.edgeB];
+    const chainA = seam.internalLineA
+      ? entryA.tri.internalLineVerts[seam.internalLineA]?.[seam.edgeA]
+      : entryA.tri.edgeVerts[seam.edgeA];
+    const chainB = seam.internalLineB
+      ? entryB.tri.internalLineVerts[seam.internalLineB]?.[seam.edgeB]
+      : entryB.tri.edgeVerts[seam.edgeB];
     if (!chainA || !chainB || chainA.length < 2 || chainB.length < 2) continue;
 
+    const isPatchSeam = seam.internalLineA || seam.internalLineB ? 1 : 0;
     const steps = Math.max(chainA.length, chainB.length);
     for (let s = 0; s < steps; s++) {
       const t = s / Math.max(steps - 1, 1);
@@ -869,27 +1169,101 @@ export function buildClothSimDataFromProject(
       const gb = chainB[idxB] + entryB.tri.globalOffset;
       if (ga !== gb) {
         seamPairsList.push(ga, gb);
+        seamIsPatchList.push(isPatchSeam);
         seamColors.push(seam.color);
       }
     }
   }
 
+  // Bind 2D Buttons to exact cloth triangles using barycentric weights so they follow 3D drapes rigidly!
+  const buttons: BoundButton3D[] = [];
+  for (const btn of project.buttons || []) {
+    const entry = pieceMap.get(btn.pieceId);
+    if (!entry || entry.tri.indices.length < 3) continue;
+    const { tri, piece } = entry;
+    const off = tri.globalOffset;
+    const pts = tri.pts2D;
+    const tris = tri.indices;
+
+    let bestT = 0;
+    let bestDist = Infinity;
+    let bw0 = 1, bw1 = 0, bw2 = 0;
+    let foundInside = false;
+
+    for (let t = 0; t < tris.length; t += 3) {
+      const i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
+      const x0 = pts[i0][0], y0 = pts[i0][1];
+      const x1 = pts[i1][0], y1 = pts[i1][1];
+      const x2 = pts[i2][0], y2 = pts[i2][1];
+      const denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+      if (Math.abs(denom) < 1e-6) continue;
+      const u = ((y1 - y2) * (btn.x - x2) + (x2 - x1) * (btn.y - y2)) / denom;
+      const v = ((y2 - y0) * (btn.x - x2) + (x0 - x2) * (btn.y - y2)) / denom;
+      const w = 1 - u - v;
+      if (u >= -0.02 && v >= -0.02 && w >= -0.02) {
+        bestT = t;
+        bw0 = Math.max(0, u);
+        bw1 = Math.max(0, v);
+        bw2 = Math.max(0, w);
+        const s = bw0 + bw1 + bw2;
+        bw0 /= s; bw1 /= s; bw2 /= s;
+        foundInside = true;
+        break;
+      }
+      const cx = (x0 + x1 + x2) / 3;
+      const cy = (y0 + y1 + y2) / 3;
+      const d = (cx - btn.x) * (cx - btn.x) + (cy - btn.y) * (cy - btn.y);
+      if (d < bestDist) {
+        bestDist = d;
+        bestT = t;
+        bw0 = 1 / 3; bw1 = 1 / 3; bw2 = 1 / 3;
+      }
+    }
+
+    if (foundInside || bestDist < Infinity) {
+      buttons.push({
+        id: btn.id,
+        v0: tris[bestT] + off,
+        v1: tris[bestT + 1] + off,
+        v2: tris[bestT + 2] + off,
+        w0: bw0,
+        w1: bw1,
+        w2: bw2,
+        radiusM: Math.max(0.004, Math.min(0.024, (btn.radiusMm || 8) * 0.001)),
+        style: btn.style,
+        color: btn.color,
+        thicknessM: Math.max(0.0005, (piece.thicknessMm ?? 2.5) * 0.001),
+      });
+    }
+  }
+
   return {
     pieces: triPieces,
+    uvBounds,
     positions,
     restPositions,
     uvs,
     indices,
     pieceIdsPerVert,
+    vertThicknessM,
+    vertIsPatch,
     structEdges: new Int32Array(structEdgeList),
     structRest: new Float32Array(structRestList),
+    elasticStructIdx: new Int32Array(elasticStructIdxList),
+    elasticInitLen: new Float32Array(elasticInitLenList),
+    elasticTargetLen: new Float32Array(elasticTargetLenList),
     bendEdges: new Int32Array(bendEdgeList),
     bendRest: new Float32Array(bendRestList),
+    foldBendIndices: new Int32Array(foldBendIdxList),
     seamPairs: new Int32Array(seamPairsList),
+    seamIsPatch: new Uint8Array(seamIsPatchList),
     seamColors,
     pinIndices: new Int32Array(pinIdxList),
     pinTargets: new Float32Array(pinTargetList),
     pinStrengths: new Float32Array(pinStrengthList),
+    pinIsElastic: new Uint8Array(pinIsElasticList),
+    boundaryEdges: new Int32Array(boundaryEdgeList),
+    buttons,
   };
 }
 
@@ -911,6 +1285,7 @@ export function createStarterPatternProject(
       bendMultiplier: 1.0,
       pieces: [],
       seams: [],
+      buttons: [],
     };
   }
 
@@ -930,6 +1305,7 @@ export function createStarterPatternProject(
           id: 'apron_front',
           name: 'Apron Front Bib & Skirt',
           color: '#d97724',
+          thicknessMm: 3.5,
           points: [
             { id: 'p0', x: 24, y: 12 },
             { id: 'p1', x: 46, y: 12 }, // Edge 0: Top bib (pinned)
@@ -947,9 +1323,63 @@ export function createStarterPatternProject(
           offsetZ: 2.5,
           wrapCurvature: 0.65,
           rotateY: 0,
+          internalLines: [
+            {
+              id: 'apron_pocket_line',
+              name: 'Pocket Stitch Line',
+              kind: 'stitch',
+              points: [
+                { x: 43, y: 52 },
+                { x: 43, y: 67 },
+                { x: 27, y: 67 },
+                { x: 27, y: 52 },
+              ],
+            },
+          ],
+          edgeTrims: {
+            4: {
+              binding: { color: '#7c2d12', widthMm: 12, accentStripe: true },
+              topstitch: { style: 'double', color: '#fef3c7', offsetMm: 5, spi: 8 },
+            },
+          },
+        },
+        {
+          id: 'apron_pocket',
+          name: 'Front Patch Pocket',
+          color: '#b45309',
+          thicknessMm: 3.5,
+          hostPieceId: 'apron_front',
+          hostInternalLineId: 'apron_pocket_line',
+          points: [
+            { id: 'pk0', x: 78, y: 46 }, // Edge 0: Open top lip
+            { id: 'pk1', x: 94, y: 46 }, // Edge 1: Right side
+            { id: 'pk2', x: 94, y: 61 }, // Edge 2: Bottom
+            { id: 'pk3', x: 78, y: 61 }, // Edge 3: Left side
+          ],
+          pinnedEdges: [],
+          arrangement: 'front_torso',
+          offsetX: 0,
+          offsetY: 0,
+          offsetZ: 2.2,
+          wrapCurvature: 0.65,
+          rotateY: 0,
+          edgeTrims: {
+            0: { topstitch: { style: 'double', color: '#fef3c7', offsetMm: 4, spi: 9 } },
+            1: { topstitch: { style: 'double', color: '#fef3c7', offsetMm: 3, spi: 9 } },
+            2: { topstitch: { style: 'double', color: '#fef3c7', offsetMm: 3, spi: 9 } },
+            3: { topstitch: { style: 'double', color: '#fef3c7', offsetMm: 3, spi: 9 } },
+          },
         },
       ],
-      seams: [],
+      seams: [
+        { id: 'pk_s0', pieceA: 'apron_pocket', edgeA: 1, pieceB: 'apron_front', edgeB: 0, internalLineB: 'apron_pocket_line', reversed: false, color: '#22d3ee' },
+        { id: 'pk_s1', pieceA: 'apron_pocket', edgeA: 2, pieceB: 'apron_front', edgeB: 1, internalLineB: 'apron_pocket_line', reversed: false, color: '#22d3ee' },
+        { id: 'pk_s2', pieceA: 'apron_pocket', edgeA: 3, pieceB: 'apron_front', edgeB: 2, internalLineB: 'apron_pocket_line', reversed: false, color: '#22d3ee' },
+      ],
+      buttons: [
+        { id: 'rv_l', pieceId: 'apron_pocket', x: 80, y: 48, radiusMm: 4.5, style: 'brass', color: '#d4a338' },
+        { id: 'rv_r', pieceId: 'apron_pocket', x: 92, y: 48, radiusMm: 4.5, style: 'brass', color: '#d4a338' },
+      ],
     };
   }
 
@@ -969,13 +1399,21 @@ export function createStarterPatternProject(
           id: 'skirt_front',
           name: 'Front Skirt Panel',
           color: '#a3162b',
+          thicknessMm: 1.8,
           points: [
-            { id: 'f0', x: 16, y: 14 }, // Edge 0: Waist (pinned)
+            { id: 'f0', x: 16, y: 14 }, // Edge 0: Elastic Waist (pinned)
             { id: 'f1', x: 52, y: 14 },
             { id: 'f2', x: 68, y: 86 }, // Edge 1: Right side seam
             { id: 'f3', x: 0, y: 86 }, // Edge 2: Bottom hem
           ],
           pinnedEdges: [0],
+          elasticEdges: { 0: { ratio: 0.72, strength: 0.85 } },
+          edgeTrims: {
+            2: {
+              binding: { color: '#f2c94c', widthMm: 18, accentStripe: true },
+              topstitch: { style: 'single', color: '#fef08a', offsetMm: 14, spi: 10 },
+            },
+          },
           arrangement: 'front_skirt',
           offsetX: 0,
           offsetY: 0,
@@ -987,13 +1425,21 @@ export function createStarterPatternProject(
           id: 'skirt_back',
           name: 'Back Skirt Panel',
           color: '#be185d',
+          thicknessMm: 1.8,
           points: [
-            { id: 'b0', x: 90, y: 14 }, // Edge 0: Waist (pinned)
+            { id: 'b0', x: 90, y: 14 }, // Edge 0: Elastic Waist (pinned)
             { id: 'b1', x: 126, y: 14 },
             { id: 'b2', x: 142, y: 86 }, // Edge 1: Side seam
             { id: 'b3', x: 74, y: 86 }, // Edge 2: Bottom hem
           ],
           pinnedEdges: [0],
+          elasticEdges: { 0: { ratio: 0.72, strength: 0.85 } },
+          edgeTrims: {
+            2: {
+              binding: { color: '#f2c94c', widthMm: 18, accentStripe: true },
+              topstitch: { style: 'single', color: '#fef08a', offsetMm: 14, spi: 10 },
+            },
+          },
           arrangement: 'back_skirt',
           offsetX: 0,
           offsetY: 0,
@@ -1006,6 +1452,7 @@ export function createStarterPatternProject(
         { id: 's1', pieceA: 'skirt_front', edgeA: 1, pieceB: 'skirt_back', edgeB: 3, reversed: true, color: '#38bdf8' },
         { id: 's2', pieceA: 'skirt_front', edgeA: 3, pieceB: 'skirt_back', edgeB: 1, reversed: true, color: '#f59e0b' },
       ],
+      buttons: [],
     };
   }
 
@@ -1025,6 +1472,7 @@ export function createStarterPatternProject(
           id: 'shawl_main',
           name: 'Back Cape / Shawl',
           color: '#0f766e',
+          thicknessMm: 1.2,
           points: [
             { id: 'c0', x: 18, y: 12 }, // Edge 0: Neck collar (pinned)
             { id: 'c1', x: 58, y: 12 },
@@ -1033,6 +1481,10 @@ export function createStarterPatternProject(
             { id: 'c4', x: -2, y: 78 }, // Left sweep
           ],
           pinnedEdges: [0],
+          edgeTrims: {
+            2: { binding: { color: '#f2c94c', widthMm: 14, accentStripe: true } },
+            3: { binding: { color: '#f2c94c', widthMm: 14, accentStripe: true } },
+          },
           arrangement: 'back_torso',
           offsetX: 0,
           offsetY: 1.5,
@@ -1042,6 +1494,7 @@ export function createStarterPatternProject(
         },
       ],
       seams: [],
+      buttons: [],
     };
   }
 
@@ -1052,14 +1505,12 @@ export function createStarterPatternProject(
   const halfW = isKurta ? 24 : 22.5;
   const hemHalfW = isKurta ? 27.5 : 22.5;
 
-  // Front piece centered around x = 35
   const fx = 35;
-  // Back piece centered around x = 105
   const bx = 105;
 
   const frontPoints: PatternPoint2D[] = [
     { id: 'f_sh_r', x: fx - 18.5, y: 13.5 }, // 0 -> 1: Right shoulder slope
-    { id: 'f_nk_r', x: fx - 6.6, y: 10, cx: fx, cy: isKurta ? 18 : 19 }, // 1 -> 2: Curved Front Neckline (13.2cm tailored collar!)
+    { id: 'f_nk_r', x: fx - 6.6, y: 10, cx: fx, cy: isKurta ? 18 : 19 }, // 1 -> 2: Curved Front Neckline
     { id: 'f_nk_l', x: fx + 6.6, y: 10 }, // 2 -> 3: Left shoulder slope
     { id: 'f_sh_l', x: fx + 18.5, y: 13.5, cx: fx + 19.5, cy: 25 }, // 3 -> 4: Left Armhole curve
     { id: 'f_arm_l', x: fx + halfW, y: 33 }, // 4 -> 5: Left Side Seam
@@ -1083,13 +1534,13 @@ export function createStarterPatternProject(
     { id: 'b_arm_r', x: bx - halfW, y: 33, cx: bx - 19.5, cy: 25 },
   ];
 
-  // Edge indices differ slightly between 8-point T-shirt and 10-point Kurta (with side slits)
   const rightSideEdge = isKurta ? 8 : 6;
+  const hemEdge = isKurta ? 6 : 5;
+  const armRightEdge = isKurta ? 9 : 7;
+
   const seams: SeamLink[] = [
-    // Shoulder seams (Front Right <-> Back Left because Back is mirrored in 3D!)
     { id: 'seam_sh1', pieceA: 'front', edgeA: 0, pieceB: 'back', edgeB: 2, reversed: true, color: '#38bdf8' },
     { id: 'seam_sh2', pieceA: 'front', edgeA: 2, pieceB: 'back', edgeB: 0, reversed: true, color: '#38bdf8' },
-    // Side seams (Front Left <-> Back Right, Front Right <-> Back Left)
     { id: 'seam_side1', pieceA: 'front', edgeA: 4, pieceB: 'back', edgeB: rightSideEdge, reversed: true, color: '#f59e0b' },
     { id: 'seam_side2', pieceA: 'front', edgeA: rightSideEdge, pieceB: 'back', edgeB: 4, reversed: true, color: '#22c55e' },
   ];
@@ -1109,6 +1560,7 @@ export function createStarterPatternProject(
         id: 'front',
         name: 'Front Torso Panel',
         color: isKurta ? '#d97724' : '#3b82f6',
+        thicknessMm: isKurta ? 2.2 : 1.8,
         points: frontPoints,
         pinnedEdges: [],
         arrangement: 'front_torso',
@@ -1117,11 +1569,42 @@ export function createStarterPatternProject(
         offsetZ: 2.2,
         wrapCurvature: 0.44,
         rotateY: 0,
+        edgeTrims: isKurta
+          ? {
+              1: {
+                binding: { color: '#f2c94c', widthMm: 10, accentStripe: true },
+                topstitch: { style: 'single', color: '#fef08a', offsetMm: 12, spi: 11 },
+              },
+              3: { topstitch: { style: 'single', color: '#fde68a', offsetMm: 6, spi: 10 } },
+              [hemEdge]: {
+                binding: { color: '#f2c94c', widthMm: 12, accentStripe: true },
+                topstitch: { style: 'double', color: '#fef08a', offsetMm: 10, spi: 10 },
+              },
+              [armRightEdge]: { topstitch: { style: 'single', color: '#fde68a', offsetMm: 6, spi: 10 } },
+            }
+          : {
+              [hemEdge]: { topstitch: { style: 'double', color: '#dbeafe', offsetMm: 8, spi: 11 } },
+            },
+        internalLines: isKurta
+          ? [
+              {
+                id: 'kurta_placket',
+                name: 'Front Placket Line',
+                kind: 'stitch',
+                points: [
+                  { x: fx, y: 15.5 },
+                  { x: fx, y: 37 },
+                ],
+                topstitch: { style: 'double', color: '#fef08a', offsetMm: 4, spi: 10 },
+              },
+            ]
+          : undefined,
       },
       {
         id: 'back',
         name: 'Back Torso Panel',
         color: isKurta ? '#b45309' : '#2563eb',
+        thicknessMm: isKurta ? 2.2 : 1.8,
         points: backPoints,
         pinnedEdges: [],
         arrangement: 'back_torso',
@@ -1130,8 +1613,21 @@ export function createStarterPatternProject(
         offsetZ: 2.2,
         wrapCurvature: 0.44,
         rotateY: 0,
+        edgeTrims: isKurta
+          ? {
+              1: { binding: { color: '#f2c94c', widthMm: 10, accentStripe: true } },
+              [hemEdge]: { binding: { color: '#f2c94c', widthMm: 12, accentStripe: true } },
+            }
+          : undefined,
       },
     ],
     seams,
+    buttons: isKurta
+      ? [
+          { id: 'kb_1', pieceId: 'front', x: fx, y: 21, radiusMm: 7.5, style: 'brass', color: '#d4a338' },
+          { id: 'kb_2', pieceId: 'front', x: fx, y: 27, radiusMm: 7.5, style: 'brass', color: '#d4a338' },
+          { id: 'kb_3', pieceId: 'front', x: fx, y: 33, radiusMm: 7.5, style: 'brass', color: '#d4a338' },
+        ]
+      : [],
   };
 }
