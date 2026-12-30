@@ -297,8 +297,101 @@ def test_rig_modes_lods_and_batch():
     print("  [OK] LODs + Modular/Baked + Crowd Batch verified!")
 
 
+def test_v3_physics_sewing_modular_hair_sockets_and_libraries():
+    from manas_engine.schema import SavedHairstyleItem, SavedWardrobeItem
+    from manas_engine.server import (
+        delete_hairstyle_item,
+        delete_wardrobe_item,
+        list_saved_hairstyles,
+        list_saved_wardrobe,
+        save_hairstyle_item,
+        save_wardrobe_item,
+        wardrobe_uv_guides,
+    )
+
+    assets = load_assets()
+    # 1. Verify UV pattern guides endpoint
+    guides = wardrobe_uv_guides(slot="top", style="sewn_kurta")
+    assert len(guides["guides"]) >= 4, "Expected Front/Back/Sleeve UV pattern panels"
+
+    # 2. Physics-based cloth sewing (XPBD) + UV paint overlay + Modular Hair + Sockets + Expressions
+    spec = CharacterSpec(name="ChaiWala_V3")
+    spec.clothing.top = "sewn_kurta"
+    spec.clothing.top_textile.fabric_preset = "silk"
+    spec.clothing.top_textile.uv_paint_b64 = _make_test_png_b64((240, 190, 45))
+    spec.clothing.top_textile.uv_offset_x = 0.1
+    spec.clothing.top_textile.uv_rotation_deg = 15.0
+    spec.clothing.bottom = "sewn_trousers"
+    spec.clothing.drape = "sewn_apron_over"
+    spec.clothing.cloth_sim_steps = 28
+
+    spec.hair.style = "medium_bob"
+    spec.hair.bangs_style = "curtain"
+    spec.hair.back_style = "low_bun"
+    spec.hair.accessory = "gajra"
+    spec.hair.crown_lift = 0.2
+    spec.hair.wave_amplitude = 0.45
+    spec.hair.ombre_blend = 0.55
+    spec.hair.highlight_blend = 0.35
+    spec.hair.graying = 0.2
+    spec.hair.graying_pattern = "temples"
+
+    asm = assemble_character(spec, assets=assets, for_preview=True)
+    doc = _assert_valid_glb(export_glb_bytes(asm))
+
+    # SACRED CHECK: 53 core humanoid bones unchanged at indices 0..52 + 4 leaf Prop Sockets appended after!
+    bone_names = [getattr(b, "export_name", getattr(b, "canon_name", "")) for b in asm.bones]
+    assert bone_names[0] == "Root" and bone_names[1] == "Hips", f"Core bones 0..1 must remain Root, Hips! Got {bone_names[:2]}"
+    assert "LeftHand" in bone_names[:53] and "RightHand" in bone_names[:53]
+    node_names = [n.name for n in doc.nodes if n.name]
+    for sock in ("Socket_Hand_R", "Socket_Hand_L", "Socket_Head", "Socket_Back"):
+        assert sock in node_names, f"Missing prop socket {sock}"
+        assert bone_names.index(sock) >= 53, f"Socket {sock} must NOT displace core bones 0..52!"
+
+    # Verify expressive talking/yelling/blink BlendShapes exist on preview & export meshes
+    bs_names = set()
+    for m in doc.meshes:
+        if m.extras and "targetNames" in m.extras:
+            bs_names.update(m.extras["targetNames"])
+    for expr in ("Mouth_Open", "Mouth_Oh", "Angry_Brows", "Blink", "Smile", "Frown"):
+        assert expr in bs_names, f"Missing facial BlendShape {expr} in GLB!"
+
+    # Verify sewn meshes have valid smooth skin weights (rows sum to ~1.0)
+    sewn_parts = [p for p in asm.parts if p.name.startswith("Sewn_")]
+    assert len(sewn_parts) >= 3, f"Expected >= 3 physics-sewn garment meshes, got {[p.name for p in sewn_parts]}"
+    for sp in sewn_parts:
+        wsum = sp.weights.sum(axis=1)
+        assert np.allclose(wsum, 1.0, atol=1e-2), f"Invalid k-NN weight normalization on {sp.name}"
+
+    # Verify additional sewn styles (hoodie, skirt, dhoti wrap, dupatta)
+    spec2 = CharacterSpec(name="SewnVariety_V3")
+    spec2.clothing.top = "sewn_hoodie"
+    spec2.clothing.bottom = "sewn_skirt"
+    spec2.clothing.drape = "sewn_dupatta"
+    spec2.clothing.cloth_sim_steps = 20
+    _assert_valid_glb(export_glb_bytes(assemble_character(spec2, assets=assets, for_preview=True)))
+
+    # 3. Persistent Saved Wardrobe Library + Saved Hair Library + Batch Crowd saved_library
+    w_item = SavedWardrobeItem(name="Test_ChaiWala_Outfit", slot="full_outfit", clothing=spec.clothing)
+    h_item = SavedHairstyleItem(name="Test_Festive_Gajra", hair=spec.hair)
+    assert save_wardrobe_item(w_item)["saved"] is True
+    assert save_hairstyle_item(h_item)["saved"] is True
+    assert any(i["name"] == "Test_ChaiWala_Outfit" for i in list_saved_wardrobe()["items"])
+    assert any(i["name"] == "Test_Festive_Gajra" for i in list_saved_hairstyles()["items"])
+
+    with tempfile.TemporaryDirectory() as tmp:
+        batch = BatchSpec(count=2, base_seed=303, style_mode="stylized_lowpoly", wardrobe_theme="saved_library")
+        batch.export.animation_export_mode = "separate_library"
+        res = generate_batch_crowd(batch, pathlib.Path(tmp))
+        assert res["count"] == 2
+
+    assert delete_wardrobe_item("Test_ChaiWala_Outfit")["deleted"] is True
+    assert delete_hairstyle_item("Test_Festive_Gajra")["deleted"] is True
+    print("  [OK] Manas v3.0 Physics Sewing + Modular Hair + 4 Prop Sockets + 6 Facial Visemes + Wardrobe/Hair Libraries verified!")
+
+
 if __name__ == "__main__":
-    print("Running Manas v4 Engine Verification Suite...")
+    print("Running Manas v5 Engine Verification Suite...")
     test_mhclo_library_and_footwear()
     test_sculpted_cc0_hairstyles()
     test_face_photo_and_universal_texture_slots()
@@ -307,4 +400,5 @@ if __name__ == "__main__":
     test_all_presets_and_straight_hems()
     test_animation_library_api_and_reusability()
     test_rig_modes_lods_and_batch()
-    print("ALL V4 ENGINE TESTS PASSED!")
+    test_v3_physics_sewing_modular_hair_sockets_and_libraries()
+    print("ALL V5 ENGINE TESTS PASSED!")

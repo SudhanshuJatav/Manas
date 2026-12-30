@@ -52,6 +52,11 @@ export type HeadwearStyle =
   | 'gandhi_topi'
   | 'baseball_cap';
 
+export type HairBangsStyle = 'none' | 'side_swept' | 'curtain' | 'blunt' | 'wispy';
+export type HairBackStyle = 'none' | 'low_bun' | 'high_bun' | 'ponytail' | 'long_braid' | 'twin_braids';
+export type HairAccessoryStyle = 'none' | 'gajra' | 'ribbon' | 'headband' | 'hairpin';
+export type FabricPhysicsPreset = 'cotton' | 'khadi' | 'silk' | 'denim' | 'wool' | 'linen';
+
 export type TopStyle =
   | 'none'
   | 'kurta_long'
@@ -65,7 +70,13 @@ export type TopStyle =
   | 'nehru_jacket'
   | 'choli_blouse'
   | 'sherwani'
-  | 'saree_blouse';
+  | 'saree_blouse'
+  | 'sewn_kurta'
+  | 'sewn_shirt'
+  | 'sewn_tshirt'
+  | 'sewn_hoodie'
+  | 'sewn_apron'
+  | 'sewn_vest';
 
 export type NecklineStyle =
   | 'round'
@@ -87,7 +98,10 @@ export type BottomStyle =
   | 'dhoti'
   | 'lungi'
   | 'saree_skirt'
-  | 'shorts';
+  | 'shorts'
+  | 'sewn_trousers'
+  | 'sewn_skirt'
+  | 'sewn_dhoti_wrap';
 
 export type DrapeStyle =
   | 'none'
@@ -97,7 +111,11 @@ export type DrapeStyle =
   | 'dupatta_shoulder'
   | 'dupatta_neck'
   | 'gamcha_shoulder'
-  | 'shawl';
+  | 'shawl'
+  | 'sewn_dupatta'
+  | 'sewn_shawl'
+  | 'sewn_gamcha'
+  | 'sewn_apron_over';
 
 export type FootwearStyle =
   | 'barefoot'
@@ -168,6 +186,7 @@ export interface GarmentTextile {
   primary_color: string;
   accent_color: string;
   pattern: TextilePattern;
+  fabric_preset?: FabricPhysicsPreset;
   pattern_scale: number;
   border_width: number;
   roughness_bias: number;
@@ -175,7 +194,21 @@ export interface GarmentTextile {
   custom_texture_b64?: string | null;
   custom_texture_scale?: number;
   custom_texture_blend?: number;
+  uv_offset_x?: number;
+  uv_offset_y?: number;
+  uv_rotation_deg?: number;
+  uv_mirror_x?: boolean;
+  uv_paint_b64?: string | null;
   decals?: GarmentDecal[];
+}
+
+export interface UVPatternGuide {
+  id: string;
+  label: string;
+  u0: number;
+  u1: number;
+  v0: number;
+  v1: number;
 }
 
 export interface BoneKeyframe {
@@ -319,6 +352,22 @@ export interface CharacterSpec {
     custom_headwear_blend?: number;
     hair_custom_mhclo?: string | null;
     headwear_custom_mhclo?: string | null;
+    bangs_style?: HairBangsStyle;
+    back_style?: HairBackStyle;
+    accessory?: HairAccessoryStyle;
+    accessory_color?: string;
+    crown_lift?: number;
+    side_width?: number;
+    hairline_height?: number;
+    bangs_length?: number;
+    wave_amplitude?: number;
+    part_shift?: number;
+    ombre_color?: string;
+    ombre_blend?: number;
+    highlight_color?: string;
+    highlight_blend?: number;
+    graying_pattern?: 'even' | 'temples' | 'streaks';
+    oiled_sheen?: number;
   };
   clothing: {
     top: TopStyle;
@@ -328,6 +377,9 @@ export interface CharacterSpec {
     top_sleeve_length: number;
     top_ease: number;
     top_flare: number;
+    top_side_slit?: number;
+    top_cuff_flare?: number;
+    top_waist_cinch?: number;
     top_custom_mhclo?: string | null;
     top_custom_adjust?: CustomMeshAdjust;
     top_textile: GarmentTextile;
@@ -352,6 +404,9 @@ export interface CharacterSpec {
     footwear_custom_texture_b64?: string | null;
     footwear_custom_texture_scale?: number;
     footwear_custom_texture_blend?: number;
+    cloth_gravity?: number;
+    cloth_stiffness?: number;
+    cloth_sim_steps?: number;
     cull_hidden_body: boolean;
   };
   export: {
@@ -368,6 +423,21 @@ export interface CharacterSpec {
     texture_size: 512 | 1024 | 2048;
     target_tris: number | null;
   };
+}
+
+export interface SavedWardrobeItem {
+  name: string;
+  slot: 'full_outfit' | 'top' | 'bottom' | 'drape' | 'footwear';
+  description?: string;
+  thumbnail_b64?: string | null;
+  clothing: CharacterSpec['clothing'];
+}
+
+export interface SavedHairstyleItem {
+  name: string;
+  description?: string;
+  thumbnail_b64?: string | null;
+  hair: CharacterSpec['hair'];
 }
 
 export interface CharacterStats {
@@ -393,7 +463,8 @@ export interface BatchSpec {
   gender_ratio_male: number;
   age_min: number;
   age_max: number;
-  wardrobe_theme: 'mixed' | 'urban_modern' | 'traditional_everyday' | 'festive' | 'casual_rural';
+  wardrobe_theme: 'mixed' | 'urban_modern' | 'traditional_everyday' | 'festive' | 'casual_rural' | 'saved_library';
+  saved_wardrobe_names?: string[];
   export: CharacterSpec['export'];
   output_dir?: string | null;
 }

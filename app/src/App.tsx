@@ -16,6 +16,9 @@ import {
   Clapperboard,
   Save,
   FolderOpen,
+  Undo2,
+  Redo2,
+  HelpCircle,
 } from 'lucide-react';
 import type {
   AnimationClipName,
@@ -28,9 +31,13 @@ import type {
   GarmentTextile,
   KeyframeInterpolation,
   RandomizeFilters,
+  SavedHairstyleItem,
+  SavedWardrobeItem,
 } from './types';
 import {
   deleteAnimationFromLibrary,
+  deleteHairFromLibrary,
+  deleteWardrobeFromLibrary,
   downloadCharacterExport,
   downloadSharedAnimationLibraryGlb,
   exportToDisk,
@@ -38,12 +45,19 @@ import {
   fetchPresets,
   fetchPreviewGlb,
   fetchSavedAnimationLibrary,
+  fetchSavedHairLibrary,
+  fetchSavedWardrobeLibrary,
   randomizeFilteredCharacter,
   saveAnimationToLibrary,
+  saveHairToLibrary,
+  saveWardrobeToLibrary,
 } from './api';
 import { Viewport3D, sampleCustomClipPose, type IKHandleId } from './components/Viewport3D';
 import { AnimationTimeline } from './components/AnimationTimeline';
 import { AnimationStudioPanel } from './components/AnimationStudioPanel';
+import { WardrobeStudioPanel } from './components/WardrobeStudioPanel';
+import { HairStudioPanel } from './components/HairStudioPanel';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { TextileDecalStudio } from './components/TextileDecalStudio';
 import {
   EffortlessAssetImporter,
@@ -55,7 +69,7 @@ import { ColorRow, PillGroup, Section, SelectRow, SliderRow, ToggleRow } from '.
 import { BatchFactoryModal } from './components/BatchFactoryModal';
 import { mirrorFullPose } from './utils/ikSolver';
 
-type WorkspaceMode = 'design' | 'animation';
+type WorkspaceMode = 'design' | 'wardrobe' | 'hair' | 'animation';
 type DesignTab = 'presets' | 'body' | 'face' | 'hair' | 'clothing' | 'export';
 type ClothSubTab = 'garments' | 'textures' | 'import';
 
@@ -180,16 +194,31 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  // Saved Libraries (Wardrobe & Hairstyles)
+  const [savedWardrobe, setSavedWardrobe] = useState<SavedWardrobeItem[]>([]);
+  const [savedHairstyles, setSavedHairstyles] = useState<SavedHairstyleItem[]>([]);
 
   // Animation Studio State
   const [poseMode, setPoseMode] = useState(false);
   const [selectedBone, setSelectedBone] = useState('RightUpperArm');
   const [selectedIKHandle, setSelectedIKHandle] = useState<IKHandleId | null>('IK_Hand_R');
   const [gizmoMode, setGizmoMode] = useState<'translate' | 'rotate'>('translate');
+  const [axisLock, setAxisLock] = useState<'XYZ' | 'X' | 'Y' | 'Z'>('XYZ');
+  const [expressions, setExpressions] = useState<Record<string, number>>({
+    Smile: 0,
+    Frown: 0,
+    Mouth_Open: 0,
+    Mouth_Oh: 0,
+    Angry_Brows: 0,
+    Blink: 0,
+  });
   const [bonePoses, setBonePoses] = useState<Record<string, BonePose>>({});
   const [copiedPose, setCopiedPose] = useState<Record<string, BonePose> | null>(null);
   const [autoKey, setAutoKey] = useState(false);
   const [interpolation, setInterpolation] = useState<KeyframeInterpolation>('smooth');
+  const [fps, setFps] = useState(24);
 
   const [builtInClips, setBuiltInClips] = useState<string[]>(['Idle', 'Walk', 'Run', 'Namaste', 'HeadWobble']);
   const [savedLibrary, setSavedLibrary] = useState<CustomAnimationClip[]>([]);
@@ -200,16 +229,87 @@ export function App() {
   const [clipDuration, setClipDuration] = useState(2.6);
   const [scrubTime, setScrubTime] = useState<number | null>(null);
 
+  // Global 40-Step Undo / Redo History Stack
+  const undoStackRef = useRef<{ spec: CharacterSpec; bonePoses: Record<string, BonePose> }[]>([]);
+  const redoStackRef = useRef<{ spec: CharacterSpec; bonePoses: Record<string, BonePose> }[]>([]);
+  const isRestoringHistoryRef = useRef(false);
+  const lastHistoryPushRef = useRef(0);
+  const [historyCounts, setHistoryCounts] = useState({ undo: 0, redo: 0 });
+
   const captureRequestRef = useRef<(() => Record<string, BonePose>) | null>(null);
-  const cameraPresetRef = useRef<((preset: 'full' | 'face' | 'hands' | 'shoes') => void) | null>(null);
+  const captureSnapshotRef = useRef<(() => string | null) | null>(null);
+  const cameraPresetRef = useRef<
+    ((preset: 'full' | 'face' | 'hands' | 'shoes' | 'side' | 'back' | 'top' | 'wireframe') => void) | null
+  >(null);
   const abortRef = useRef<AbortController | null>(null);
   const latestSpecRef = useRef<CharacterSpec>(spec);
   latestSpecRef.current = spec;
+  const latestPosesRef = useRef<Record<string, BonePose>>(bonePoses);
+  latestPosesRef.current = bonePoses;
 
   const flashToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3800);
   };
+
+  const pushHistorySnapshot = useCallback((force = false) => {
+    if (isRestoringHistoryRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastHistoryPushRef.current < 450) return;
+    lastHistoryPushRef.current = now;
+    try {
+      const snap = {
+        spec: JSON.parse(JSON.stringify(latestSpecRef.current)) as CharacterSpec,
+        bonePoses: JSON.parse(JSON.stringify(latestPosesRef.current)) as Record<string, BonePose>,
+      };
+      undoStackRef.current.push(snap);
+      if (undoStackRef.current.length > 40) undoStackRef.current.shift();
+      redoStackRef.current = [];
+      setHistoryCounts({ undo: undoStackRef.current.length, redo: 0 });
+    } catch {
+      // ignore clone errors
+    }
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const prev = undoStackRef.current.pop();
+    if (!prev) return;
+    isRestoringHistoryRef.current = true;
+    try {
+      redoStackRef.current.push({
+        spec: JSON.parse(JSON.stringify(latestSpecRef.current)),
+        bonePoses: JSON.parse(JSON.stringify(latestPosesRef.current)),
+      });
+      setSpec(prev.spec);
+      setBonePoses(prev.bonePoses);
+      setHistoryCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
+      flashToast('Undo');
+    } finally {
+      setTimeout(() => {
+        isRestoringHistoryRef.current = false;
+      }, 60);
+    }
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    const next = redoStackRef.current.pop();
+    if (!next) return;
+    isRestoringHistoryRef.current = true;
+    try {
+      undoStackRef.current.push({
+        spec: JSON.parse(JSON.stringify(latestSpecRef.current)),
+        bonePoses: JSON.parse(JSON.stringify(latestPosesRef.current)),
+      });
+      setSpec(next.spec);
+      setBonePoses(next.bonePoses);
+      setHistoryCounts({ undo: undoStackRef.current.length, redo: redoStackRef.current.length });
+      flashToast('Redo');
+    } finally {
+      setTimeout(() => {
+        isRestoringHistoryRef.current = false;
+      }, 60);
+    }
+  }, []);
 
   useEffect(() => {
     fetchPresets()
@@ -225,10 +325,11 @@ export function App() {
       .catch((e) => setError(`Engine unreachable: ${e.message}`));
     fetchAssetsCatalog().then(setCatalog).catch(() => {});
     fetchSavedAnimationLibrary().then(setSavedLibrary).catch(() => {});
+    fetchSavedWardrobeLibrary().then(setSavedWardrobe).catch(() => {});
+    fetchSavedHairLibrary().then(setSavedHairstyles).catch(() => {});
   }, []);
 
   // CRITICAL ZERO-LAG FIX: Decouple `export.custom_animations` from the 3D Mesh rebuild!
-  // Authoring keyframes, importing Mixamo clips, or applying saved animations NEVER triggers a server GLB reload!
   const meshOnlyKey = useMemo(() => {
     const { export: exp, ...rest } = spec;
     return JSON.stringify({
@@ -269,31 +370,170 @@ export function App() {
     return () => clearTimeout(timer);
   }, [meshOnlyKey]);
 
-  // Blender-style keyboard shortcuts
+  // Full Blender Keyboard Shortcut Manager
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      const lower = e.key.toLowerCase();
+
+      // ? Shortcuts Cheatsheet
+      if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setShortcutsOpen((o) => !o);
+        return;
+      }
+      if (e.key === 'Escape' && shortcutsOpen) {
+        setShortcutsOpen(false);
+        return;
+      }
+
+      // Global Undo / Redo
+      if (mod && lower === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (mod && lower === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      // Numpad Camera Views
+      if (e.code === 'Numpad1') {
+        e.preventDefault();
+        cameraPresetRef.current?.('full');
+        return;
+      }
+      if (e.code === 'Numpad3') {
+        e.preventDefault();
+        cameraPresetRef.current?.('side');
+        return;
+      }
+      if (e.code === 'Numpad7') {
+        e.preventDefault();
+        cameraPresetRef.current?.('top');
+        return;
+      }
+      if (e.code === 'Numpad9') {
+        e.preventDefault();
+        cameraPresetRef.current?.('back');
+        return;
+      }
+
+      // Animation Studio Blender Shortcuts
       if (workspaceMode === 'animation') {
-        if (e.key === 'i' || e.key === 'I') {
+        if (mod && lower === 'c') {
+          e.preventDefault();
+          setCopiedPose({ ...bonePoses });
+          flashToast('Copied full pose (Ctrl+C)');
+          return;
+        }
+        if (mod && lower === 'v') {
+          e.preventDefault();
+          if (e.shiftKey) {
+            pushHistorySnapshot(true);
+            const mirrored = mirrorFullPose(bonePoses);
+            setBonePoses(mirrored);
+            setPoseMode(true);
+            flashToast('Mirrored full pose L ↔ R (Ctrl+Shift+V)');
+          } else if (copiedPose) {
+            pushHistorySnapshot(true);
+            setBonePoses({ ...copiedPose });
+            setPoseMode(true);
+            flashToast('Pasted full pose (Ctrl+V)');
+          }
+          return;
+        }
+        if (e.altKey && lower === 'r') {
+          e.preventDefault();
+          pushHistorySnapshot(true);
+          handleUpdateSingleBonePose(selectedBone, { rx: 0, ry: 0, rz: 0 });
+          flashToast(`Cleared rotation on ${selectedBone} (Alt+R)`);
+          return;
+        }
+        if (e.altKey && lower === 'g') {
+          e.preventDefault();
+          pushHistorySnapshot(true);
+          handleUpdateSingleBonePose(selectedBone, { tx: 0, ty: 0, tz: 0 });
+          flashToast(`Cleared location on ${selectedBone} (Alt+G)`);
+          return;
+        }
+        if (e.shiftKey && lower === 'd') {
+          e.preventDefault();
+          const curT = scrubTime ?? currentTime;
+          const targetT = Math.min(clipDuration, Math.round((curT + 0.25) * 100) / 100);
+          handleDuplicateSummaryColumn(curT, targetT);
+          return;
+        }
+        if (lower === 'i' && !mod && !e.altKey) {
+          e.preventDefault();
           handleInsertKeyframe(scrubTime ?? currentTime);
-        } else if (e.key === 'g' || e.key === 'G') {
+          return;
+        }
+        if (lower === 'g' && !mod && !e.altKey) {
+          e.preventDefault();
           setPoseMode(true);
           setGizmoMode('translate');
+          setAxisLock('XYZ');
           if (!selectedIKHandle) setSelectedIKHandle('IK_Hand_R');
-        } else if (e.key === 'r' || e.key === 'R') {
+          return;
+        }
+        if (lower === 'r' && !mod && !e.altKey) {
+          e.preventDefault();
           setPoseMode(true);
           setSelectedIKHandle(null);
           setGizmoMode('rotate');
-        } else if (e.key === 'ArrowRight') {
+          setAxisLock('XYZ');
+          return;
+        }
+        if (!mod && !e.altKey && poseMode && (lower === 'x' || lower === 'y' || lower === 'z')) {
           e.preventDefault();
-          const t = Math.min(clipDuration, Math.round(((scrubTime ?? currentTime) + 0.05) * 20) / 20);
-          handleScrub(t);
-        } else if (e.key === 'ArrowLeft') {
+          const ax = lower.toUpperCase() as 'X' | 'Y' | 'Z';
+          setAxisLock((prev) => (prev === ax ? 'XYZ' : ax));
+          return;
+        }
+        if (e.key === 'Delete' || e.key === 'Backspace') {
           e.preventDefault();
-          const t = Math.max(0, Math.round(((scrubTime ?? currentTime) - 0.05) * 20) / 20);
+          handleDeleteSummaryColumn(scrubTime ?? currentTime);
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          const step = 1 / fps;
+          const t = Math.min(clipDuration, Math.round(((scrubTime ?? currentTime) + step) * 100) / 100);
           handleScrub(t);
+          return;
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          if (e.shiftKey) {
+            handleScrub(0);
+          } else {
+            const step = 1 / fps;
+            const t = Math.max(0, Math.round(((scrubTime ?? currentTime) - step) * 100) / 100);
+            handleScrub(t);
+          }
+          return;
         }
       }
+
+      // Wireframe toggle (Z outside Pose Mode)
+      if (!mod && !e.altKey && lower === 'z' && !(workspaceMode === 'animation' && poseMode)) {
+        e.preventDefault();
+        cameraPresetRef.current?.('wireframe');
+        return;
+      }
+
       if (e.key === ' ') {
         e.preventDefault();
         setScrubTime(null);
@@ -307,18 +547,20 @@ export function App() {
 
   const updateSection = useCallback(
     <K extends keyof CharacterSpec>(section: K, patch: Partial<CharacterSpec[K]>) => {
+      pushHistorySnapshot();
       setSpec((prev) => ({
         ...prev,
         [section]: { ...(prev[section] as object), ...(patch as object) },
       }));
     },
-    []
+    [pushHistorySnapshot]
   );
 
   const updateTextile = (
     which: 'top_textile' | 'bottom_textile' | 'drape_textile',
     patch: Partial<GarmentTextile>
   ) => {
+    pushHistorySnapshot();
     setSpec((prev) => ({
       ...prev,
       clothing: {
@@ -329,6 +571,7 @@ export function App() {
   };
 
   const updateFaceOverlay = (patch: Partial<FaceTextureOverlay>) => {
+    pushHistorySnapshot();
     setSpec((prev) => ({
       ...prev,
       skin: {
@@ -340,15 +583,21 @@ export function App() {
 
   const handleSwitchWorkspace = (mode: WorkspaceMode) => {
     setWorkspaceMode(mode);
-    if (mode === 'design') {
-      setPoseMode(false);
-    } else {
+    if (mode === 'animation') {
       setPoseMode(true);
       setPlaying(false);
+    } else {
+      setPoseMode(false);
+      if (mode === 'hair') {
+        cameraPresetRef.current?.('face');
+      } else if (mode === 'wardrobe') {
+        cameraPresetRef.current?.('full');
+      }
     }
   };
 
   const handleFilteredRandomize = async () => {
+    pushHistorySnapshot(true);
     setRandomizing(true);
     const nextSeed = Math.floor(Math.random() * 90000) + 1000;
     try {
@@ -363,6 +612,115 @@ export function App() {
     } finally {
       setRandomizing(false);
     }
+  };
+
+  // --- Saved Wardrobe & Hair Library Actions ---
+  const handleSaveWardrobeToLibrary = async (name: string, slot: SavedWardrobeItem['slot']) => {
+    const thumb = captureSnapshotRef.current?.() ?? null;
+    const item: SavedWardrobeItem = {
+      name,
+      slot,
+      thumbnail_b64: thumb,
+      clothing: JSON.parse(JSON.stringify(spec.clothing)),
+    };
+    const updated = await saveWardrobeToLibrary(item);
+    setSavedWardrobe(updated);
+    flashToast(`Saved "${name}" to Wardrobe Library!`);
+  };
+
+  const handleEquipSavedWardrobe = (item: SavedWardrobeItem) => {
+    pushHistorySnapshot(true);
+    const src = item.clothing;
+    if (item.slot === 'full_outfit') {
+      updateSection('clothing', src);
+    } else if (item.slot === 'top') {
+      updateSection('clothing', {
+        top: src.top,
+        top_neckline: src.top_neckline,
+        top_neck_depth: src.top_neck_depth,
+        top_hem_length: src.top_hem_length,
+        top_sleeve_length: src.top_sleeve_length,
+        top_ease: src.top_ease,
+        top_flare: src.top_flare,
+        top_side_slit: src.top_side_slit,
+        top_cuff_flare: src.top_cuff_flare,
+        top_waist_cinch: src.top_waist_cinch,
+        top_custom_mhclo: src.top_custom_mhclo,
+        top_textile: src.top_textile,
+        cloth_gravity: src.cloth_gravity,
+        cloth_stiffness: src.cloth_stiffness,
+        cloth_sim_steps: src.cloth_sim_steps,
+      });
+    } else if (item.slot === 'bottom') {
+      updateSection('clothing', {
+        bottom: src.bottom,
+        bottom_waist_rise: src.bottom_waist_rise,
+        bottom_length: src.bottom_length,
+        bottom_ease: src.bottom_ease,
+        bottom_pleat_count: src.bottom_pleat_count,
+        bottom_pleat_depth: src.bottom_pleat_depth,
+        bottom_custom_mhclo: src.bottom_custom_mhclo,
+        bottom_textile: src.bottom_textile,
+      });
+    } else if (item.slot === 'drape') {
+      updateSection('clothing', {
+        drape: src.drape,
+        drape_width: src.drape_width,
+        drape_length: src.drape_length,
+        drape_textile: src.drape_textile,
+      });
+    } else {
+      updateSection('clothing', {
+        footwear: src.footwear,
+        footwear_color: src.footwear_color,
+        footwear_accent: src.footwear_accent,
+        footwear_custom_mhclo: src.footwear_custom_mhclo,
+        footwear_custom_texture_b64: src.footwear_custom_texture_b64,
+      });
+    }
+    flashToast(`Equipped "${item.name}"!`);
+  };
+
+  const handleDeleteSavedWardrobe = async (name: string) => {
+    const updated = await deleteWardrobeFromLibrary(name);
+    setSavedWardrobe(updated);
+    flashToast(`Removed "${name}" from Wardrobe Library`);
+  };
+
+  const handleImportSavedWardrobeJson = async (item: SavedWardrobeItem) => {
+    const updated = await saveWardrobeToLibrary(item);
+    setSavedWardrobe(updated);
+    handleEquipSavedWardrobe(item);
+  };
+
+  const handleSaveHairToLibrary = async (name: string) => {
+    const thumb = captureSnapshotRef.current?.() ?? null;
+    const item: SavedHairstyleItem = {
+      name,
+      thumbnail_b64: thumb,
+      hair: JSON.parse(JSON.stringify(spec.hair)),
+    };
+    const updated = await saveHairToLibrary(item);
+    setSavedHairstyles(updated);
+    flashToast(`Saved "${name}" to Hair Library!`);
+  };
+
+  const handleEquipSavedHair = (item: SavedHairstyleItem) => {
+    pushHistorySnapshot(true);
+    updateSection('hair', item.hair);
+    flashToast(`Equipped hairstyle "${item.name}"!`);
+  };
+
+  const handleDeleteSavedHair = async (name: string) => {
+    const updated = await deleteHairFromLibrary(name);
+    setSavedHairstyles(updated);
+    flashToast(`Removed "${name}" from Hair Library`);
+  };
+
+  const handleImportSavedHairJson = async (item: SavedHairstyleItem) => {
+    const updated = await saveHairToLibrary(item);
+    setSavedHairstyles(updated);
+    handleEquipSavedHair(item);
   };
 
   // Save / Load Full Character Project (.manas.json)
@@ -385,6 +743,7 @@ export function App() {
     try {
       const parsed = JSON.parse(await f.text()) as CharacterSpec;
       if (parsed && parsed.body && parsed.clothing) {
+        pushHistorySnapshot(true);
         setSpec(parsed);
         flashToast(`Loaded project "${parsed.name}"`);
       }
@@ -408,6 +767,7 @@ export function App() {
   }, []);
 
   const handleUpdateSingleBonePose = (boneId: string, patch: Partial<BonePose>) => {
+    pushHistorySnapshot();
     setPoseMode(true);
     setPlaying(false);
     setBonePoses((prev) => {
@@ -421,11 +781,13 @@ export function App() {
     if (selectedBone.startsWith('Left')) mirror = selectedBone.replace('Left', 'Right');
     else if (selectedBone.startsWith('Right')) mirror = selectedBone.replace('Right', 'Left');
     else return;
+    pushHistorySnapshot(true);
     const p = bonePoses[selectedBone] || { rx: 0, ry: 0, rz: 0 };
     setBonePoses((prev) => ({ ...prev, [mirror]: { rx: p.rx, ry: -p.ry, rz: -p.rz } }));
   };
 
   const handleCreateCustomClip = (name: string, dur: number) => {
+    pushHistorySnapshot(true);
     const exists = spec.export.custom_animations.some((c) => c.name === name);
     const finalName = exists ? `${name}_${spec.export.custom_animations.length + 1}` : name;
     const newClip: CustomAnimationClip = { name: finalName, duration: dur, tracks: [] };
@@ -438,6 +800,7 @@ export function App() {
   };
 
   const handleDeleteCustomClip = (name: string) => {
+    pushHistorySnapshot(true);
     updateSection('export', {
       custom_animations: spec.export.custom_animations.filter((c) => c.name !== name),
     });
@@ -445,6 +808,7 @@ export function App() {
   };
 
   const handleUpdateClipDuration = (name: string, dur: number) => {
+    pushHistorySnapshot(true);
     updateSection('export', {
       custom_animations: spec.export.custom_animations.map((c) => (c.name === name ? { ...c, duration: dur } : c)),
     });
@@ -452,7 +816,8 @@ export function App() {
   };
 
   const handleInsertKeyframe = (timeSec: number, posesOverride?: Record<string, BonePose>) => {
-    const t = Math.round(timeSec * 20) / 20;
+    pushHistorySnapshot(true);
+    const t = Math.round(timeSec * 100) / 100;
     const srcPoses = posesOverride ?? bonePoses;
     let targetName = activeClip;
     let list = [...spec.export.custom_animations];
@@ -466,7 +831,10 @@ export function App() {
       setClipDuration(2.0);
     }
 
-    const clip = { ...list[clipIdx], tracks: list[clipIdx].tracks.map((tr) => ({ ...tr, keyframes: [...tr.keyframes] })) };
+    const clip = {
+      ...list[clipIdx],
+      tracks: list[clipIdx].tracks.map((tr) => ({ ...tr, keyframes: [...tr.keyframes] })),
+    };
     const bonesToKey = Object.keys(srcPoses).length > 0 ? Object.keys(srcPoses) : [selectedBone];
 
     for (const bName of bonesToKey) {
@@ -486,7 +854,7 @@ export function App() {
         tz: bName === 'Hips' ? (p.tz ?? 0) : null,
         interpolation,
       };
-      const existingIdx = tr.keyframes.findIndex((k) => Math.abs(k.time - t) < 0.03);
+      const existingIdx = tr.keyframes.findIndex((k) => Math.abs(k.time - t) < 0.025);
       if (existingIdx >= 0) tr.keyframes[existingIdx] = kf;
       else tr.keyframes.push(kf);
       tr.keyframes.sort((a, b) => a.time - b.time);
@@ -498,6 +866,7 @@ export function App() {
   };
 
   const handleDeleteKeyframe = (boneName: string, timeSec: number) => {
+    pushHistorySnapshot(true);
     const list = spec.export.custom_animations.map((c) => {
       if (c.name !== activeClip) return c;
       return {
@@ -505,7 +874,7 @@ export function App() {
         tracks: c.tracks
           .map((tr) =>
             tr.bone_name === boneName
-              ? { ...tr, keyframes: tr.keyframes.filter((k) => Math.abs(k.time - timeSec) > 0.02) }
+              ? { ...tr, keyframes: tr.keyframes.filter((k) => Math.abs(k.time - timeSec) > 0.025) }
               : tr
           )
           .filter((tr) => tr.keyframes.length > 0),
@@ -514,8 +883,127 @@ export function App() {
     updateSection('export', { custom_animations: list });
   };
 
+  const handleMoveKeyframe = (boneName: string, oldTime: number, newTime: number) => {
+    pushHistorySnapshot();
+    const clamped = Math.max(0, Math.min(clipDuration, Math.round(newTime * 100) / 100));
+    const list = spec.export.custom_animations.map((c) => {
+      if (c.name !== activeClip) return c;
+      return {
+        ...c,
+        tracks: c.tracks.map((tr) => {
+          if (tr.bone_name !== boneName) return tr;
+          const moved = tr.keyframes.find((k) => Math.abs(k.time - oldTime) < 0.025);
+          if (!moved) return tr;
+          const others = tr.keyframes.filter(
+            (k) => Math.abs(k.time - oldTime) >= 0.025 && Math.abs(k.time - clamped) >= 0.02
+          );
+          return {
+            ...tr,
+            keyframes: [...others, { ...moved, time: clamped }].sort((a, b) => a.time - b.time),
+          };
+        }),
+      };
+    });
+    updateSection('export', { custom_animations: list });
+  };
+
+  const handleMoveSummaryColumn = (oldTime: number, newTime: number) => {
+    pushHistorySnapshot();
+    const clamped = Math.max(0, Math.min(clipDuration, Math.round(newTime * 100) / 100));
+    const list = spec.export.custom_animations.map((c) => {
+      if (c.name !== activeClip) return c;
+      return {
+        ...c,
+        tracks: c.tracks.map((tr) => {
+          const moved = tr.keyframes.find((k) => Math.abs(k.time - oldTime) < 0.03);
+          if (!moved) return tr;
+          const others = tr.keyframes.filter(
+            (k) => Math.abs(k.time - oldTime) >= 0.03 && Math.abs(k.time - clamped) >= 0.02
+          );
+          return {
+            ...tr,
+            keyframes: [...others, { ...moved, time: clamped }].sort((a, b) => a.time - b.time),
+          };
+        }),
+      };
+    });
+    updateSection('export', { custom_animations: list });
+  };
+
+  const handleDuplicateSummaryColumn = (sourceTime: number, targetTime: number) => {
+    pushHistorySnapshot(true);
+    const clamped = Math.max(0, Math.min(clipDuration, Math.round(targetTime * 100) / 100));
+    let count = 0;
+    const list = spec.export.custom_animations.map((c) => {
+      if (c.name !== activeClip) return c;
+      return {
+        ...c,
+        tracks: c.tracks.map((tr) => {
+          const src = tr.keyframes.find((k) => Math.abs(k.time - sourceTime) < 0.035);
+          if (!src) return tr;
+          count += 1;
+          const others = tr.keyframes.filter((k) => Math.abs(k.time - clamped) >= 0.02);
+          return {
+            ...tr,
+            keyframes: [...others, { ...src, time: clamped }].sort((a, b) => a.time - b.time),
+          };
+        }),
+      };
+    });
+    if (count > 0) {
+      updateSection('export', { custom_animations: list });
+      setScrubTime(clamped);
+      setCurrentTime(clamped);
+      flashToast(`Duplicated pose column (${count} tracks) → ${clamped.toFixed(2)}s`);
+    }
+  };
+
+  const handleDeleteSummaryColumn = (timeSec: number) => {
+    pushHistorySnapshot(true);
+    const list = spec.export.custom_animations.map((c) => {
+      if (c.name !== activeClip) return c;
+      return {
+        ...c,
+        tracks: c.tracks
+          .map((tr) => ({
+            ...tr,
+            keyframes: tr.keyframes.filter((k) => Math.abs(k.time - timeSec) > 0.03),
+          }))
+          .filter((tr) => tr.keyframes.length > 0),
+      };
+    });
+    updateSection('export', { custom_animations: list });
+    flashToast(`Deleted keyframes @ ${timeSec.toFixed(2)}s`);
+  };
+
+  const handleMakeLoopSeamless = () => {
+    const target = spec.export.custom_animations.find((c) => c.name === activeClip);
+    if (!target || target.tracks.length === 0) return;
+    pushHistorySnapshot(true);
+    const dur = target.duration;
+    const list = spec.export.custom_animations.map((c) => {
+      if (c.name !== activeClip) return c;
+      return {
+        ...c,
+        tracks: c.tracks.map((tr) => {
+          if (!tr.keyframes.length) return tr;
+          const sorted = [...tr.keyframes].sort((a, b) => a.time - b.time);
+          const first = sorted[0];
+          const withoutEnd = sorted.filter((k) => Math.abs(k.time - dur) >= 0.03);
+          return {
+            ...tr,
+            keyframes: [...withoutEnd, { ...first, time: dur }].sort((a, b) => a.time - b.time),
+          };
+        }),
+      };
+    });
+    updateSection('export', { custom_animations: list });
+    flashToast(`Loop made seamless! Frame 0.00s copied → ${dur.toFixed(2)}s`);
+  };
+
   const handleCaptureFrameToPose = () => {
     if (!captureRequestRef.current) return;
+    pushHistorySnapshot(true);
     const snap = captureRequestRef.current();
     setBonePoses(snap);
     setPoseMode(true);
@@ -540,6 +1028,7 @@ export function App() {
   };
 
   const handleLoadSavedClipOntoCharacter = (clip: CustomAnimationClip) => {
+    pushHistorySnapshot(true);
     const others = spec.export.custom_animations.filter((c) => c.name !== clip.name);
     updateSection('export', { custom_animations: [...others, clip] });
     setActiveClip(clip.name);
@@ -605,33 +1094,49 @@ export function App() {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#1e1f22] text-[#e0e0e0]">
-      {/* Blender-Style Top Menu & Workspace Switcher Bar */}
-      <header className="flex h-10 shrink-0 items-center justify-between border-b border-[#3a3a3a] bg-[#25272b] px-3 text-[11px]">
-        <div className="flex items-center gap-2.5">
+      {/* Blender-Style Top Menu & 4-Studio Workspace Switcher Bar */}
+      <header className="flex h-10 shrink-0 items-center justify-between border-b border-[#3a3a3a] bg-[#25272b] px-2.5 text-[11px]">
+        <div className="flex items-center gap-2">
           <div className="flex items-center gap-1.5">
             <div className="flex h-6 w-6 items-center justify-center rounded bg-[#e87a24] font-bold text-black">
               M
             </div>
-            <span className="font-semibold tracking-tight text-white">Manas Studio</span>
-            <span className="rounded bg-[#34373e] px-1.5 py-0.5 text-[9px] text-[#a5abb6]">v2.0</span>
+            <span className="font-semibold tracking-tight text-white">Manas</span>
+            <span className="rounded bg-[#34373e] px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">v3.0</span>
           </div>
 
           <div className="flex rounded-md border border-[#444852] bg-[#1a1b1f] p-0.5">
             <button
               onClick={() => handleSwitchWorkspace('design')}
-              className={`flex items-center gap-1.5 rounded px-3 py-1 text-[11px] font-semibold transition ${
+              className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
                 workspaceMode === 'design' ? 'bg-[#e87a24] text-black shadow-sm' : 'text-[#b5bac4] hover:text-white'
               }`}
             >
-              <Palette className="h-3.5 w-3.5" /> Design Studio
+              <Palette className="h-3.5 w-3.5" /> Character
+            </button>
+            <button
+              onClick={() => handleSwitchWorkspace('wardrobe')}
+              className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
+                workspaceMode === 'wardrobe' ? 'bg-emerald-500 text-black shadow-sm' : 'text-[#b5bac4] hover:text-white'
+              }`}
+            >
+              <Shirt className="h-3.5 w-3.5" /> Wardrobe Studio
+            </button>
+            <button
+              onClick={() => handleSwitchWorkspace('hair')}
+              className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
+                workspaceMode === 'hair' ? 'bg-purple-500 text-white shadow-sm' : 'text-[#b5bac4] hover:text-white'
+              }`}
+            >
+              <Scissors className="h-3.5 w-3.5" /> Hair Studio
             </button>
             <button
               onClick={() => handleSwitchWorkspace('animation')}
-              className={`flex items-center gap-1.5 rounded px-3 py-1 text-[11px] font-semibold transition ${
+              className={`flex items-center gap-1 rounded px-2.5 py-1 text-[11px] font-semibold transition ${
                 workspaceMode === 'animation' ? 'bg-[#4772b3] text-white shadow-sm' : 'text-[#b5bac4] hover:text-white'
               }`}
             >
-              <Clapperboard className="h-3.5 w-3.5" /> Animation Studio
+              <Clapperboard className="h-3.5 w-3.5" /> Animation
             </button>
           </div>
 
@@ -639,9 +1144,28 @@ export function App() {
             type="text"
             value={spec.name}
             onChange={(e) => setSpec((prev) => ({ ...prev, name: e.target.value }))}
-            className="w-32 rounded border border-[#444] bg-[#1a1b1f] px-2 py-0.5 text-[11px] text-white outline-none focus:border-[#4772b3]"
+            className="w-28 rounded border border-[#444] bg-[#1a1b1f] px-2 py-0.5 text-[11px] text-white outline-none focus:border-[#4772b3]"
             title="Character Export Name"
           />
+
+          <div className="flex items-center gap-0.5">
+            <button
+              onClick={handleUndo}
+              disabled={historyCounts.undo === 0}
+              title="Undo (Ctrl+Z)"
+              className="rounded border border-[#444] bg-[#2e3036] p-1 text-[#cfd4dc] hover:text-white disabled:opacity-35"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={handleRedo}
+              disabled={historyCounts.redo === 0}
+              title="Redo (Ctrl+Shift+Z)"
+              className="rounded border border-[#444] bg-[#2e3036] p-1 text-[#cfd4dc] hover:text-white disabled:opacity-35"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
 
           <button onClick={handleSaveProjectJson} title="Save Character Project (.manas.json)" className="rounded border border-[#444] bg-[#2e3036] p-1 text-[#cfd4dc] hover:text-white">
             <Save className="h-3.5 w-3.5" />
@@ -650,6 +1174,13 @@ export function App() {
             <FolderOpen className="h-3.5 w-3.5" />
             <input type="file" accept=".json" onChange={handleLoadProjectJson} className="hidden" />
           </label>
+          <button
+            onClick={() => setShortcutsOpen(true)}
+            title="Blender Keyboard Shortcuts (?)"
+            className="rounded border border-[#444] bg-[#2e3036] p-1 text-cyan-300 hover:bg-[#3a3d46] hover:text-white"
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -657,15 +1188,15 @@ export function App() {
             onClick={handleFilteredRandomize}
             disabled={randomizing}
             title="Randomize using your active filters in the Presets tab"
-            className="flex items-center gap-1 rounded border border-[#4a4a4a] bg-[#33363c] px-2.5 py-1 text-[11px] font-medium text-white hover:border-[#e87a24] hover:bg-[#3d4149]"
+            className="flex items-center gap-1 rounded border border-[#4a4a4a] bg-[#33363c] px-2 py-1 text-[11px] font-medium text-white hover:border-[#e87a24] hover:bg-[#3d4149]"
           >
             <Shuffle className="h-3.5 w-3.5 text-[#e87a24]" />
-            Randomize ({randFilters.gender_mode === 'any' ? 'Any' : randFilters.gender_mode})
+            Randomize
           </button>
 
           <button
             onClick={() => setBatchOpen(true)}
-            className="flex items-center gap-1 rounded border border-[#4a4a4a] bg-[#33363c] px-2.5 py-1 text-[11px] text-[#ddd] hover:bg-[#3d4149]"
+            className="flex items-center gap-1 rounded border border-[#4a4a4a] bg-[#33363c] px-2 py-1 text-[11px] text-[#ddd] hover:bg-[#3d4149]"
           >
             <Users className="h-3.5 w-3.5 text-[#7ab3ff]" /> Crowd Batch
           </button>
@@ -673,10 +1204,10 @@ export function App() {
           <button
             onClick={window.manasDesktop?.isElectron ? handleExportToGodotFolder : handleExportDownload}
             disabled={exporting}
-            className="flex items-center gap-1.5 rounded bg-[#4772b3] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#5986c9] disabled:opacity-60"
+            className="flex items-center gap-1.5 rounded bg-[#4772b3] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#5986c9] disabled:opacity-60"
           >
             {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : window.manasDesktop?.isElectron ? <FolderOutput className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
-            Export Godot .GLB
+            Export .GLB
           </button>
         </div>
       </header>
@@ -702,9 +1233,13 @@ export function App() {
             onSelectIKHandle={setSelectedIKHandle}
             gizmoMode={gizmoMode}
             onGizmoModeChange={setGizmoMode}
+            axisLock={axisLock}
+            onAxisLockChange={setAxisLock}
+            expressions={expressions}
             bonePoses={bonePoses}
             onBatchBonePoseChange={handleBatchBonePoseChange}
             onPoseDragEnd={(finalPatch) => {
+              pushHistorySnapshot(true);
               if (autoKey && workspaceMode === 'animation') {
                 const merged = finalPatch ? { ...bonePoses, ...finalPatch } : bonePoses;
                 handleInsertKeyframe(scrubTime ?? currentTime, merged);
@@ -721,12 +1256,19 @@ export function App() {
             }}
             onBuiltInClipsLoaded={setBuiltInClips}
             captureRequestRef={captureRequestRef}
+            captureSnapshotRef={captureSnapshotRef}
             cameraPresetRef={cameraPresetRef}
-            onStyleModeChange={(m) => setSpec((prev) => ({ ...prev, style_mode: m }))}
-            onShadingModeChange={(s) => setSpec((prev) => ({ ...prev, shading_mode: s }))}
+            onStyleModeChange={(m) => {
+              pushHistorySnapshot(true);
+              setSpec((prev) => ({ ...prev, style_mode: m }));
+            }}
+            onShadingModeChange={(s) => {
+              pushHistorySnapshot(true);
+              setSpec((prev) => ({ ...prev, shading_mode: s }));
+            }}
           />
 
-          {workspaceMode === 'design' ? (
+          {workspaceMode !== 'animation' ? (
             <div className="flex h-8 shrink-0 items-center justify-between border-t border-[#383838] bg-[#24262a] px-3 text-[10px]">
               <div className="flex items-center gap-1.5 overflow-x-auto">
                 <span className="text-[#8e95a0]">Preview Motion:</span>
@@ -810,10 +1352,17 @@ export function App() {
               onDeleteCustomClip={handleDeleteCustomClip}
               onInsertKeyframe={handleInsertKeyframe}
               onDeleteKeyframe={handleDeleteKeyframe}
+              onMoveKeyframe={handleMoveKeyframe}
+              onMoveSummaryColumn={handleMoveSummaryColumn}
+              onDuplicateSummaryColumn={handleDuplicateSummaryColumn}
+              onDeleteSummaryColumn={handleDeleteSummaryColumn}
+              onMakeLoopSeamless={handleMakeLoopSeamless}
               onCaptureFrameToPose={handleCaptureFrameToPose}
               onUpdateClipDuration={handleUpdateClipDuration}
               onSaveClipToLibrary={handleSaveClipToLibrary}
               bonePoses={bonePoses}
+              fps={fps}
+              onFpsChange={setFps}
             />
           )}
         </div>
@@ -1411,6 +1960,47 @@ export function App() {
                 )}
               </div>
             </>
+          ) : workspaceMode === 'wardrobe' ? (
+            <div className="flex-1 overflow-y-auto">
+              <WardrobeStudioPanel
+                spec={spec}
+                catalog={catalog}
+                savedWardrobe={savedWardrobe}
+                onChangeClothing={(patch) => updateSection('clothing', patch)}
+                onSaveToLibrary={handleSaveWardrobeToLibrary}
+                onEquipSavedItem={handleEquipSavedWardrobe}
+                onDeleteSavedItem={handleDeleteSavedWardrobe}
+                onImportSavedJson={handleImportSavedWardrobeJson}
+                onCustomAssetEquipped={(cat, aid, lbl, kind, tris) => {
+                  fetchAssetsCatalog().then(setCatalog).catch(() => {});
+                  if (cat === 'top') updateSection('clothing', { top_custom_mhclo: aid, top: 'mh_tshirt' });
+                  else if (cat === 'bottom') updateSection('clothing', { bottom_custom_mhclo: aid, bottom: 'mh_trousers' });
+                  else if (cat === 'footwear') updateSection('clothing', { footwear_custom_mhclo: aid, footwear: 'sneakers' });
+                  else if (cat === 'hair') updateSection('hair', { hair_custom_mhclo: aid, style: 'short_crop' });
+                  else if (cat === 'headwear') updateSection('hair', { headwear_custom_mhclo: aid, headwear: 'baseball_cap' });
+                  flashToast(`Auto-rigged & equipped "${lbl}" (${kind}, ${tris} tris)!`);
+                }}
+                onUpdateCustomAdjust={(slot, patch) => {
+                  const key = `${slot}_custom_adjust` as 'top_custom_adjust' | 'bottom_custom_adjust' | 'footwear_custom_adjust';
+                  const cur = spec.clothing[key] || { scale: 1, offset_y: 0, offset_z: 0, auto_conform: true };
+                  updateSection('clothing', { [key]: { ...cur, ...patch } } as any);
+                }}
+                onError={(m) => setError(m)}
+              />
+            </div>
+          ) : workspaceMode === 'hair' ? (
+            <div className="flex-1 overflow-y-auto">
+              <HairStudioPanel
+                spec={spec}
+                savedHairstyles={savedHairstyles}
+                onChangeHair={(patch) => updateSection('hair', patch)}
+                onSaveHairToLibrary={handleSaveHairToLibrary}
+                onEquipSavedHair={handleEquipSavedHair}
+                onDeleteSavedHair={handleDeleteSavedHair}
+                onImportSavedHairJson={handleImportSavedHairJson}
+                onError={(m) => setError(m)}
+              />
+            </div>
           ) : (
             <div className="flex-1 overflow-y-auto">
               <AnimationStudioPanel
@@ -1429,11 +2019,13 @@ export function App() {
                 onUpdateBonePose={handleUpdateSingleBonePose}
                 onBatchBonePoseChange={handleBatchBonePoseChange}
                 onReplaceAllPoses={(poses) => {
+                  pushHistorySnapshot(true);
                   setBonePoses(poses);
                   if (autoKey) handleInsertKeyframe(scrubTime ?? currentTime, poses);
                 }}
                 onMirrorSelectedBone={handleMirrorSelectedBone}
                 onMirrorFullPose={() => {
+                  pushHistorySnapshot(true);
                   const mirrored = mirrorFullPose(bonePoses);
                   setBonePoses(mirrored);
                   setPoseMode(true);
@@ -1446,11 +2038,14 @@ export function App() {
                 }}
                 onPastePose={() => {
                   if (!copiedPose) return;
+                  pushHistorySnapshot(true);
                   setBonePoses({ ...copiedPose });
                   setPoseMode(true);
                   flashToast('Pasted pose from clipboard');
                 }}
                 hasCopiedPose={copiedPose !== null}
+                expressions={expressions}
+                onExpressionsChange={setExpressions}
                 savedLibrary={savedLibrary}
                 activeCustomClip={activeCustomClip}
                 onSaveClipToLibrary={handleSaveClipToLibrary}
@@ -1487,6 +2082,7 @@ export function App() {
       )}
 
       <BatchFactoryModal open={batchOpen} baseSpec={spec} onClose={() => setBatchOpen(false)} />
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </div>
   );
 }

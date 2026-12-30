@@ -249,9 +249,12 @@ def compute_morphed_vertices(assets: ManasAssets, spec: CharacterSpec) -> Tuple[
 
 
 def compute_runtime_morph_deltas(
-    assets: ManasAssets, spec: CharacterSpec, base_verts_m: np.ndarray
+    assets: ManasAssets,
+    spec: CharacterSpec,
+    base_verts_m: np.ndarray,
+    face_only: bool = False,
 ) -> Dict[str, np.ndarray]:
-    """Generate key runtime blendshapes for Godot."""
+    """Generate expressive facial & body runtime BlendShapes for Godot 4 (talking, yelling, blink, smile, body)."""
     deltas_out: Dict[str, np.ndarray] = {}
 
     def make_delta(targets_weights: list[tuple[str, float]]) -> np.ndarray:
@@ -264,8 +267,74 @@ def compute_runtime_morph_deltas(
                     d[idxs] += td * float(w) * 0.1
         return d
 
+    # Compute exact morphed facial landmarks for clean anatomical Mouth_Open, Mouth_Oh, Angry_Brows, Blink
+    eye_l = base_verts_m[assets.groups["helper_l_eye"]["verts"]].mean(axis=0)
+    eye_r = base_verts_m[assets.groups["helper_r_eye"]["verts"]].mean(axis=0)
+    eye_mid = 0.5 * (eye_l + eye_r)
+    head_v = base_verts_m[assets.rig_bones[assets.bone_name_to_idx["head"]]["head_verts"]].mean(axis=0)
+    body_idx = assets.groups["body"]["verts"]
+    bv = base_verts_m[body_idx]
+
+    # Mouth center sits ~0.062m below eye midpoint, front of face (+Z > eye_mid.z - 0.015)
+    mouth_y = float(eye_mid[1]) - 0.063
+    mouth_z = float(eye_mid[2]) + 0.018
+    front_face = bv[:, 2] > float(eye_mid[2]) - 0.025
+
+    # 1. Smile & Frown (MakeHuman morph targets)
     deltas_out["Smile"] = make_delta([("mouth__mouth-angles-up", 1.0)])
     deltas_out["Frown"] = make_delta([("mouth__mouth-angles-down", 0.95)])
+
+    # 2. Mouth_Open (Talking / Yelling jaw + lower lip hinge drop)
+    d_open = np.zeros_like(base_verts_m, dtype=np.float32)
+    dx_m = np.abs(bv[:, 0] - float(eye_mid[0]))
+    dy_lower = bv[:, 1] - mouth_y
+    lower_lip_w = np.exp(-((dx_m / 0.042) ** 2)) * np.exp(-(((dy_lower + 0.014) / 0.024) ** 2)) * front_face
+    lower_lip_w *= np.clip((mouth_y + 0.002 - bv[:, 1]) / 0.008, 0.0, 1.0)
+    upper_lip_w = np.exp(-((dx_m / 0.032) ** 2)) * np.exp(-(((dy_lower - 0.007) / 0.009) ** 2)) * front_face
+    upper_lip_w *= np.clip((bv[:, 1] - mouth_y) / 0.006, 0.0, 1.0)
+    d_open[body_idx, 1] += (-0.024 * lower_lip_w + 0.0045 * upper_lip_w).astype(np.float32)
+    d_open[body_idx, 2] += (-0.005 * lower_lip_w + 0.002 * upper_lip_w).astype(np.float32)
+    deltas_out["Mouth_Open"] = d_open
+
+    # 3. Mouth_Oh (Rounded talking vowel viseme)
+    d_oh = make_delta([("mouth__mouth-scale-horiz-decr", 0.9)])
+    d_oh[body_idx, 1] += (-0.014 * lower_lip_w + 0.003 * upper_lip_w).astype(np.float32)
+    d_oh[body_idx, 2] += (0.006 * (lower_lip_w + upper_lip_w)).astype(np.float32)
+    deltas_out["Mouth_Oh"] = d_oh
+
+    # 4. Angry_Brows (Impatient / Yelling furrowed inner eyebrows + slight frown)
+    d_angry = make_delta([("mouth__mouth-angles-down", 0.55)])
+    brow_y = float(eye_mid[1]) + 0.020
+    brow_w = (
+        np.exp(-((dx_m / 0.028) ** 2))
+        * np.exp(-(((bv[:, 1] - brow_y) / 0.014) ** 2))
+        * (bv[:, 2] > float(eye_mid[2]) - 0.005)
+    )
+    sign_x = np.sign(bv[:, 0] - float(eye_mid[0]))
+    d_angry[body_idx, 1] += (-0.011 * brow_w).astype(np.float32)
+    d_angry[body_idx, 0] += (-0.004 * sign_x * brow_w).astype(np.float32)
+    d_angry[body_idx, 2] += (0.003 * brow_w).astype(np.float32)
+    deltas_out["Angry_Brows"] = d_angry
+
+    # 5. Blink (Smooth upper eyelid closure over both eyeballs)
+    d_blink = np.zeros_like(base_verts_m, dtype=np.float32)
+    for ec in (eye_l, eye_r):
+        ex = bv[:, 0] - float(ec[0])
+        ey = bv[:, 1] - (float(ec[1]) + 0.005)
+        ez = bv[:, 2] - float(ec[2])
+        lid_w = (
+            np.exp(-((ex / 0.015) ** 2))
+            * np.exp(-((ey / 0.0065) ** 2))
+            * (ez > -0.002)
+            * np.clip((bv[:, 1] - (float(ec[1]) - 0.001)) / 0.005, 0.0, 1.0)
+        )
+        d_blink[body_idx, 1] += (-0.011 * lid_w).astype(np.float32)
+        d_blink[body_idx, 2] += (0.0025 * lid_w).astype(np.float32)
+    deltas_out["Blink"] = d_blink
+
+    if face_only:
+        return deltas_out
+
     deltas_out["Heavier"] = make_delta(
         [
             ("torso__measure-waist-circ-incr", 0.85),

@@ -64,6 +64,11 @@ HeadwearStyle = Literal[
     "baseball_cap",
 ]
 
+HairBangsStyle = Literal["none", "side_swept", "curtain", "blunt", "wispy"]
+HairBackStyle = Literal["none", "low_bun", "high_bun", "ponytail", "long_braid", "twin_braids"]
+HairAccessoryStyle = Literal["none", "gajra", "ribbon", "headband", "hairpin"]
+FabricPhysicsPreset = Literal["cotton", "khadi", "silk", "denim", "wool", "linen"]
+
 TopStyle = Literal[
     "none",
     "kurta_long",
@@ -78,6 +83,12 @@ TopStyle = Literal[
     "choli_blouse",
     "sherwani",
     "saree_blouse",
+    "sewn_kurta",
+    "sewn_shirt",
+    "sewn_tshirt",
+    "sewn_hoodie",
+    "sewn_apron",
+    "sewn_vest",
 ]
 
 NecklineStyle = Literal[
@@ -102,6 +113,9 @@ BottomStyle = Literal[
     "lungi",
     "saree_skirt",
     "shorts",
+    "sewn_trousers",
+    "sewn_skirt",
+    "sewn_dhoti_wrap",
 ]
 
 DrapeStyle = Literal[
@@ -113,6 +127,10 @@ DrapeStyle = Literal[
     "dupatta_neck",
     "gamcha_shoulder",
     "shawl",
+    "sewn_dupatta",
+    "sewn_shawl",
+    "sewn_gamcha",
+    "sewn_apron_over",
 ]
 
 FootwearStyle = Literal[
@@ -253,6 +271,23 @@ class HairParams(BaseModel):
     custom_headwear_blend: float = Field(0.9, ge=0.0, le=1.0)
     hair_custom_mhclo: Optional[str] = None
     headwear_custom_mhclo: Optional[str] = None
+    # Modular Hair Studio sculpting & color grading
+    bangs_style: HairBangsStyle = "none"
+    back_style: HairBackStyle = "none"
+    accessory: HairAccessoryStyle = "none"
+    accessory_color: str = "#e84a5f"
+    crown_lift: float = Field(0.0, ge=-0.4, le=0.8)
+    side_width: float = Field(0.0, ge=-0.35, le=0.6)
+    hairline_height: float = Field(0.0, ge=-0.4, le=0.5)
+    bangs_length: float = Field(0.45, ge=0.0, le=1.0)
+    wave_amplitude: float = Field(0.0, ge=0.0, le=1.0)
+    part_shift: float = Field(0.0, ge=-1.0, le=1.0)
+    ombre_color: str = "#6b3e26"
+    ombre_blend: float = Field(0.0, ge=0.0, le=1.0)
+    highlight_color: str = "#a6754b"
+    highlight_blend: float = Field(0.0, ge=0.0, le=1.0)
+    graying_pattern: Literal["even", "temples", "streaks"] = "even"
+    oiled_sheen: float = Field(0.25, ge=0.0, le=1.0)
 
 
 class GarmentDecal(BaseModel):
@@ -272,6 +307,7 @@ class GarmentTextile(BaseModel):
     primary_color: str = "#d97724"
     accent_color: str = "#f2c94c"
     pattern: TextilePattern = "solid_cotton"
+    fabric_preset: FabricPhysicsPreset = "cotton"
     pattern_scale: float = Field(1.0, ge=0.25, le=4.0)
     border_width: float = Field(0.16, ge=0.02, le=0.40)
     roughness_bias: float = Field(0.0, ge=-0.4, le=0.4)
@@ -279,6 +315,11 @@ class GarmentTextile(BaseModel):
     custom_texture_b64: Optional[str] = None
     custom_texture_scale: float = Field(1.0, ge=0.25, le=6.0)
     custom_texture_blend: float = Field(1.0, ge=0.0, le=1.0)
+    uv_offset_x: float = Field(0.0, ge=-1.0, le=1.0)
+    uv_offset_y: float = Field(0.0, ge=-1.0, le=1.0)
+    uv_rotation_deg: float = Field(0.0, ge=-180.0, le=180.0)
+    uv_mirror_x: bool = False
+    uv_paint_b64: Optional[str] = None
     decals: List[GarmentDecal] = Field(default_factory=list)
 
 
@@ -299,6 +340,9 @@ class ClothingParams(BaseModel):
     top_sleeve_length: float = Field(0.88, ge=0.0, le=1.0)
     top_ease: float = Field(0.45, ge=0.0, le=1.0)
     top_flare: float = Field(0.35, ge=0.0, le=1.0)
+    top_side_slit: float = Field(0.35, ge=0.0, le=0.85)
+    top_cuff_flare: float = Field(0.25, ge=0.0, le=1.0)
+    top_waist_cinch: float = Field(0.0, ge=-0.4, le=0.6)
     top_custom_mhclo: Optional[str] = None
     top_custom_adjust: CustomMeshAdjust = Field(default_factory=CustomMeshAdjust)
     top_textile: GarmentTextile = Field(
@@ -335,7 +379,30 @@ class ClothingParams(BaseModel):
     footwear_custom_texture_b64: Optional[str] = None
     footwear_custom_texture_scale: float = Field(1.0, ge=0.25, le=6.0)
     footwear_custom_texture_blend: float = Field(0.92, ge=0.0, le=1.0)
+    # Physics-Based Cloth Sewing & Draping parameters
+    cloth_gravity: float = Field(1.0, ge=0.2, le=2.0)
+    cloth_stiffness: float = Field(0.78, ge=0.2, le=1.0)
+    cloth_sim_steps: int = Field(44, ge=15, le=90)
     cull_hidden_body: bool = True
+
+
+class SavedWardrobeItem(BaseModel):
+    """Reusable saved garment or full outfit stored in the persistent Manas Wardrobe Library."""
+
+    name: str = "My_Outfit"
+    slot: Literal["full_outfit", "top", "bottom", "drape", "footwear"] = "full_outfit"
+    description: str = ""
+    thumbnail_b64: Optional[str] = None
+    clothing: ClothingParams = Field(default_factory=ClothingParams)
+
+
+class SavedHairstyleItem(BaseModel):
+    """Reusable custom sculpted hairstyle stored in the persistent Manas Hair Library."""
+
+    name: str = "My_Hairstyle"
+    description: str = ""
+    thumbnail_b64: Optional[str] = None
+    hair: HairParams = Field(default_factory=HairParams)
 
 
 class BoneKeyframe(BaseModel):
@@ -422,6 +489,7 @@ class BatchSpec(BaseModel):
     gender_ratio_male: float = Field(0.5, ge=0.0, le=1.0)
     age_min: float = Field(0.2, ge=0.0, le=1.0)
     age_max: float = Field(0.85, ge=0.0, le=1.0)
-    wardrobe_theme: Literal["mixed", "urban_modern", "traditional_everyday", "festive", "casual_rural"] = "mixed"
+    wardrobe_theme: Literal["mixed", "urban_modern", "traditional_everyday", "festive", "casual_rural", "saved_library"] = "mixed"
+    saved_wardrobe_names: List[str] = Field(default_factory=list)
     export: ExportOptions = Field(default_factory=ExportOptions)
     output_dir: Optional[str] = None

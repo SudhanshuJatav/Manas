@@ -221,6 +221,15 @@ def _build_top(
     if top == "none":
         return None, 99.0, -1.0, empty_del
 
+    # Physics-Based 2D Pattern Cloth Sewing & XPBD Draping!
+    if top.startswith("sewn_") and not spec.clothing.top_custom_mhclo:
+        from .cloth_sewing import build_sewn_top
+
+        part = build_sewn_top(assets, verts, spec)
+        y_lo = float(part.positions[:, 1].min()) if len(part.positions) else tinfo["y_pelvis"]
+        sl_est = 0.0 if top in ("sewn_vest", "sewn_apron") else float(spec.clothing.top_sleeve_length)
+        return part, y_lo, sl_est, empty_del
+
     mh_lib = load_mhclo_library()
     mh_map = {
         "tshirt": "mh_relaxed_tee",
@@ -409,6 +418,14 @@ def _build_bottom(
     empty_del = np.zeros((0,), dtype=np.int32)
     if bot == "none":
         return None, -1.0, 99.0, empty_del
+
+    if bot.startswith("sewn_") and not spec.clothing.bottom_custom_mhclo:
+        from .cloth_sewing import build_sewn_bottom
+
+        part = build_sewn_bottom(assets, verts, spec)
+        y_hi = float(part.positions[:, 1].max()) if len(part.positions) else tinfo["y_waist"]
+        y_lo = float(part.positions[:, 1].min()) if len(part.positions) else tinfo["y_ankle"]
+        return part, y_hi, y_lo, empty_del
 
     mh_lib = load_mhclo_library()
     mh_map = {
@@ -693,6 +710,12 @@ def _build_drape(
     drape = spec.clothing.drape
     if drape == "none":
         return None, {}
+
+    if drape.startswith("sewn_"):
+        from .cloth_sewing import build_sewn_drape
+
+        part = build_sewn_drape(assets, verts, spec)
+        return part, {}
 
     pelvis = _bone_pos(assets, verts, "pelvis", "head")
     spine2 = _bone_pos(assets, verts, "spine_02", "head")
@@ -1175,7 +1198,7 @@ def build_clothing(
             tri_del = del_mask_v[body_tris[:, 0]] & del_mask_v[body_tris[:, 1]] & del_mask_v[body_tris[:, 2]]
             hidden |= tri_del & (~is_hand)
 
-        if spec.clothing.top != "none":
+        if spec.clothing.top != "none" and not spec.clothing.top.startswith("sewn_"):
             y_top_safe = tinfo["y_neck"] - 0.11
             y_bot_safe = top_y_hem + 0.055
             if y_top_safe > y_bot_safe:
@@ -1186,7 +1209,7 @@ def build_clothing(
                 arm_t_b = np.clip((np.abs(body_c[:, 0]) - sh_x) / max(hand_x - sh_x, 0.12), 0.0, 1.0)
                 hidden |= is_arm & (~is_hand) & (arm_t_b > 0.08) & (arm_t_b < top_sleeve_t - 0.14)
 
-        if spec.clothing.bottom != "none":
+        if spec.clothing.bottom != "none" and not spec.clothing.bottom.startswith("sewn_"):
             y_top_safe = bot_y_top - 0.045
             y_bot_safe = bot_y_bot + 0.065
             if y_top_safe > y_bot_safe:

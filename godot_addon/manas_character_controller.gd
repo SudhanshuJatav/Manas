@@ -98,6 +98,24 @@ func set_hand_grip(side: String, curl: float) -> void:
 			skeleton.set_bone_pose_rotation(tidx, Quaternion.from_euler(Vector3(deg_to_rad(tdeg * 0.6), deg_to_rad(tdeg * sign), 0.0)))
 
 
+func attach_prop(socket_name: String, prop_node: Node3D) -> BoneAttachment3D:
+	## Attach any prop (chai glass, kettle, bag, hat) to Socket_Hand_R, Socket_Hand_L, Socket_Head, or Socket_Back!
+	if skeleton == null or skeleton.find_bone(socket_name) < 0:
+		push_warning("ManasCharacterController: socket bone not found: " + socket_name)
+		return null
+	var attach := BoneAttachment3D.new()
+	attach.name = "Attach_" + socket_name
+	attach.bone_name = socket_name
+	skeleton.add_child(attach)
+	attach.add_child(prop_node)
+	return attach
+
+
+func set_expression(expression_name: String, weight: float) -> void:
+	## Drive Manas facial BlendShapes: "Smile", "Frown", "Mouth_Open", "Mouth_Oh", "Angry_Brows", "Blink"
+	_set_blend_shape(expression_name, clampf(weight, 0.0, 1.0))
+
+
 func _setup_rigify_ik_helpers(start_immediately: bool) -> void:
 	## Creates editable Marker3D targets positioned at Manas's Rigify-style IK helper bones
 	## and wires Godot 4 SkeletonIK3D chains for both arms and both legs!

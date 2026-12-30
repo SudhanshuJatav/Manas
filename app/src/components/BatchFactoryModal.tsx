@@ -124,6 +124,7 @@ export const BatchFactoryModal: React.FC<BatchFactoryModalProps> = ({ open, base
             onChange={setWardrobeTheme}
             options={[
               { value: 'mixed', label: 'Mixed Everyday + Traditional' },
+              { value: 'saved_library', label: 'My Saved Wardrobe Library (Custom Outfits)' },
               { value: 'urban_modern', label: 'Urban Modern' },
               { value: 'traditional_everyday', label: 'Traditional Everyday' },
               { value: 'festive', label: 'Festive / Formal Ethnic' },

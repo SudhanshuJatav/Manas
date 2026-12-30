@@ -208,23 +208,35 @@ def _apply_custom_texture_and_decals(
     """Composite user-uploaded custom fabric texture + built-in/custom clip art decals onto garment albedo."""
     out = albedo_img.convert("RGBA")
 
-    # 1. Optional custom uploaded fabric texture (tiled by custom_texture_scale & blended by custom_texture_blend)
+    # 1. Optional custom uploaded fabric texture (with scale, offset, rotation, mirror & blend!)
     custom_tex = _decode_b64_image(textile.custom_texture_b64)
     if custom_tex is not None and textile.custom_texture_blend > 0.01:
+        if textile.uv_mirror_x:
+            custom_tex = custom_tex.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        if abs(textile.uv_rotation_deg) > 0.2:
+            custom_tex = custom_tex.rotate(-float(textile.uv_rotation_deg), resample=Image.Resampling.BICUBIC, expand=False)
         tile_scale = float(np.clip(textile.custom_texture_scale, 0.25, 6.0))
         tile_px = max(16, int(round(size / tile_scale)))
         resized = custom_tex.resize((tile_px, tile_px), Image.Resampling.BILINEAR)
         tiled = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        for ty in range(0, size, tile_px):
-            for tx in range(0, size, tile_px):
+        ox = int(round(float(textile.uv_offset_x) * size)) % tile_px
+        oy = int(round(float(textile.uv_offset_y) * size)) % tile_px
+        for ty in range(-tile_px + oy, size + tile_px, tile_px):
+            for tx in range(-tile_px + ox, size + tile_px, tile_px):
                 tiled.paste(resized, (tx, ty))
         blend = float(np.clip(textile.custom_texture_blend, 0.0, 1.0))
-        # Blend preserving subtle underlying weave shading
         base_arr = np.asarray(out, dtype=np.float32)
         tex_arr = np.asarray(tiled, dtype=np.float32)
         alpha = (tex_arr[:, :, 3:4] / 255.0) * blend
         blended_rgb = base_arr[:, :, :3] * (1.0 - alpha) + tex_arr[:, :, :3] * alpha
         out = Image.fromarray(np.clip(blended_rgb, 0, 255).astype(np.uint8), mode="RGB").convert("RGBA")
+
+    # 1.5 Optional 2D UV Canvas Hand-Painted Layer (Wardrobe Studio brush painting!)
+    if textile.uv_paint_b64:
+        paint_im = _decode_b64_image(textile.uv_paint_b64)
+        if paint_im is not None:
+            paint_im = paint_im.resize((size, size), Image.Resampling.BILINEAR)
+            out = Image.alpha_composite(out, paint_im)
 
     # 2. Layer clip art stamps / uploaded PNG stickers
     for decal in textile.decals:
@@ -658,39 +670,65 @@ def generate_eye_textures(spec: CharacterSpec, size: int = 128) -> PBRMaterialTe
 
 def generate_hair_textures(spec: CharacterSpec, size: int = 256) -> PBRMaterialTextures:
     rng = np.random.default_rng(spec.seed + 303)
-    base = np.array(hex_to_rgb(spec.hair.color), dtype=np.float32)
-    gray = float(np.clip(spec.hair.graying, 0.0, 1.0))
+    h = spec.hair
+    base = np.array(hex_to_rgb(h.color), dtype=np.float32)
+    gray = float(np.clip(h.graying, 0.0, 1.0))
 
     u = np.linspace(0, 1, size, dtype=np.float32)[None, :]
     v = np.linspace(0, 1, size, dtype=np.float32)[:, None]
 
-    # Rich multi-frequency anisotropic hair strand shading (looks natural on sculpted CC0 hair!)
+    # Rich multi-frequency anisotropic hair strand shading
     stripes = (
         0.48 * np.sin(u * 2.0 * np.pi * 34.0)
         + 0.32 * np.sin(u * 2.0 * np.pi * 89.0 + 1.3)
         + 0.20 * rng.normal(0.0, 1.0, (1, size))
     )
-    sheen_band = np.exp(-(((v - 0.35) / 0.18) ** 2)) * 22.0
+    sheen_pow = 0.55 + 1.15 * float(np.clip(h.oiled_sheen, 0.0, 1.0))
+    sheen_band = np.exp(-(((v - 0.35) / 0.18) ** 2)) * 24.0 * sheen_pow
     root_ao = 0.72 + 0.32 * np.clip(v * 1.35, 0.0, 1.0)
-    gray_mask = (rng.random((1, size)) < gray * 0.85).astype(np.float32)
+
+    # Graying patterns (even salt-and-pepper, temples-first, or bold streaks)
+    if h.graying_pattern == "temples":
+        temple_band = (np.abs(u - 0.25) < 0.12) | (np.abs(u - 0.75) < 0.12)
+        gray_mask = (rng.random((1, size)) < gray * 0.95).astype(np.float32) * (0.25 + 0.75 * temple_band.astype(np.float32))
+    elif h.graying_pattern == "streaks":
+        streak_w = (np.sin(u * np.pi * 10.0) > 0.65).astype(np.float32)
+        gray_mask = streak_w * gray * 0.9
+    else:
+        gray_mask = (rng.random((1, size)) < gray * 0.85).astype(np.float32)
     gray_rgb = np.array([196.0, 196.0, 200.0], dtype=np.float32)
 
-    col = base[None, None, :] * (1.0 - gray_mask[:, :, None] * 0.85) + gray_rgb[None, None, :] * (gray_mask[:, :, None] * 0.85)
+    col = np.broadcast_to(base[None, None, :], (size, size, 3)).copy()
+
+    # Root-to-Tip Ombre / Dyed Tips gradient
+    if h.ombre_blend > 0.01:
+        ombre_rgb = np.array(hex_to_rgb(h.ombre_color), dtype=np.float32)
+        tip_t = np.clip((v - 0.38) / 0.52, 0.0, 1.0) * float(h.ombre_blend)
+        col = col * (1.0 - tip_t[:, :, None]) + ombre_rgb[None, None, :] * tip_t[:, :, None]
+
+    # Highlight Streaks
+    if h.highlight_blend > 0.01:
+        hl_rgb = np.array(hex_to_rgb(h.highlight_color), dtype=np.float32)
+        hl_mask = np.clip((np.sin(u * 2.0 * np.pi * 14.0 + 0.7) - 0.45) / 0.55, 0.0, 1.0) * float(h.highlight_blend) * 0.75
+        col = col * (1.0 - hl_mask[:, :, None]) + hl_rgb[None, None, :] * hl_mask[:, :, None]
+
+    col = col * (1.0 - gray_mask[:, :, None] * 0.85) + gray_rgb[None, None, :] * (gray_mask[:, :, None] * 0.85)
     col = col * root_ao[:, :, None] + stripes[:, :, None] * 14.0 + sheen_band[:, :, None] * 0.65
     albedo = Image.fromarray(np.clip(col, 10, 248).astype(np.uint8), mode="RGB")
 
-    if spec.hair.custom_hair_texture_b64:
-        c_hair = _decode_b64_image(spec.hair.custom_hair_texture_b64)
+    if h.custom_hair_texture_b64:
+        c_hair = _decode_b64_image(h.custom_hair_texture_b64)
         if c_hair is not None:
             c_hair = c_hair.resize((size, size), Image.Resampling.BILINEAR)
             b_arr = np.asarray(albedo, dtype=np.float32)
             h_arr = np.asarray(c_hair, dtype=np.float32)
-            al = (h_arr[:, :, 3:4] / 255.0) * float(np.clip(spec.hair.custom_hair_blend, 0.0, 1.0))
+            al = (h_arr[:, :, 3:4] / 255.0) * float(np.clip(h.custom_hair_blend, 0.0, 1.0))
             albedo = Image.fromarray(np.clip(b_arr * (1.0 - al) + h_arr[:, :, :3] * al, 0, 255).astype(np.uint8), mode="RGB")
 
+    base_rough = 165.0 - float(np.clip(h.oiled_sheen, 0.0, 1.0)) * 88.0
     orm_arr = np.zeros((size, size, 3), dtype=np.uint8)
     orm_arr[:, :, 0] = np.clip(root_ao * 245, 130, 255).astype(np.uint8)
-    orm_arr[:, :, 1] = np.clip(142 - sheen_band * 1.4, 80, 190).astype(np.uint8)
+    orm_arr[:, :, 1] = np.clip(base_rough - sheen_band * 1.1, 45, 215).astype(np.uint8)
     orm_arr[:, :, 2] = 0
     return PBRMaterialTextures(name="Hair", albedo=albedo, orm=Image.fromarray(orm_arr, mode="RGB"), double_sided=True)
 
@@ -702,7 +740,7 @@ def generate_textile_textures(
     size: int = 512,
     double_sided: bool = False,
 ) -> PBRMaterialTextures:
-    """Procedural Indian Textile PBR Baker with customizable border width, pattern scale, and sheen."""
+    """Procedural Indian Textile PBR Baker with fabric physics roughness, UV transforms, 2D paint layer & decals."""
     rng = np.random.default_rng(seed)
     c1 = np.array(hex_to_rgb(textile.primary_color), dtype=np.float32)
     c2 = np.array(hex_to_rgb(textile.accent_color), dtype=np.float32)
@@ -710,10 +748,14 @@ def generate_textile_textures(
     bw = float(np.clip(textile.border_width, 0.02, 0.40))
 
     yy, xx = np.mgrid[0:size, 0:size].astype(np.float32) / float(size)
-    weave = (np.sin(xx * size * 1.45) * 0.5 + np.sin(yy * size * 1.45) * 0.5) * 4.5
+    weave_amp = {"khadi": 7.5, "wool": 8.0, "denim": 6.5, "linen": 5.5, "silk": 1.8}.get(textile.fabric_preset, 4.5)
+    weave = (np.sin(xx * size * 1.45) * 0.5 + np.sin(yy * size * 1.45) * 0.5) * weave_amp
 
+    fabric_rough = {"silk": 92.0, "cotton": 198.0, "linen": 208.0, "denim": 218.0, "khadi": 226.0, "wool": 236.0}.get(
+        textile.fabric_preset, 200.0
+    )
     albedo = np.broadcast_to(c1[None, None, :], (size, size, 3)).copy()
-    roughness = np.full((size, size), 205.0, dtype=np.float32)
+    roughness = np.full((size, size), fabric_rough, dtype=np.float32)
     metallic = np.zeros((size, size), dtype=np.float32)
     ao = np.full((size, size), 245.0, dtype=np.float32)
 
@@ -730,7 +772,7 @@ def generate_textile_textures(
 
     elif pat == "zari_border":
         albedo += weave[:, :, None] * 0.7
-        roughness[:] = 155.0
+        roughness[:] = min(fabric_rough, 165.0)
         b_start = 1.0 - bw
         border_band = (yy > b_start) | (yy < bw * 0.35)
         thin_stripe = ((yy > b_start - 0.028) & (yy < b_start - 0.008)) | ((yy > bw * 0.38) & (yy < bw * 0.46))
@@ -801,7 +843,7 @@ def generate_textile_textures(
         ao -= np.abs(fold) * 1.2
 
     albedo_img = Image.fromarray(np.clip(albedo, 10, 250).astype(np.uint8), mode="RGB")
-    if textile.custom_texture_b64 or textile.decals:
+    if textile.custom_texture_b64 or textile.uv_paint_b64 or textile.decals:
         albedo_img = _apply_custom_texture_and_decals(albedo_img, textile, size=size)
 
     orm_arr = np.stack(

@@ -14,9 +14,12 @@ import {
   Bone,
   Hand,
   FileUp,
+  Smile,
+  Box,
 } from 'lucide-react';
 import type { BonePose, CustomAnimationClip } from '../types';
 import { POSEABLE_BONES, type IKHandleId } from './Viewport3D';
+import { RigPicker2D } from './RigPicker2D';
 import {
   DEFAULT_HAND_STATE,
   HAND_POSE_PRESETS,
@@ -25,7 +28,7 @@ import {
   type HandFingerState,
 } from '../utils/ikSolver';
 import { importMixamoAnimationFile } from '../utils/mixamoImporter';
-import { Section, SliderRow, ToggleRow } from './Controls';
+import { Section, SliderRow } from './Controls';
 
 interface AnimationStudioPanelProps {
   poseMode: boolean;
@@ -45,6 +48,8 @@ interface AnimationStudioPanelProps {
   onCopyPose: () => void;
   onPastePose: () => void;
   hasCopiedPose: boolean;
+  expressions: Record<string, number>;
+  onExpressionsChange: (next: Record<string, number>) => void;
   savedLibrary: CustomAnimationClip[];
   activeCustomClip: CustomAnimationClip | null;
   onSaveClipToLibrary: (clip: CustomAnimationClip) => void;
@@ -64,6 +69,14 @@ const IK_HANDLES: { id: IKHandleId; label: string; desc: string }[] = [
   { id: 'CTRL_COG', label: 'COG / Hips', desc: 'Master Root' },
 ];
 
+const EXPRESSION_PRESETS: Record<string, { label: string; values: Record<string, number> }> = {
+  neutral: { label: 'Neutral', values: { Smile: 0, Frown: 0, Mouth_Open: 0, Mouth_Oh: 0, Angry_Brows: 0, Blink: 0 } },
+  talk: { label: 'Talk', values: { Smile: 0.25, Frown: 0, Mouth_Open: 0.65, Mouth_Oh: 0.35, Angry_Brows: 0, Blink: 0 } },
+  yell: { label: 'Yell!', values: { Smile: 0, Frown: 0.6, Mouth_Open: 1.0, Mouth_Oh: 0.25, Angry_Brows: 1.0, Blink: 0 } },
+  happy: { label: 'Happy', values: { Smile: 0.9, Frown: 0, Mouth_Open: 0.25, Mouth_Oh: 0, Angry_Brows: 0, Blink: 0.1 } },
+  blink: { label: 'Blink', values: { Smile: 0.15, Frown: 0, Mouth_Open: 0, Mouth_Oh: 0, Angry_Brows: 0, Blink: 1.0 } },
+};
+
 export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
   selectedBone,
   onSelectBone,
@@ -80,6 +93,8 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
   onCopyPose,
   onPastePose,
   hasCopiedPose,
+  expressions,
+  onExpressionsChange,
   savedLibrary,
   activeCustomClip,
   onSaveClipToLibrary,
@@ -160,10 +175,33 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
     }
   };
 
+  const setExpr = (key: string, val: number) => {
+    onExpressionsChange({ ...expressions, [key]: val });
+  };
+
   return (
     <div className="space-y-2.5 p-2.5">
+      {/* 0. Visual 2D Humanoid Rig Picker */}
+      <Section title="2D Rig Picker (1-Click Joint & IK Select)" defaultOpen>
+        <RigPicker2D
+          selectedBone={selectedBone}
+          selectedIKHandle={selectedIKHandle}
+          onPickBoneFK={(b) => {
+            onPoseModeChange(true);
+            onSelectIKHandle(null);
+            onSelectBone(b);
+            onGizmoModeChange('rotate');
+          }}
+          onPickIK={(h) => {
+            onPoseModeChange(true);
+            onSelectIKHandle(h);
+            onGizmoModeChange('translate');
+          }}
+        />
+      </Section>
+
       {/* 1. Rigify-Style Limb IK Controls */}
-      <Section title="Rigify Limb IK Controls (Instant 3D Drag)" defaultOpen>
+      <Section title="Rigify Limb IK Controls (G = Move, R = Rotate)">
         <div className="grid grid-cols-2 gap-1.5">
           {IK_HANDLES.map((h) => {
             const active = selectedIKHandle === h.id;
@@ -189,6 +227,34 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
               </button>
             );
           })}
+        </div>
+      </Section>
+
+      {/* 1b. Facial Expressions & Talking/Yelling Visemes (Godot BlendShapes) */}
+      <Section title="Facial Expressions (Talking / Yelling / Blink)">
+        <div className="grid grid-cols-5 gap-1">
+          {Object.entries(EXPRESSION_PRESETS).map(([k, preset]) => (
+            <button
+              key={k}
+              onClick={() => onExpressionsChange({ ...expressions, ...preset.values })}
+              className="flex items-center justify-center gap-0.5 rounded border border-[#3e424b] bg-[#24262b] py-1 text-[9px] font-medium text-[#dde2eb] hover:border-[#e87a24] hover:text-white"
+            >
+              <Smile className="h-2.5 w-2.5 text-[#e87a24]" />
+              {preset.label}
+            </button>
+          ))}
+        </div>
+        <SliderRow label="Mouth Open (Talk/Yell)" value={expressions.Mouth_Open ?? 0} min={0} max={1} step={0.02} onChange={(v) => setExpr('Mouth_Open', v)} />
+        <SliderRow label="Mouth Oh (Viseme)" value={expressions.Mouth_Oh ?? 0} min={0} max={1} step={0.02} onChange={(v) => setExpr('Mouth_Oh', v)} />
+        <SliderRow label="Angry Brows (Yell)" value={expressions.Angry_Brows ?? 0} min={0} max={1} step={0.02} onChange={(v) => setExpr('Angry_Brows', v)} />
+        <SliderRow label="Blink (Eyelids)" value={expressions.Blink ?? 0} min={0} max={1} step={0.02} onChange={(v) => setExpr('Blink', v)} />
+        <SliderRow label="Smile" value={expressions.Smile ?? 0} min={0} max={1} step={0.02} onChange={(v) => setExpr('Smile', v)} />
+        <SliderRow label="Frown" value={expressions.Frown ?? 0} min={0} max={1} step={0.02} onChange={(v) => setExpr('Frown', v)} />
+        <div className="flex items-start gap-1.5 rounded border border-[#38414f] bg-[#1e2430] px-2 py-1.5 text-[9px] text-[#9eb6db]">
+          <Box className="mt-0.5 h-3 w-3 shrink-0 text-[#72a7f2]" />
+          <span>
+            Exported to Godot 4 with 4 prop sockets (<code className="text-white">Socket_Hand_R</code>, <code className="text-white">Socket_Hand_L</code>, <code className="text-white">Socket_Head</code>, <code className="text-white">Socket_Back</code>) for teacups, kettles &amp; trays.
+          </span>
         </div>
       </Section>
 

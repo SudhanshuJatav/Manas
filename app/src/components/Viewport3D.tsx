@@ -159,7 +159,7 @@ interface Viewport3DProps {
   glbBuffer: ArrayBuffer | null;
   stats: CharacterStats | null;
   loading: boolean;
-  workspaceMode: 'design' | 'animation';
+  workspaceMode: 'design' | 'wardrobe' | 'hair' | 'animation';
   styleMode: StyleMode;
   shadingMode: ShadingMode;
   poseMode: boolean;
@@ -170,6 +170,9 @@ interface Viewport3DProps {
   onSelectIKHandle: (h: IKHandleId | null) => void;
   gizmoMode: 'translate' | 'rotate';
   onGizmoModeChange: (m: 'translate' | 'rotate') => void;
+  axisLock?: 'XYZ' | 'X' | 'Y' | 'Z';
+  onAxisLockChange?: (a: 'XYZ' | 'X' | 'Y' | 'Z') => void;
+  expressions?: Record<string, number>;
   bonePoses: Record<string, BonePose>;
   onBatchBonePoseChange: (patch: Record<string, BonePose>) => void;
   onPoseDragEnd?: (finalPatch?: Record<string, BonePose>) => void;
@@ -181,7 +184,10 @@ interface Viewport3DProps {
   onTimeUpdate: (t: number, duration: number) => void;
   onBuiltInClipsLoaded: (names: string[]) => void;
   captureRequestRef: React.MutableRefObject<(() => Record<string, BonePose>) | null>;
-  cameraPresetRef?: React.MutableRefObject<((preset: 'full' | 'face' | 'hands' | 'shoes') => void) | null>;
+  captureSnapshotRef?: React.MutableRefObject<(() => string | null) | null>;
+  cameraPresetRef?: React.MutableRefObject<
+    ((preset: 'full' | 'face' | 'hands' | 'shoes' | 'side' | 'back' | 'top' | 'wireframe') => void) | null
+  >;
   onStyleModeChange: (m: StyleMode) => void;
   onShadingModeChange: (s: ShadingMode) => void;
 }
@@ -201,6 +207,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   onSelectIKHandle,
   gizmoMode,
   onGizmoModeChange,
+  axisLock = 'XYZ',
+  onAxisLockChange,
+  expressions,
   bonePoses,
   onBatchBonePoseChange,
   onPoseDragEnd,
@@ -212,11 +221,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   onTimeUpdate,
   onBuiltInClipsLoaded,
   captureRequestRef,
+  captureSnapshotRef,
   cameraPresetRef,
   onStyleModeChange,
   onShadingModeChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
@@ -407,9 +418,40 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       if (preset === 'face') setCameraPreset([0, 1.50, 0.85], [0, 1.47, 0]);
       else if (preset === 'hands') focusHandsCamera();
       else if (preset === 'shoes') setCameraPreset([0.32, 0.24, 0.98], [0, 0.14, 0.04]);
+      else if (preset === 'side') setCameraPreset([2.6, 1.0, 0.15], [0, 0.9, 0]);
+      else if (preset === 'back') setCameraPreset([0, 1.05, -3.2], [0, 0.9, 0]);
+      else if (preset === 'top') setCameraPreset([0, 3.6, 0.35], [0, 0.9, 0]);
+      else if (preset === 'wireframe') setWireframe((w) => !w);
       else setCameraPreset([0.35, 1.0, 3.45], [0, 0.9, 0]);
     };
   }, [cameraPresetRef]);
+
+  useEffect(() => {
+    if (!captureSnapshotRef) return;
+    captureSnapshotRef.current = () => {
+      const renderer = rendererRef.current;
+      const scene = sceneRef.current;
+      const camera = cameraRef.current;
+      if (!renderer || !scene || !camera) return null;
+      try {
+        renderer.render(scene, camera);
+        const src = renderer.domElement;
+        const size = 220;
+        const out = document.createElement('canvas');
+        out.width = size;
+        out.height = size;
+        const ctx = out.getContext('2d');
+        if (!ctx) return null;
+        const side = Math.min(src.width, src.height);
+        const sx = Math.max(0, (src.width - side) * 0.5);
+        const sy = Math.max(0, (src.height - side) * 0.35);
+        ctx.drawImage(src, sx, sy, side, side, 0, 0, size, size);
+        return out.toDataURL('image/jpeg', 0.82);
+      } catch {
+        return null;
+      }
+    };
+  }, [captureSnapshotRef]);
 
   // Initialize Blender-style 3D Viewport + Zero-Latency TransformControls once
   useEffect(() => {
@@ -425,13 +467,18 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     camera.position.set(0.42, 1.02, 3.45);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
+    });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(el.clientWidth, el.clientHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
+    rendererRef.current = renderer;
     el.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -764,12 +811,18 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         node.getWorldPosition(dummy.position);
         node.getWorldQuaternion(dummy.quaternion);
       }
+      tCtrl.showX = axisLock === 'XYZ' || axisLock === 'X';
+      tCtrl.showY = axisLock === 'XYZ' || axisLock === 'Y';
+      tCtrl.showZ = axisLock === 'XYZ' || axisLock === 'Z';
       tCtrl.setMode(selectedIKHandle === 'CTRL_COG' ? gizmoMode : 'translate');
       tCtrl.setSpace('world');
       tCtrl.attach(dummy);
     } else {
       const node = bmap[selectedBone];
       if (node) {
+        tCtrl.showX = axisLock === 'XYZ' || axisLock === 'X';
+        tCtrl.showY = axisLock === 'XYZ' || axisLock === 'Y';
+        tCtrl.showZ = axisLock === 'XYZ' || axisLock === 'Z';
         tCtrl.setMode(selectedBone === 'Hips' ? gizmoMode : 'rotate');
         tCtrl.setSpace('local');
         tCtrl.attach(node);
@@ -777,7 +830,23 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         tCtrl.detach();
       }
     }
-  }, [workspaceMode, poseMode, selectedBone, selectedIKHandle, gizmoMode, showRigWidgets, glbBuffer]);
+  }, [workspaceMode, poseMode, selectedBone, selectedIKHandle, gizmoMode, axisLock, showRigWidgets, glbBuffer]);
+
+  // Live 60 FPS Facial BlendShape Expressions (Smile, Frown, Mouth_Open, Mouth_Oh, Angry_Brows, Blink)
+  useEffect(() => {
+    const root = modelGroupRef.current;
+    if (!root || !expressions) return;
+    root.traverse((obj: any) => {
+      if (obj.isMesh && obj.morphTargetDictionary && obj.morphTargetInfluences) {
+        for (const [k, val] of Object.entries(expressions)) {
+          const idx = obj.morphTargetDictionary[k];
+          if (idx !== undefined) {
+            obj.morphTargetInfluences[idx] = val;
+          }
+        }
+      }
+    });
+  }, [expressions, glbBuffer]);
 
   // Load new GLB
   useEffect(() => {
@@ -923,6 +992,28 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
                   <RefreshCw className="h-3 w-3" /> FK Rotate (R)
                 </button>
               </div>
+              <div className="flex items-center gap-0.5 rounded border border-[#444] bg-[#1e1e1e] p-0.5 text-[10px]">
+                {(['XYZ', 'X', 'Y', 'Z'] as const).map((ax) => (
+                  <button
+                    key={ax}
+                    onClick={() => onAxisLockChange?.(ax)}
+                    title={`Axis Lock: ${ax} (Press X/Y/Z)`}
+                    className={`rounded px-1.5 py-0.5 font-mono font-semibold ${
+                      axisLock === ax
+                        ? ax === 'X'
+                          ? 'bg-rose-600 text-white'
+                          : ax === 'Y'
+                            ? 'bg-emerald-600 text-white'
+                            : ax === 'Z'
+                              ? 'bg-sky-600 text-white'
+                              : 'bg-[#4a4f5a] text-white'
+                        : 'text-[#9aa0ac] hover:text-white'
+                    }`}
+                  >
+                    {ax}
+                  </button>
+                ))}
+              </div>
               <button
                 onClick={() => setShowRigWidgets((v) => !v)}
                 className={`rounded border px-2 py-0.5 text-[10px] ${
@@ -978,7 +1069,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             <button onClick={() => setCameraPreset([0, 1.05, -3.2], [0, 0.9, 0])} className="rounded px-1.5 hover:bg-[#3a3a3a] hover:text-white">Back</button>
           </div>
 
-          <button onClick={() => setWireframe((w) => !w)} title="Wireframe" className={`rounded p-1 ${wireframe ? 'bg-[#4772b3] text-white' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}>
+          <button onClick={() => setWireframe((w) => !w)} title="Wireframe (Z)" className={`rounded p-1 ${wireframe ? 'bg-[#4772b3] text-white' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}>
             <Grid className="h-3.5 w-3.5" />
           </button>
           <button onClick={() => setSolidClay((c) => !c)} title="Clay Shading" className={`rounded p-1 ${solidClay ? 'bg-[#4772b3] text-white' : 'text-[#aaa] hover:bg-[#3a3a3a]'}`}>
@@ -1003,10 +1094,14 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           {workspaceMode === 'animation'
             ? poseMode
               ? selectedIKHandle
-                ? `IK Handle: ${selectedIKHandle}`
-                : `FK Bone: ${selectedBone}`
+                ? `IK Handle: ${selectedIKHandle}${axisLock !== 'XYZ' ? ` [${axisLock}]` : ''}`
+                : `FK Bone: ${selectedBone}${axisLock !== 'XYZ' ? ` [${axisLock}]` : ''}`
               : `Playback: ${activeClip}`
-            : 'Design Viewport'}
+            : workspaceMode === 'wardrobe'
+              ? 'Wardrobe Studio (Physics Sewing)'
+              : workspaceMode === 'hair'
+                ? 'Hair Studio (Modular Sculpt)'
+                : 'Character Studio'}
         </div>
         {stats && (
           <>

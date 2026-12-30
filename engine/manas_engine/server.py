@@ -19,19 +19,24 @@ from pydantic import BaseModel
 
 from .assets import load_assets
 from .batch import generate_batch_crowd
+from .cloth_sewing import FABRIC_PHYSICS, get_uv_pattern_guides
 from .glb_exporter import assemble_character, export_character_package, export_glb_bytes
 from .mhclo_loader import load_free_mesh_library, load_mhclo_library, register_custom_mesh_file, register_user_mhclo
 from .presets import get_presets, randomize_filtered, randomize_indian_character
-from .schema import BatchSpec, CharacterSpec, CustomAnimationClip, RandomizeFilters
+from .schema import (
+    BatchSpec,
+    CharacterSpec,
+    CustomAnimationClip,
+    RandomizeFilters,
+    SavedHairstyleItem,
+    SavedWardrobeItem,
+)
 from .skin_textiles import CLIPART_CATALOG
 
 
-def _resolve_anim_library_dir() -> pathlib.Path:
-    env_dir = os.environ.get("MANAS_ANIM_LIB_DIR")
-    if env_dir:
-        p = pathlib.Path(env_dir)
-    else:
-        p = pathlib.Path(__file__).resolve().parents[2] / "saved_animations"
+def _resolve_library_dir(env_var: str, folder_name: str) -> pathlib.Path:
+    env_dir = os.environ.get(env_var)
+    p = pathlib.Path(env_dir) if env_dir else (pathlib.Path(__file__).resolve().parents[2] / folder_name)
     try:
         p.mkdir(parents=True, exist_ok=True)
         probe = p / ".write_probe"
@@ -39,14 +44,26 @@ def _resolve_anim_library_dir() -> pathlib.Path:
         probe.unlink(missing_ok=True)
         return p
     except Exception:
-        fallback = pathlib.Path(tempfile.gettempdir()) / "manas_saved_animations"
+        fallback = pathlib.Path(tempfile.gettempdir()) / f"manas_{folder_name}"
         fallback.mkdir(parents=True, exist_ok=True)
         return fallback
 
 
+def _resolve_anim_library_dir() -> pathlib.Path:
+    return _resolve_library_dir("MANAS_ANIM_LIB_DIR", "saved_animations")
+
+
+def _resolve_wardrobe_library_dir() -> pathlib.Path:
+    return _resolve_library_dir("MANAS_WARDROBE_DIR", "saved_wardrobe")
+
+
+def _resolve_hair_library_dir() -> pathlib.Path:
+    return _resolve_library_dir("MANAS_HAIR_DIR", "saved_hairstyles")
+
+
 def _safe_slug(name: str) -> str:
     clean = "".join(c if (c.isalnum() or c in "_-") else "_" for c in name.strip())
-    return clean or "Manas_Clip"
+    return clean or "Manas_Item"
 
 
 @asynccontextmanager
@@ -56,7 +73,7 @@ async def _lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Manas Character Studio Engine", version="4.0.0", lifespan=_lifespan)
+app = FastAPI(title="Manas Character Studio Engine", version="5.0.0", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -75,7 +92,7 @@ def health():
     return {
         "status": "ok",
         "app": "Manas",
-        "version": "4.0.0",
+        "version": "5.0.0",
         "targets_loaded": len(assets.targets),
         "bones": len(assets.rig_bones),
         "mhclo_assets": len(mh_lib),
@@ -247,6 +264,80 @@ def export_animation_library_glb(spec: CharacterSpec):
             "Access-Control-Expose-Headers": "Content-Disposition",
         },
     )
+
+
+@app.get("/api/wardrobe/uv-guides")
+def wardrobe_uv_guides(slot: str = "top", style: str = "sewn_kurta"):
+    return {
+        "slot": slot,
+        "style": style,
+        "guides": get_uv_pattern_guides(slot, style),
+        "fabrics": {k: {"label": v.label, "stiffness": v.stiffness, "bend": v.bend, "gravity": v.gravity_scale} for k, v in FABRIC_PHYSICS.items()},
+    }
+
+
+@app.get("/api/wardrobe/library")
+def list_saved_wardrobe():
+    lib_dir = _resolve_wardrobe_library_dir()
+    items = []
+    for p in sorted(lib_dir.glob("*.json")):
+        try:
+            items.append(json.loads(p.read_text(encoding="utf-8")))
+        except Exception:
+            continue
+    return {"items": items}
+
+
+@app.post("/api/wardrobe/library")
+def save_wardrobe_item(item: SavedWardrobeItem):
+    lib_dir = _resolve_wardrobe_library_dir()
+    slug = _safe_slug(item.name)
+    out = lib_dir / f"{slug}.json"
+    out.write_text(item.model_dump_json(indent=2), encoding="utf-8")
+    return {"saved": True, "name": item.name, "slot": item.slot, "path": str(out)}
+
+
+@app.delete("/api/wardrobe/library/{item_name}")
+def delete_wardrobe_item(item_name: str):
+    lib_dir = _resolve_wardrobe_library_dir()
+    slug = _safe_slug(item_name)
+    target = lib_dir / f"{slug}.json"
+    if target.exists():
+        target.unlink()
+        return {"deleted": True, "name": item_name}
+    return {"deleted": False, "name": item_name}
+
+
+@app.get("/api/hair/library")
+def list_saved_hairstyles():
+    lib_dir = _resolve_hair_library_dir()
+    items = []
+    for p in sorted(lib_dir.glob("*.json")):
+        try:
+            items.append(json.loads(p.read_text(encoding="utf-8")))
+        except Exception:
+            continue
+    return {"items": items}
+
+
+@app.post("/api/hair/library")
+def save_hairstyle_item(item: SavedHairstyleItem):
+    lib_dir = _resolve_hair_library_dir()
+    slug = _safe_slug(item.name)
+    out = lib_dir / f"{slug}.json"
+    out.write_text(item.model_dump_json(indent=2), encoding="utf-8")
+    return {"saved": True, "name": item.name, "path": str(out)}
+
+
+@app.delete("/api/hair/library/{item_name}")
+def delete_hairstyle_item(item_name: str):
+    lib_dir = _resolve_hair_library_dir()
+    slug = _safe_slug(item_name)
+    target = lib_dir / f"{slug}.json"
+    if target.exists():
+        target.unlink()
+        return {"deleted": True, "name": item_name}
+    return {"deleted": False, "name": item_name}
 
 
 @app.post("/api/preview")

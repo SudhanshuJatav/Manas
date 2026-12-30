@@ -118,25 +118,27 @@ jobs:
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.0.1' }}
-          name: Manas v2.0.1 — Standalone Desktop Studio (Mixamo Retargeting Fix)
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v3.0.0' }}
+          name: Manas v3.0.0 — Physics Cloth Sewing, Wardrobe & Hair Studios, Blender Animation Suite
           make_latest: true
           body: |
-            ## Manas v2.0.1 — Zero-Setup Standalone Desktop Studio for Indie Games & Godot 4
+            ## Manas v3.0.0 — Full 4-Studio Procedural 3D Character Suite for Indie Games & Godot 4
 
             **No Python, No Node.js, No Terminal Required!** Just download and double-click:
 
-            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-2.0.1.exe`
-            - **Windows Portable (Instant Run, No Install):** `Manas-2.0.1-Portable.exe`
-            - **Linux:** `Manas-2.0.1.AppImage`
+            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-3.0.0.exe`
+            - **Windows Portable (Instant Run, No Install):** `Manas-3.0.0-Portable.exe`
+            - **Linux:** `Manas-3.0.0.AppImage`
 
             *(Windows SmartScreen note: Since this is an unsigned indie open-source `.exe`, Windows Defender may show "Windows protected your PC" on first run — click **More info → Run anyway**.)*
 
-            ### Fixed in v2.0.1
-            - **Mixamo FBX / GLB World-Space Retargeting Fix**: Replaced raw local quaternion copying (which flipped Mixamo's 180°-rotated leg bones and ±90°-rotated arm bones) with full world-space delta retargeting via `THREE.AnimationMixer`, automatic BindPose extraction, automatic T-Pose → A-Pose limb alignment, unit-agnostic cm/m Hips scaling, and an **In-Place Loop** option for smooth Godot `CharacterBody3D` walk/run cycles.
-
-            ### Highlights from v2.0.0
-            - **12 Artist-Sculpted CC0 3D Hairstyles**, **Zero-Latency 60 FPS Pose Mode & 11 Rigify IK Helpers**, **Palm Open/Close & Finger IK (30 finger bones + 8 hand presets)**, **Face Photo UV Projection**, **Universal Custom Texture Slots**, **1-File `.obj`/`.glb`/`.zip` Custom Clothes & Shoes Importer**, **Smart Filtered Randomizer**, and **Save/Load `.manas.json` Projects**.
+            ### Major New Features in v3.0.0
+            - **Physics-Based Cloth Sewing & Dedicated Wardrobe Studio**: Real 2D sewing patterns (Kurta, Shirt, T-Shirt, Hoodie, Nehru Vest, Chai-Wala Apron & Over-Apron, Trousers, Pleated Skirt, Dhoti Wrap, Dupatta, Shawl, Gamcha) simulated via an XPBD cloth-sewing & gravity-drape solver with automatic body collision push-out, tailored hem thickness, and smooth k-NN skin weight transfer!
+            - **Interactive 2D UV Unwrap & Paint Canvas**: View live 2D sewing pattern blueprints, paint directly onto garments with an X-Mirror brush/eraser, drag decals directly on the UV layout, and tweak UV offset/rotation/mirroring.
+            - **Persistent Saved Wardrobe Library + Crowd Factory Integration**: Save single garments or full outfits with auto-captured 3D thumbnails, equip on any character, or dress entire NPC crowds using **"My Saved Wardrobe Library"** inside Batch Crowd Factory.
+            - **Dedicated Modular Hair Studio & Hair Library**: 3-part modular hair mixer (12 CC0 sculpted bases + 4 front bangs + 5 back buns/ponytail/braids), 3D region sculpting (Crown Lift, Side Width, Hairline, Wave/Curl, Part Shift), Ombre tips, Highlight streaks, Temples-first graying, Oiled sheen, Hair accessories (Gajra, Headband, Ribbon, Hairpin), and persistent Saved Hair Library.
+            - **Blender-Grade Animation Studio & Global Undo/Redo**: Pointer-draggable Dope Sheet keyframes + All-Bones Summary Row retiming, `24/30 fps` frame scrubber, **Make Loop Seamless** button, clickable **2D Humanoid Rig Picker**, full **Blender Keyboard Shortcuts** (`G`, `R`, `X/Y/Z` axis lock, `I`, `Alt+R`, `Alt+G`, `Ctrl+C/V/Shift+V`, `Shift+D`, `Space`, `←/→`, `Numpad 1/3/7/9`, `Z`, `Ctrl+Z` / `Ctrl+Shift+Z` 40-step Global Undo/Redo, `?` Cheatsheet).
+            - **Godot 4 Game Extras (100% Mixamo-Compatible Rig Preserved)**: 4 leaf Prop Attachment Sockets (`Socket_Hand_R`, `Socket_Hand_L`, `Socket_Head`, `Socket_Back`) appended after core bones `0..52` (zero impact on Mixamo FBX/GLB retargeting!) + live Talking/Yelling/Blink facial BlendShapes (`Mouth_Open`, `Mouth_Oh`, `Angry_Brows`, `Blink`, `Smile`, `Frown`).
           files: |
             release-assets/Manas-*.exe
             release-assets/Manas-*.AppImage
@@ -165,5 +167,5 @@ jobs:
       - name: Attach macOS DMG to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.0.1' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v3.0.0' }}
           files: dist-desktop/Manas-*.dmg

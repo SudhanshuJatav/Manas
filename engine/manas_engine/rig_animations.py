@@ -195,6 +195,44 @@ def build_rig_from_morphed_verts(
                 )
             )
 
+    # Pure leaf Godot 4 Prop Attachment Sockets (parented to hand/head/chest — zero impact on core 53 bones or Mixamo!)
+    bidx = assets.bone_name_to_idx
+    socket_defs = [
+        (
+            "Socket_Hand_R",
+            bidx["hand_r"],
+            world_positions[bidx["hand_r"]] + np.array([0.012, -0.055, 0.052], dtype=np.float32),
+        ),
+        (
+            "Socket_Hand_L",
+            bidx["hand_l"],
+            world_positions[bidx["hand_l"]] + np.array([-0.012, -0.055, 0.052], dtype=np.float32),
+        ),
+        (
+            "Socket_Head",
+            bidx["head"],
+            world_positions[bidx["head"]] + np.array([0.0, 0.165, 0.0], dtype=np.float32),
+        ),
+        (
+            "Socket_Back",
+            bidx["spine_03"],
+            world_positions[bidx["spine_03"]] + np.array([0.0, 0.02, -0.145], dtype=np.float32),
+        ),
+    ]
+    for s_name, p_idx, wp in socket_defs:
+        idx = len(bones)
+        wp_arr = np.asarray(wp, dtype=np.float32)
+        bones.append(
+            RigBone(
+                index=idx,
+                internal_name=s_name,
+                export_name=s_name,
+                parent_index=int(p_idx),
+                world_pos=wp_arr,
+                local_pos=(wp_arr - bones[int(p_idx)].world_pos).astype(np.float32),
+            )
+        )
+
     return bones
 
 

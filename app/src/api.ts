@@ -1,7 +1,19 @@
-import type { AssetsCatalog, BatchSpec, CharacterSpec, CharacterStats, CustomAnimationClip, RandomizeFilters } from './types';
+import type {
+  AssetsCatalog,
+  BatchSpec,
+  CharacterSpec,
+  CharacterStats,
+  CustomAnimationClip,
+  RandomizeFilters,
+  SavedHairstyleItem,
+  SavedWardrobeItem,
+  UVPatternGuide,
+} from './types';
 
 let cachedBaseUrl: string | null = null;
 const LOCAL_ANIM_KEY = 'manas_saved_animations_v3';
+const LOCAL_WARDROBE_KEY = 'manas_saved_wardrobe_v3';
+const LOCAL_HAIR_KEY = 'manas_saved_hairstyles_v3';
 
 export async function getEngineBaseUrl(): Promise<string> {
   if (cachedBaseUrl !== null) return cachedBaseUrl;
@@ -274,4 +286,135 @@ export async function downloadBatchExport(batch: BatchSpec): Promise<string> {
   a.remove();
   URL.revokeObjectURL(url);
   return filename;
+}
+
+// --- Persistent Reusable Wardrobe Library & Hairstyle Library (Disk API + localStorage Sync) ---
+
+export async function fetchUvPatternGuides(slot: string, style: string): Promise<UVPatternGuide[]> {
+  try {
+    const base = await getEngineBaseUrl();
+    const res = await fetch(`${base}/api/wardrobe/uv-guides?slot=${encodeURIComponent(slot)}&style=${encodeURIComponent(style)}`);
+    if (res.ok) {
+      const data = await res.json();
+      return data.guides || [];
+    }
+  } catch {
+    // fallback below
+  }
+  return [{ id: 'main', label: 'Garment UV', u0: 0.05, u1: 0.95, v0: 0.05, v1: 0.95 }];
+}
+
+function readLocalList<T>(key: string): T[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalList<T>(key: string, items: T[]) {
+  try {
+    localStorage.setItem(key, JSON.stringify(items));
+  } catch {
+    // ignore storage quota
+  }
+}
+
+export async function fetchSavedWardrobeLibrary(): Promise<SavedWardrobeItem[]> {
+  const local = readLocalList<SavedWardrobeItem>(LOCAL_WARDROBE_KEY);
+  try {
+    const base = await getEngineBaseUrl();
+    const res = await fetch(`${base}/api/wardrobe/library`);
+    if (res.ok) {
+      const data = await res.json();
+      const merged = new Map<string, SavedWardrobeItem>();
+      for (const it of local) merged.set(it.name, it);
+      for (const it of (data.items || []) as SavedWardrobeItem[]) merged.set(it.name, it);
+      const list = Array.from(merged.values());
+      writeLocalList(LOCAL_WARDROBE_KEY, list);
+      return list;
+    }
+  } catch {
+    // offline fallback
+  }
+  return local;
+}
+
+export async function saveWardrobeToLibrary(item: SavedWardrobeItem): Promise<SavedWardrobeItem[]> {
+  const next = [...readLocalList<SavedWardrobeItem>(LOCAL_WARDROBE_KEY).filter((i) => i.name !== item.name), item];
+  writeLocalList(LOCAL_WARDROBE_KEY, next);
+  try {
+    const base = await getEngineBaseUrl();
+    await fetch(`${base}/api/wardrobe/library`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(item),
+    });
+  } catch {
+    // persisted locally
+  }
+  return next;
+}
+
+export async function deleteWardrobeFromLibrary(name: string): Promise<SavedWardrobeItem[]> {
+  const next = readLocalList<SavedWardrobeItem>(LOCAL_WARDROBE_KEY).filter((i) => i.name !== name);
+  writeLocalList(LOCAL_WARDROBE_KEY, next);
+  try {
+    const base = await getEngineBaseUrl();
+    await fetch(`${base}/api/wardrobe/library/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export async function fetchSavedHairLibrary(): Promise<SavedHairstyleItem[]> {
+  const local = readLocalList<SavedHairstyleItem>(LOCAL_HAIR_KEY);
+  try {
+    const base = await getEngineBaseUrl();
+    const res = await fetch(`${base}/api/hair/library`);
+    if (res.ok) {
+      const data = await res.json();
+      const merged = new Map<string, SavedHairstyleItem>();
+      for (const it of local) merged.set(it.name, it);
+      for (const it of (data.items || []) as SavedHairstyleItem[]) merged.set(it.name, it);
+      const list = Array.from(merged.values());
+      writeLocalList(LOCAL_HAIR_KEY, list);
+      return list;
+    }
+  } catch {
+    // fallback
+  }
+  return local;
+}
+
+export async function saveHairToLibrary(item: SavedHairstyleItem): Promise<SavedHairstyleItem[]> {
+  const next = [...readLocalList<SavedHairstyleItem>(LOCAL_HAIR_KEY).filter((i) => i.name !== item.name), item];
+  writeLocalList(LOCAL_HAIR_KEY, next);
+  try {
+    const base = await getEngineBaseUrl();
+    await fetch(`${base}/api/hair/library`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(item),
+    });
+  } catch {
+    // persisted locally
+  }
+  return next;
+}
+
+export async function deleteHairFromLibrary(name: string): Promise<SavedHairstyleItem[]> {
+  const next = readLocalList<SavedHairstyleItem>(LOCAL_HAIR_KEY).filter((i) => i.name !== name);
+  writeLocalList(LOCAL_HAIR_KEY, next);
+  try {
+    const base = await getEngineBaseUrl();
+    await fetch(`${base}/api/hair/library/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  } catch {
+    // ignore
+  }
+  return next;
 }

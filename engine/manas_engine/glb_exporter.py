@@ -89,8 +89,8 @@ def assemble_character(
 
     verts_m, _ = compute_morphed_vertices(assets, spec)
     morph_deltas_full = (
-        compute_runtime_morph_deltas(assets, spec, verts_m)
-        if (spec.export.include_blendshapes and not for_preview)
+        compute_runtime_morph_deltas(assets, spec, verts_m, face_only=for_preview)
+        if spec.export.include_blendshapes
         else None
     )
 
@@ -193,6 +193,8 @@ def assemble_character(
         materials["Hair"] = generate_hair_textures(spec, size=256)
     if "Gajra" in used_mats:
         materials["Gajra"] = generate_solid_material("Gajra", "#f7f4e8", roughness=0.72)
+    if "HairAccessory" in used_mats:
+        materials["HairAccessory"] = generate_solid_material("HairAccessory", spec.hair.accessory_color, roughness=0.38, metallic=0.15)
     if "Top" in used_mats:
         materials["Top"] = generate_textile_textures(
             "Top", spec.clothing.top_textile, seed=spec.seed + 11, size=tex_size, double_sided=True

@@ -748,6 +748,264 @@ def _build_glasses(lm: dict, spec: CharacterSpec) -> Optional[MeshPart]:
     return merge_mesh_parts(parts, name="Glasses", material_name="Glasses")
 
 
+def _apply_hair_sculpt(pos: np.ndarray, lm: dict, spec: CharacterSpec) -> np.ndarray:
+    """Apply live 3D Hair Studio sculpting (Crown Lift, Side Width, Hairline Height, Wave/Curl, Part Shift)."""
+    h = spec.hair
+    out = pos.copy()
+    eye_y = float(lm["eye_mid"][1])
+    cz = float(lm["skull_center"][2])
+    z_front = float(lm["skull_z_front"])
+
+    # 1. Crown Lift (top of skull above eyes)
+    if abs(h.crown_lift) > 1e-3:
+        top_w = np.clip((out[:, 1] - (eye_y + 0.035)) / 0.10, 0.0, 1.0)
+        out[:, 1] += float(h.crown_lift) * 0.055 * (top_w ** 1.3)
+
+    # 2. Side Width / Puff
+    if abs(h.side_width) > 1e-3:
+        side_w = np.clip((np.abs(out[:, 0]) - 0.03) / 0.08, 0.0, 1.0)
+        out[:, 0] += np.sign(out[:, 0]) * float(h.side_width) * 0.045 * side_w
+
+    # 3. Hairline Height (forehead region)
+    if abs(h.hairline_height) > 1e-3:
+        front_w = np.clip((out[:, 2] - (z_front - 0.065)) / 0.055, 0.0, 1.0) * np.clip(
+            1.0 - np.abs(out[:, 1] - (eye_y + 0.065)) / 0.08, 0.0, 1.0
+        )
+        out[:, 1] += float(h.hairline_height) * 0.038 * front_w
+
+    # 4. Part Shift (subtle crown volume asymmetry left <-> right)
+    if abs(h.part_shift) > 1e-3:
+        top_w = np.clip((out[:, 1] - (eye_y + 0.04)) / 0.09, 0.0, 1.0)
+        asym = np.tanh(out[:, 0] * 14.0) * float(h.part_shift)
+        out[:, 1] += asym * 0.016 * top_w
+
+    # 5. Wave / Curl Sculpt Amplitude (sinusoidal waves along strands below crown)
+    if h.wave_amplitude > 1e-3:
+        ang = np.arctan2(out[:, 0], out[:, 2] - cz)
+        below_crown = np.clip((float(lm["crown_y"]) - out[:, 1]) / 0.14, 0.0, 1.0)
+        amp = float(h.wave_amplitude) * 0.016 * below_crown
+        wave = np.sin(out[:, 1] * 48.0 + ang * 4.0)
+        r_xz = np.maximum(np.sqrt(out[:, 0] ** 2 + (out[:, 2] - cz) ** 2), 1e-4)
+        out[:, 0] += (out[:, 0] / r_xz) * wave * amp
+        out[:, 2] += ((out[:, 2] - cz) / r_xz) * wave * amp
+
+    return out.astype(np.float32)
+
+
+def _build_modular_bangs(lm: dict, spec: CharacterSpec) -> Optional[MeshPart]:
+    """Sculpted layered modular front bangs/fringe (Side-Swept, Curtain, Blunt, Wispy) hugging the forehead."""
+    bs = spec.hair.bangs_style
+    if bs == "none":
+        return None
+
+    head_b = lm["head_bone_idx"]
+    cx, cy, cz = lm["skull_center"]
+    eye_y = float(lm["eye_mid"][1])
+    z_front = float(lm["skull_z_front"]) + 0.012
+    rx = lm["skull_rx"] + 0.012 + 0.015 * float(spec.hair.side_width)
+    drop = 0.024 + 0.036 * float(spec.hair.bangs_length)
+
+    nu = 18
+    nv = 7
+    positions, uvs, joints, weights = [], [], [], []
+
+    for iv in range(nv + 1):
+        v = iv / float(nv)  # 0 = top hairline -> 1 = bangs tips
+        for iu in range(nu + 1):
+            u = iu / float(nu)
+            t = u * 2.0 - 1.0  # -1 (right temple) .. +1 (left temple)
+            ang = t * 0.98  # radians across forehead
+            x = cx + np.sin(ang) * (rx * 0.94)
+            z = cz + np.cos(ang) * (z_front - cz + 0.007 * np.sin(v * np.pi))
+
+            # Style-specific bottom profile
+            if bs == "side_swept":
+                sweep_shift = 0.014 * v * (1.0 if spec.hair.part_shift >= 0 else -1.0)
+                x += sweep_shift
+                len_scale = 0.45 + 0.55 * (u if spec.hair.part_shift >= 0 else (1.0 - u))
+            elif bs == "curtain":
+                # Open center parting sweeping gracefully outward toward temples
+                len_scale = 0.25 + 0.78 * abs(t)
+                x += np.sign(t) * 0.016 * (v ** 1.3) * (1.0 - abs(t) * 0.35)
+            elif bs == "wispy":
+                len_scale = 0.70 + 0.26 * np.sin(u * np.pi * 7.0)
+            else:  # blunt
+                len_scale = 0.92 + 0.08 * np.cos(t * np.pi)
+
+            y_top = eye_y + 0.070 + float(spec.hair.hairline_height) * 0.018
+            y = y_top - v * drop * len_scale
+            # Keep forehead center above the brows/eyes!
+            if abs(t) < 0.52:
+                y = max(y, eye_y + 0.014)
+            z += 0.005 * (v ** 1.2)
+            positions.append([x, y, z])
+            uvs.append([u, v])
+            joints.append([head_b, 0, 0, 0])
+            weights.append([1.0, 0.0, 0.0, 0.0])
+
+    tris = []
+    stride = nu + 1
+    for iv in range(nv):
+        for iu in range(nu):
+            a = iv * stride + iu
+            b = a + 1
+            c = a + stride + 1
+            d = a + stride
+            tris.append((a, b, c))
+            tris.append((a, c, d))
+
+    pos_arr = np.asarray(positions, dtype=np.float32)
+    tri_arr = np.asarray(tris, dtype=np.uint32)
+    return MeshPart(
+        name="Hair_Bangs",
+        material_name="Hair",
+        positions=pos_arr,
+        normals=compute_smooth_normals(pos_arr, tri_arr),
+        uvs=np.asarray(uvs, dtype=np.float32),
+        indices=tri_arr,
+        joints=np.asarray(joints, dtype=np.uint8),
+        weights=np.asarray(weights, dtype=np.float32),
+        double_sided=True,
+    )
+
+
+def _build_modular_back_hair(lm: dict, spec: CharacterSpec) -> List[MeshPart]:
+    """Modular sculpted back attachments (Low Bun, High Bun, Ponytail, Long Braid, Twin Braids)."""
+    bs = spec.hair.back_style
+    if bs == "none":
+        return []
+
+    head_b = lm["head_bone_idx"]
+    neck_b = lm["neck_bone_idx"]
+    cx, cy, cz = lm["skull_center"]
+    z_back = float(lm["skull_z_back"])
+    hlen = float(spec.hair.length)
+    vol = float(spec.hair.volume)
+    out: List[MeshPart] = []
+
+    if bs in ("low_bun", "high_bun"):
+        bun_y = (float(lm["crown_y"]) + 0.018) if bs == "high_bun" else (cy - 0.018)
+        bun_z = (cz - 0.045) if bs == "high_bun" else (z_back - 0.032)
+        br = 0.046 + 0.020 * vol
+        # Sculpted coiled chignon sphere-toroid
+        nu, nv = 16, 12
+        pts, uvs, tris = [], [], []
+        for iv in range(nv + 1):
+            phi = (iv / float(nv)) * np.pi
+            for iu in range(nu + 1):
+                theta = (iu / float(nu)) * 2.0 * np.pi
+                coil = 1.0 + 0.08 * np.sin(theta * 5.0 + phi * 4.0)
+                x = cx + np.sin(phi) * np.cos(theta) * br * 1.12 * coil
+                y = bun_y + np.cos(phi) * br * 0.92 * coil
+                z = bun_z + np.sin(phi) * np.sin(theta) * br * 0.85 * coil
+                pts.append([x, y, z])
+                uvs.append([iu / float(nu), iv / float(nv)])
+        stride = nu + 1
+        for iv in range(nv):
+            for iu in range(nu):
+                a = iv * stride + iu
+                tris.extend([(a, a + 1, a + stride + 1), (a, a + stride + 1, a + stride)])
+        p_arr = np.asarray(pts, dtype=np.float32)
+        t_arr = np.asarray(tris, dtype=np.uint32)
+        jnt = np.zeros((len(p_arr), 4), dtype=np.uint8)
+        wgt = np.zeros((len(p_arr), 4), dtype=np.float32)
+        jnt[:, 0] = head_b
+        wgt[:, 0] = 1.0
+        out.append(MeshPart("Hair_BackBun", "Hair", p_arr, compute_smooth_normals(p_arr, t_arr), np.asarray(uvs, dtype=np.float32), t_arr, jnt, wgt, double_sided=True))
+
+    elif bs == "ponytail":
+        n_seg = 14
+        drop = 0.22 + 0.26 * hlen
+        ts = np.linspace(0.0, 1.0, n_seg, dtype=np.float32)
+        c_pts = np.stack([
+            np.full(n_seg, cx, dtype=np.float32),
+            (cy + 0.03) + 0.035 * np.sin(ts * np.pi * 0.7) - drop * (ts ** 1.15),
+            (z_back - 0.015) - 0.065 * np.sin(ts * np.pi * 0.65) - 0.025 * ts,
+        ], axis=1)
+        r_x = (0.022 + 0.036 * np.sin(ts * np.pi * 0.85) * (0.7 + 0.5 * vol)) * (1.0 - 0.55 * (ts ** 2.2))
+        r_z = r_x * 0.88
+        b_arr = np.where(ts < 0.35, head_b, neck_b).astype(np.uint8)
+        out.append(build_parametric_tube("Hair_Ponytail", "Hair", c_pts, r_x.astype(np.float32), r_z.astype(np.float32), 10, b_arr))
+
+    elif bs in ("long_braid", "twin_braids"):
+        sides = [0.0] if bs == "long_braid" else [-0.072, 0.072]
+        n_seg = 18
+        drop = 0.26 + 0.32 * hlen
+        ts = np.linspace(0.0, 1.0, n_seg, dtype=np.float32)
+        for idx_s, sx in enumerate(sides):
+            z_off = (z_back - 0.022) if sx == 0.0 else (cz - 0.025)
+            c_pts = np.stack([
+                cx + sx + 0.008 * np.sin(ts * np.pi * 6.0),
+                (cy - 0.03) - drop * ts,
+                z_off - 0.025 * np.sin(ts * np.pi * 0.7) + (0.055 * ts if sx != 0.0 else 0.0),
+            ], axis=1)
+            plait_wave = 1.0 + 0.22 * np.sin(ts * np.pi * 14.0)
+            rad = ((0.024 + 0.010 * vol) * (1.0 - 0.52 * ts) * plait_wave).astype(np.float32)
+            b_arr = np.where(ts < 0.35, head_b, neck_b).astype(np.uint8)
+            out.append(build_parametric_tube(f"Hair_Braid_{idx_s}", "Hair", c_pts, rad, (rad * 0.78).astype(np.float32), 8, b_arr))
+
+    return out
+
+
+def _build_hair_accessory(lm: dict, spec: CharacterSpec, hair_pos: Optional[np.ndarray]) -> Optional[MeshPart]:
+    """Modular Hair Accessories: Jasmine Gajra, Curved Headband, Ribbon Bow, or Sleek Hairpin Clip."""
+    acc = spec.hair.accessory
+    if acc == "none":
+        return None
+    head_b = lm["head_bone_idx"]
+    cx, cy, cz = lm["skull_center"]
+
+    if acc == "gajra":
+        if hair_pos is not None and len(hair_pos) > 20:
+            back_pts = hair_pos[hair_pos[:, 2] < float(lm["skull_z_back"]) - 0.005]
+            bun_c = back_pts.mean(axis=0) if len(back_pts) > 20 else np.array([cx, cy - 0.01, lm["skull_z_back"] - 0.032], dtype=np.float32)
+        else:
+            bun_c = np.array([cx, cy - 0.01, lm["skull_z_back"] - 0.032], dtype=np.float32)
+        gajra_r = 0.046
+        n_g = 18
+        angs = np.linspace(0, 2 * np.pi, n_g + 1, dtype=np.float32)
+        g_pts = np.stack([bun_c[0] + np.cos(angs) * gajra_r, bun_c[1] + np.sin(angs) * gajra_r, np.full(n_g + 1, float(bun_c[2]) + 0.012, dtype=np.float32)], axis=1).astype(np.float32)
+        g_rad = (0.009 + 0.003 * np.sin(angs * 12.0)).astype(np.float32)
+        return build_parametric_tube("Gajra", "Gajra", g_pts, g_rad, g_rad, 6, np.full(n_g + 1, head_b, dtype=np.uint8))
+
+    if acc == "headband":
+        n_p = 20
+        angs = np.linspace(-0.48 * np.pi, 0.48 * np.pi, n_p, dtype=np.float32)
+        rx = lm["skull_rx"] + 0.008 + 0.012 * float(spec.hair.side_width)
+        ry = float(lm["crown_y"]) - cy + 0.011 + max(0.0, float(spec.hair.crown_lift)) * 0.040
+        pts = np.stack([
+            cx + np.sin(angs) * rx,
+            cy + np.cos(angs) * ry,
+            np.full(n_p, cz + 0.022, dtype=np.float32) + 0.012 * np.cos(angs),
+        ], axis=1).astype(np.float32)
+        r = np.full(n_p, 0.0075, dtype=np.float32)
+        return build_parametric_tube("Hair_Headband", "HairAccessory", pts, r, (r * 0.45).astype(np.float32), 6, np.full(n_p, head_b, dtype=np.uint8))
+
+    if acc == "ribbon":
+        bun_y = (float(lm["crown_y"]) + 0.01) if spec.hair.back_style == "high_bun" else (cy - 0.01)
+        bun_z = float(lm["skull_z_back"]) - 0.025
+        n_p = 16
+        angs = np.linspace(0, 2 * np.pi, n_p, dtype=np.float32)
+        pts = np.stack([
+            cx + 0.055 * np.sin(angs),
+            bun_y + 0.022 * np.sin(2.0 * angs),
+            np.full(n_p, bun_z - 0.01, dtype=np.float32),
+        ], axis=1).astype(np.float32)
+        r = np.full(n_p, 0.0085, dtype=np.float32)
+        return build_parametric_tube("Hair_Ribbon", "HairAccessory", pts, r, (r * 0.4).astype(np.float32), 6, np.full(n_p, head_b, dtype=np.uint8))
+
+    if acc == "hairpin":
+        x_side = lm["skull_rx"] + 0.014
+        pts = np.array([
+            [cx + x_side * 0.72, float(lm["eye_mid"][1]) + 0.068, float(lm["skull_z_front"]) - 0.012],
+            [cx + x_side * 0.96, float(lm["eye_mid"][1]) + 0.062, float(lm["skull_z_front"]) - 0.048],
+        ], dtype=np.float32)
+        r = np.array([0.006, 0.006], dtype=np.float32)
+        return build_parametric_tube("Hair_Pin", "HairAccessory", pts, r, (r * 0.45).astype(np.float32), 6, np.full(2, head_b, dtype=np.uint8))
+
+    return None
+
+
 def build_hair_and_accessories(
     assets: ManasAssets,
     verts: np.ndarray,
@@ -755,8 +1013,9 @@ def build_hair_and_accessories(
     next_spring_bone_idx: int = 53,
 ) -> HairBuildResult:
     """
-    Build real artist-modeled MakeHuman CC0 sculpted 3D hairstyles (zero alpha-card artifacts!),
-    plus receding scalp fallback, jasmine Gajra floral garlands, layered turbans/headwear, and eyewear.
+    Build real artist-modeled MakeHuman CC0 sculpted 3D hairstyles + Modular Hair Designer
+    (3D region sculpt deformer, modular bangs/fringe, modular back bun/ponytail/braids, hair accessories),
+    plus layered turbans/headwear and eyewear.
     """
     from .mhclo_loader import fit_custom_free_mesh, fit_mhclo_to_body, load_free_mesh_library, load_mhclo_library
 
@@ -785,6 +1044,7 @@ def build_hair_and_accessories(
         "juda_gajra": "mh_hair_bun",
     }
 
+    main_hair_pos: Optional[np.ndarray] = None
     if style != "bald" and not under_turban:
         mh_lib = load_mhclo_library()
         free_lib = load_free_mesh_library()
@@ -793,9 +1053,9 @@ def build_hair_and_accessories(
         if chosen_mh and chosen_mh in free_lib:
             hp = fit_custom_free_mesh(free_lib[chosen_mh], assets, verts, "Hair", "Hair", auto_conform=False)
             if len(hp.positions) > 0:
+                main_hair_pos = hp.positions
                 parts.append(hp)
         elif chosen_mh and chosen_mh in mh_lib:
-            # Fit real artist-sculpted CC0 hairstyle onto the morphed skull!
             ease_m = (vol - 0.55) * 0.014
             hair_part, _ = fit_mhclo_to_body(
                 mh_lib[chosen_mh],
@@ -808,13 +1068,14 @@ def build_hair_and_accessories(
             )
             if len(hair_part.positions) > 0:
                 pos = hair_part.positions.copy()
-                # Subtle continuous length stretch below ear level for longer hairstyles
                 ear_y = float(lm["eye_mid"][1]) - 0.025
                 if style in ("medium_bob", "blunt_bob", "stylized_bob", "long_straight", "long_wavy", "braid_plait"):
                     below = pos[:, 1] < ear_y
                     stretch = 1.0 + (hlen - 0.5) * 0.42
                     pos[below, 1] = ear_y - (ear_y - pos[below, 1]) * stretch
-                # Bind cleanly to head bone (+ neck blend for low hanging strands)
+                # Apply live 3D Hair Studio Sculpt Sliders!
+                pos = _apply_hair_sculpt(pos, lm, spec)
+
                 head_b = lm["head_bone_idx"]
                 neck_b = lm["neck_bone_idx"]
                 jnt = np.zeros((len(pos), 4), dtype=np.uint8)
@@ -828,10 +1089,10 @@ def build_hair_and_accessories(
                 hair_part.normals = compute_smooth_normals(hair_part.positions, hair_part.indices)
                 hair_part.joints = jnt
                 hair_part.weights = wgt
+                main_hair_pos = hair_part.positions
                 parts.append(hair_part)
 
-                # If Juda + Jasmine Gajra, add crisp jasmine garland ring around the sculpted back bun!
-                if style == "juda_gajra":
+                if style == "juda_gajra" and spec.hair.accessory == "none":
                     back_pts = pos[pos[:, 2] < float(lm["skull_z_back"]) - 0.005]
                     bun_c = back_pts.mean(axis=0) if len(back_pts) > 20 else np.array([0.0, lm["skull_center"][1] - 0.01, lm["skull_z_back"] - 0.032], dtype=np.float32)
                     gajra_r = 0.044
@@ -852,10 +1113,23 @@ def build_hair_and_accessories(
                         )
                     )
         else:
-            # Receding hairline fallback using true morphed scalp shell
             hair_part = _extract_true_scalp_shell(assets, verts, lm, spec, thickness=0.011 + 0.008 * vol, receding=0.95)
             if len(hair_part.positions) > 0:
+                hair_part.positions = _apply_hair_sculpt(hair_part.positions, lm, spec)
+                hair_part.normals = compute_smooth_normals(hair_part.positions, hair_part.indices)
+                main_hair_pos = hair_part.positions
                 parts.append(hair_part)
+
+        # Modular Bangs, Back Tail/Bun/Braid, and Hair Accessories!
+        bangs_p = _build_modular_bangs(lm, spec)
+        if bangs_p is not None and len(bangs_p.positions) > 0:
+            parts.append(bangs_p)
+        for back_p in _build_modular_back_hair(lm, spec):
+            if len(back_p.positions) > 0:
+                parts.append(back_p)
+        acc_p = _build_hair_accessory(lm, spec, main_hair_pos)
+        if acc_p is not None and len(acc_p.positions) > 0:
+            parts.append(acc_p)
 
     # Headwear (custom uploaded headwear OR layered Pagdi / Safa / Topi / Cap)
     if spec.hair.headwear_custom_mhclo:

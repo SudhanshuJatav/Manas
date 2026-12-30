@@ -618,24 +618,8 @@ def simplify_body_preserving_extremities(
     - Stylized Low-Poly: Keep hands/fingers & feet intact (only very mild reduction on trunk/head) so
       characters stay stylized low-poly WITHOUT losing fingers or squashing feet!
     """
-    if style_mode == "high_detail":
+    if style_mode in ("high_detail", "semi_realistic_midpoly"):
         return body_part
-
-    if style_mode == "semi_realistic_midpoly":
-        # With hidden torso/leg faces culled, keeping native MakeHuman topology gives 100% crisp
-        # fingers, toes, eyelids, and lips! Only lightly simplify large exposed trunk/limb faces if un-clothed.
-        dom = body_part.joints[body_part.indices[:, 0], 0]
-        protected_bones: Set[int] = {
-            bone_name_to_idx[n]
-            for n in bone_name_to_idx
-            if any(k in n for k in ("hand_", "thumb_", "index_", "middle_", "ring_", "pinky_", "foot_", "ball_", "head", "neck_"))
-        }
-        is_protected = np.isin(dom, list(protected_bones))
-        prot_part = _extract_face_subset(body_part, is_protected, "Body_Protected")
-        trunk_part = _extract_face_subset(body_part, ~is_protected, "Body_Trunk")
-        if len(trunk_part.indices) > 2800:
-            trunk_part = simplify_mesh_part(trunk_part, target_tris=2400, aggressiveness=4)
-        return merge_mesh_parts([prot_part, trunk_part], name=body_part.name, material_name=body_part.material_name)
 
     # Stylized Low-Poly: protect fingers & feet strictly while simplifying head & trunk cleanly!
     dom = body_part.joints[body_part.indices[:, 0], 0]

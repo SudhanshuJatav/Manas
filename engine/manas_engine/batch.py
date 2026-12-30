@@ -21,8 +21,25 @@ def generate_batch_crowd(batch: BatchSpec, output_dir: pathlib.Path) -> dict:
     manifest_entries: List[dict] = []
     shared_anim_written = False
 
+    # Load user's Saved Wardrobe Library outfits if requested for cohesive game crowds!
+    saved_outfits = []
+    if batch.wardrobe_theme == "saved_library":
+        import os
+        from .schema import SavedWardrobeItem
+
+        w_dir = pathlib.Path(os.environ.get("MANAS_WARDROBE_DIR") or (pathlib.Path(__file__).resolve().parents[2] / "saved_wardrobe"))
+        if w_dir.exists():
+            for wp in sorted(w_dir.glob("*.json")):
+                try:
+                    item = SavedWardrobeItem.model_validate_json(wp.read_text(encoding="utf-8"))
+                    if not batch.saved_wardrobe_names or item.name in batch.saved_wardrobe_names:
+                        saved_outfits.append(item)
+                except Exception:
+                    continue
+
     for i in range(batch.count):
         seed = batch.base_seed + i
+        theme_for_rand = "mixed" if batch.wardrobe_theme == "saved_library" else batch.wardrobe_theme
         spec = randomize_indian_character(
             seed=seed,
             style_mode=batch.style_mode,
@@ -30,9 +47,30 @@ def generate_batch_crowd(batch: BatchSpec, output_dir: pathlib.Path) -> dict:
             gender_ratio_male=batch.gender_ratio_male,
             age_min=batch.age_min,
             age_max=batch.age_max,
-            wardrobe_theme=batch.wardrobe_theme,
+            wardrobe_theme=theme_for_rand,
             name_prefix=f"Manas_Char_{i+1:03d}",
         )
+        if saved_outfits:
+            picked = saved_outfits[i % len(saved_outfits)]
+            if picked.slot == "full_outfit":
+                spec.clothing = picked.clothing.model_copy(deep=True)
+            elif picked.slot == "top":
+                spec.clothing.top = picked.clothing.top
+                spec.clothing.top_textile = picked.clothing.top_textile.model_copy(deep=True)
+                spec.clothing.top_neckline = picked.clothing.top_neckline
+                spec.clothing.top_hem_length = picked.clothing.top_hem_length
+                spec.clothing.top_sleeve_length = picked.clothing.top_sleeve_length
+                spec.clothing.top_ease = picked.clothing.top_ease
+                spec.clothing.top_flare = picked.clothing.top_flare
+            elif picked.slot == "bottom":
+                spec.clothing.bottom = picked.clothing.bottom
+                spec.clothing.bottom_textile = picked.clothing.bottom_textile.model_copy(deep=True)
+            elif picked.slot == "drape":
+                spec.clothing.drape = picked.clothing.drape
+                spec.clothing.drape_textile = picked.clothing.drape_textile.model_copy(deep=True)
+            elif picked.slot == "footwear":
+                spec.clothing.footwear = picked.clothing.footwear
+                spec.clothing.footwear_color = picked.clothing.footwear_color
         spec.export = batch.export.model_copy(deep=True)
         # In batch mode, if separate_library is requested, write ONE shared AnimationLibrary.glb for the whole crowd!
         if spec.export.animation_export_mode in ("separate_library", "both") and not shared_anim_written:
