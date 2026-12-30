@@ -1282,7 +1282,7 @@ export function App() {
               M
             </div>
             <span className="font-semibold tracking-tight text-white">Manas</span>
-            <span className="rounded bg-[#34373e] px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">v3.2</span>
+            <span className="rounded bg-[#34373e] px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">v3.3</span>
           </div>
 
           <div className="flex rounded-md border border-[#444852] bg-[#1a1b1f] p-0.5">

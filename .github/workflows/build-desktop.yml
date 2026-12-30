@@ -118,30 +118,35 @@ jobs:
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v3.2.0' }}
-          name: "Manas v3.2.0 — Tier 1 Tailoring: Thickness, Patch Pockets, Elastic, 3D Buttons & Normal-Mapped Topstitching"
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v3.3.0' }}
+          name: "Manas v3.3.0 — Pro Cloth Physics, Blank-First Pattern Studio & Tier 1 Tailoring"
           make_latest: true
           body: |
-            ## Manas v3.2.0 — Tier 1 Tailoring: Thickness, Patch Pockets, Elastic, 3D Buttons & Normal-Mapped Topstitching
+            ## Manas v3.3.0 — Pro Cloth Physics, Blank-First Pattern Studio & Tier 1 Tailoring
 
             **No Python, No Node.js, No Terminal Required!** Just download and double-click:
 
-            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-3.2.0.exe`
-            - **Windows Portable (Instant Run, No Install):** `Manas-3.2.0-Portable.exe`
-            - **Linux:** `Manas-3.2.0.AppImage`
+            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-3.3.0.exe`
+            - **Windows Portable (Instant Run, No Install):** `Manas-3.3.0-Portable.exe`
+            - **Linux:** `Manas-3.3.0.AppImage`
 
             *(Windows SmartScreen note: Since this is an unsigned indie open-source `.exe`, Windows Defender may show "Windows protected your PC" on first run — click **More info → Run anyway**.)*
 
-            ### What's New in v3.2.0 (Tier 1 Tailoring)
-            - **Per-Piece Cloth Thickness & Beveled Hems (`0.5–6.0 mm`)**: Adjust garment thickness live with an instant 3D edge rim preview (without resetting your drape!). Baking automatically creates rounded 2-step beveled hems for thicker fabrics (`>= 2.8 mm`).
-            - **Internal Lines & 1-Click Patch Pockets**: Draw internal `stitch` or `fold` lines right on any pattern panel and click **`+Pocket`** to generate a matched U-shaped stitch line, outward-offset 3D patch pocket, and 3 sewing seams with zero clipping or Z-fighting.
-            - **Elastic Gathering Edges (`40–125%`)**: Toggle elastic on any waistband or cuff edge for smooth gathering during live XPBD simulation — complete with purple dashed `E72%` CAD indicators on the starter Skirt waistband.
-            - **3D Buttons & Hardware Placement**: Drop individual buttons or drag an **Auto-Row (`2–8`)** down plackets in *Brass, Wood, Pearl, Matte,* or *Stud* styles. Buttons ride live via barycentric attachment in 3D and bake to rigid, single-nearest-vertex skinned `*_Hardware` meshes so they stay crisp during **Mixamo** animations.
-            - **Texture-Baked Topstitching, Borders/Bindings & PBR Normal Maps**: Zero extra polygons — a live UV-aligned baker generates single/double/zigzag topstitching, hem/neckline bindings with optional zari stripes, seam puckering ripples, and fold creases as a tangent-space normal map exported directly as glTF `normalTexture` (including packed ORM atlas support).
+            ### What's New in v3.3.0
+            - **Upgraded Cloth Physics Solver (No Falling Off, No Clipping, No Open Seams)**:
+              - **Two-Phase Zero-Gravity Sewing + Coupled Seam Locking**: Holds gravity at zero while floating panels zip completely shut above the shoulders (`4` substeps/frame, `6` alternating Gauss-Seidel iterations per substep), followed by a smooth gravity ramp and post-collision shared-normal seam welding. Finished seam threads automatically fade away.
+              - **True Coulomb Static Friction**: Delayed static locking lets collars and shoulder seams settle smoothly flat before locking tangential creep so tops hang naturally on the shoulders instead of sliding off.
+              - **Watertight Inset Multi-Capsule Core**: Overlapping chest, ribcage, upper-chest, hip, trapezius, deltoid, and neck capsules strictly inset inside the visible skin mesh plus weighted 3-nearest surface push-out prevent clipping/tunneling without inflating collars.
+              - **Hard Per-Fabric Max-Stretch Limits**: Realistic strain ceilings prevent impossible stretching (*Leather `1.5%`, Denim `2%`, Khadi / Linen `2.5%`, Cotton `3.5%`, Silk `4%`, Chiffon `6%`, Wool `8%`*).
+            - **Apple-Inspired Blank-First Pattern Studio**:
+              - Opens directly onto a serene blank grid in **`Draw`** mode with toggleable 1:1 cm `FRONT` / `BACK` body silhouette guides (`Shoulder`, `Waist`, `Hip`, `Hem`), orthogonal snap lines, live `cm` segment readouts, and `Enter` / `Backspace` / `Esc` shortcuts.
+              - **Direct On-Curve In/Out Edge Bending**: Drag any blue midpoint handle to bend edges smoothly inward or outward directly through your cursor; double-click to straighten. Double-click edges to add corners (or `Backspace` to delete) with full seam/pin/trim remapping.
+              - **1-Click `Copy as Back` & `+ New Panel`**, plus **Color-Coded Sewing** with `Auto` + 8 stitch colors, hover length & direction arrows, live rubber-band line, matching numbered badges (`1`, `2`, `3`…), and smart 3D auto-direction so seams never twist.
+              - **Resizable Split Screen** (`26%–74%`, double-click to reset `50/50`) with exact `svg.getScreenCTM()` pixel-accurate drafting, non-overlapping floating 5-tool dock (`Shape`, `Draw`, `Sew`, `Anchor`, `Detail`), calm collapsible 4-card inspector (`Panel`, `Seams`, `Fabric & Fit`, `Finishing`), and dedicated **40-step pattern Undo/Redo** (`Ctrl+Z` / `Ctrl+Shift+Z`).
 
-            ### Plus all v3.1.0 & v3.0.0 Studio Features
-            - **True 50/50 Split-Screen 2D CAD Pattern Drafting & Live 3D Sewing Studio**: Editable starter blocks (*Blank Board, Kurta, T-Shirt, Pleated Skirt, Chai-Wala Apron, Shawl*), Freeform Polygon Cutter, Bezier Curve Handles, Segment Sewing, Pin/Tack Edge tool, real-time 60 FPS XPBD cloth simulation with mouse tug, and one-click **Bake & Auto-Rig to Character** (`k-NN` weight transfer).
-            - **Interactive 2D UV Unwrap & Paint Canvas**, **Modular Hair Studio & Library**, **Pointer-Draggable Blender Dope Sheet & 2D Rig Picker**, **Blender Keyboard Shortcuts + 40-Step Undo/Redo**, **4 Godot Prop Sockets**, **6 Facial BlendShapes**, and **100% untouched Mixamo animation retargeting** (core bones `0..52`).
+            ### Plus all v3.2.0 Tier 1 Tailoring & Studio Features
+            - **Per-Piece Cloth Thickness & Beveled Hems (`0.5–6.0 mm`)**, **Internal Lines & 1-Click Patch Pockets (`+Pocket`)**, **Elastic Gathering Edges (`40–125%`)**, **3D Buttons & Hardware** (Single / Auto-Row, rigid single-nearest-vertex `*_Hardware` skinning), and **Texture-Baked Topstitching, Bindings/Zari Borders & PBR Normal Maps** exported directly as glTF `normalTexture`.
+            - **Full Character & Animation Studio**: 2D UV Paint Canvas, Modular Hair Studio & Library, Blender Dope Sheet & 2D Rig Picker, 4 Godot Prop Sockets, 6 Facial BlendShapes, and **100% untouched Mixamo animation retargeting** (core bones `0..52`).
           files: |
             release-assets/Manas-*.exe
             release-assets/Manas-*.AppImage
@@ -170,5 +175,5 @@ jobs:
       - name: Attach macOS DMG to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v3.2.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v3.3.0' }}
           files: dist-desktop/Manas-*.dmg
