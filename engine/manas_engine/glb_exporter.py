@@ -220,6 +220,17 @@ def assemble_character(
             bm = generate_hair_textures(spec, size=256)
             bm.name = "Beard"
             materials["Beard"] = bm
+    if "Eyebrows" in used_mats:
+        e_id = spec.hair.eyebrows_custom_mhclo
+        if e_id and e_id in free_lib and free_lib[e_id].is_hair_loom:
+            el = free_lib[e_id]
+            materials["Eyebrows"] = generate_hair_loom_textures(
+                "Eyebrows", spec, geometry_mode=el.geometry_mode, albedo_b64=el.albedo_b64, normal_b64=el.normal_b64, size=tex_size
+            )
+        else:
+            em = generate_hair_textures(spec, size=256)
+            em.name = "Eyebrows"
+            materials["Eyebrows"] = em
     if "Gajra" in used_mats:
         materials["Gajra"] = generate_solid_material("Gajra", "#f7f4e8", roughness=0.72)
     if "HairAccessory" in used_mats:
@@ -738,12 +749,15 @@ def export_modular_asset_glb(
 
     hair_mats = {"Hair", "Gajra", "HairAccessory", "Headwear", "HeadwearAccent"}
     beard_mats = {"Beard"}
+    brow_mats = {"Eyebrows"}
     if asset_kind == "hair":
         keep_mats = hair_mats
     elif asset_kind == "beard":
         keep_mats = beard_mats
+    elif asset_kind == "eyebrows":
+        keep_mats = brow_mats
     else:
-        keep_mats = hair_mats | beard_mats
+        keep_mats = hair_mats | beard_mats | brow_mats
 
     selected_parts = [p for p in assembled.parts if p.material_name in keep_mats and len(p.positions) > 0]
     if not selected_parts:

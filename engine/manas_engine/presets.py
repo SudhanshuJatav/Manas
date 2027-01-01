@@ -618,7 +618,40 @@ def randomize_filtered(filters) -> CharacterSpec:
         out.hair.headwear_color = candidate.hair.headwear_color
         out.hair.headwear_accent = candidate.hair.headwear_accent
 
-    if filters.randomize_clothing:
+    c_src = getattr(filters, "clothing_source", "saved_only")
+    if filters.randomize_clothing and c_src == "saved_only":
+        # User-made clothing ONLY: pick strictly from the user's Saved Wardrobe Library (or stay undressed with modesty cover)!
+        from .server import load_saved_wardrobe_items
+
+        saved_pool = load_saved_wardrobe_items()
+        allowed_names = set(getattr(filters, "saved_wardrobe_names", []) or [])
+        if allowed_names:
+            saved_pool = [it for it in saved_pool if it.get("name") in allowed_names]
+        if saved_pool:
+            rng_w = np.random.default_rng(filters.seed + 909)
+            picked = saved_pool[int(rng_w.integers(0, len(saved_pool)))]
+            picked_cloth = ClothingParams.model_validate(picked.get("clothing", {}))
+            slot = picked.get("slot", "full_outfit")
+            if slot == "full_outfit":
+                out.clothing = picked_cloth
+            elif slot == "top":
+                out.clothing.top = picked_cloth.top
+                out.clothing.top_custom_mhclo = picked_cloth.top_custom_mhclo
+                out.clothing.top_textile = picked_cloth.top_textile
+            elif slot == "bottom":
+                out.clothing.bottom = picked_cloth.bottom
+                out.clothing.bottom_custom_mhclo = picked_cloth.bottom_custom_mhclo
+                out.clothing.bottom_textile = picked_cloth.bottom_textile
+            elif slot == "drape":
+                out.clothing.drape = picked_cloth.drape
+                out.clothing.drape_custom_mhclo = picked_cloth.drape_custom_mhclo
+                out.clothing.drape_textile = picked_cloth.drape_textile
+            elif slot == "footwear":
+                out.clothing.footwear = picked_cloth.footwear
+                out.clothing.footwear_custom_mhclo = picked_cloth.footwear_custom_mhclo
+                out.clothing.footwear_color = picked_cloth.footwear_color
+        # If no user-made garments exist, keep current clean/undressed outfit (NEVER inject procedural clothing!)
+    elif filters.randomize_clothing and c_src == "procedural":
         keep_fw = (out.clothing.footwear, out.clothing.footwear_color, out.clothing.footwear_accent, out.clothing.footwear_custom_mhclo)
         out.clothing = candidate.clothing.model_copy(deep=True)
         if not filters.randomize_footwear:
@@ -628,7 +661,7 @@ def randomize_filtered(filters) -> CharacterSpec:
                 out.clothing.footwear_accent,
                 out.clothing.footwear_custom_mhclo,
             ) = keep_fw
-    elif filters.randomize_footwear:
+    elif filters.randomize_footwear and c_src == "procedural":
         out.clothing.footwear = candidate.clothing.footwear
         out.clothing.footwear_color = candidate.clothing.footwear_color
         out.clothing.footwear_custom_mhclo = None

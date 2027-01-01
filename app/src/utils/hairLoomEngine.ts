@@ -9,12 +9,23 @@
  *  - Built-in editable starter guides for Indian & everyday hair + beards!
  */
 
-export type HairLoomLayer = 'hair' | 'beard';
+export type HairLoomLayer = 'hair' | 'beard' | 'eyebrows';
 export type HairGeometryMode = 'stylized_locks' | 'alpha_cards';
-export type HairBrushTool = 'orbit' | 'add' | 'comb' | 'cut' | 'puff' | 'pinch' | 'smooth' | 'tie_pin';
+export type HairBrushTool = 'orbit' | 'mask' | 'mask_erase' | 'add' | 'comb' | 'cut' | 'puff' | 'pinch' | 'smooth' | 'tie_pin';
 export type HairPinStyle = 'ponytail' | 'bun' | 'braid';
 
 export type Vec3 = [number, number, number];
+
+export interface HairMaskPoint {
+  id: string;
+  layer: HairLoomLayer;
+  /** Root anchor position in normalized head-local space */
+  pos: Vec3;
+  /** Outward surface normal at root */
+  normal: Vec3;
+  /** Stamp/mask brush radius in head-local units */
+  radius: number;
+}
 
 export interface HeadFrame {
   skullCenter: Vec3;
@@ -79,8 +90,10 @@ export interface HairLoomProject {
   mirrorX: boolean;
   strands: HairGuideStrand[];
   pins: HairTiePin[];
+  maskPoints?: HairMaskPoint[];
   modifiers: HairLoomModifiers;
   beardModifiers: HairLoomModifiers;
+  eyebrowsModifiers?: HairLoomModifiers;
 }
 
 export interface BuiltHairMesh {
@@ -139,6 +152,23 @@ export const DEFAULT_BEARD_MODIFIERS: HairLoomModifiers = {
   includeScalpCap: false,
 };
 
+export const DEFAULT_EYEBROWS_MODIFIERS: HairLoomModifiers = {
+  childDensity: 2,
+  clumpStrength: 0.72,
+  curlAmp: 0.02,
+  curlFreq: 1.5,
+  frizz: 0.08,
+  widthScale: 0.62,
+  tipTaper: 0.85,
+  gravity: 0.0,
+  rootColor: '#14100e',
+  midColor: '#1b1512',
+  tipColor: '#231b16',
+  graying: 0.0,
+  oiledSheen: 0.12,
+  includeScalpCap: false,
+};
+
 function vAdd(a: Vec3, b: Vec3): Vec3 {
   return [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 }
@@ -189,13 +219,13 @@ export function headLocalToWorld(p: Vec3, frame: HeadFrame): Vec3 {
   ];
 }
 
-/** Push any normalized head-local point safely outside the REAL morphed skull, face, jaw, and neck! */
-export function enforceHeadCollisionLocal(p: Vec3, frame: HeadFrame, layer: HairLoomLayer, margin = 0.06): Vec3 {
+/** Push any normalized head-local point safely outside the REAL morphed skull, face, jaw, and neck (zero visible air gap!). */
+export function enforceHeadCollisionLocal(p: Vec3, frame: HeadFrame, layer: HairLoomLayer, margin = 0.028): Vec3 {
   let [x, y, z] = p;
   const ey = frame.ry / Math.max(frame.rx, 0.055);
   const ez = frame.rz / Math.max(frame.rx, 0.055);
 
-  // 1. Real morphed head/face surface collision (millimeter-accurate on EVERY face morph!)
+  // 1. Real morphed head/face surface collision (millimeter-accurate tight hug!)
   if (frame.surfacePts && frame.surfaceNrms && frame.surfacePts.length >= 30) {
     const pw = headLocalToWorld([x, y, z], frame);
     const pts = frame.surfacePts;
@@ -216,7 +246,7 @@ export function enforceHeadCollisionLocal(p: Vec3, frame: HeadFrame, layer: Hair
       const sx = pts[bestIdx], sy = pts[bestIdx + 1], sz = pts[bestIdx + 2];
       const nx = nrms[bestIdx], ny = nrms[bestIdx + 1], nz = nrms[bestIdx + 2];
       const sd = (pw[0] - sx) * nx + (pw[1] - sy) * ny + (pw[2] - sz) * nz;
-      const minClearM = layer === 'beard' ? 0.0048 : Math.max(0.0062, margin * frame.rx * 0.85);
+      const minClearM = layer === 'eyebrows' ? 0.0020 : layer === 'beard' ? 0.0024 : Math.max(0.0044, margin * frame.rx * 0.56);
       if (sd < minClearM) {
         const push = minClearM - sd;
         const pushedWorld: Vec3 = [pw[0] + nx * push, pw[1] + ny * push, pw[2] + nz * push];
@@ -262,7 +292,7 @@ export function enforceHeadCollisionLocal(p: Vec3, frame: HeadFrame, layer: Hair
   return [x, y, z];
 }
 
-/** Hug a world point tightly to the real morphed exterior skin surface at an exact millimeter offset (for roots & scalp cap). */
+/** Hug a world point smoothly onto the real morphed exterior skin surface at an exact millimeter offset using local tangent-plane projection (zero sparse-vertex jumps!). */
 function snapWorldToSurface(pw: Vec3, frame: HeadFrame, offsetM: number): Vec3 {
   if (!frame.surfacePts || !frame.surfaceNrms || frame.surfacePts.length < 30) return pw;
   const pts = frame.surfacePts;
@@ -281,27 +311,55 @@ function snapWorldToSurface(pw: Vec3, frame: HeadFrame, offsetM: number): Vec3 {
 
   let bestIdx = -1;
   let bestScore = Infinity;
+  let wSum = 0;
+  let sdSum = 0;
+  let nxSum = 0;
+  let nySum = 0;
+  let nzSum = 0;
+
   for (let i = 0; i < pts.length; i += 3) {
     const dx = pw[0] - pts[i];
     const dy = pw[1] - pts[i + 1];
     const dz = pw[2] - pts[i + 2];
     const d2 = dx * dx + dy * dy + dz * dz;
     if (d2 > 0.095 * 0.095) continue;
-    // Penalize surface points facing opposite to our outward ray
-    const align = dirX * nrms[i] + dirY * nrms[i + 1] + dirZ * nrms[i + 2];
-    if (align < 0.05) continue;
+    const nx = nrms[i], ny = nrms[i + 1], nz = nrms[i + 2];
+    const align = dirX * nx + dirY * ny + dirZ * nz;
+    if (align < 0.08) continue;
+
     const score = d2 + (1 - align) * 0.00045;
     if (score < bestScore) {
       bestScore = score;
       bestIdx = i;
     }
+
+    // Smoothly blend all local exterior skin tangent planes within 3.2cm
+    if (d2 < 0.032 * 0.032) {
+      const w = (align * align) / (d2 + 0.000036);
+      const sd = dx * nx + dy * ny + dz * nz;
+      wSum += w;
+      sdSum += w * sd;
+      nxSum += w * nx;
+      nySum += w * ny;
+      nzSum += w * nz;
+    }
   }
+
+  if (wSum > 1e-6) {
+    const avgSd = sdSum / wSum;
+    const nLen = Math.hypot(nxSum, nySum, nzSum) || 1;
+    const nx = nxSum / nLen;
+    const ny = nySum / nLen;
+    const nz = nzSum / nLen;
+    const delta = clamp(offsetM - avgSd, -0.045, 0.045);
+    return [pw[0] + nx * delta, pw[1] + ny * delta, pw[2] + nz * delta];
+  }
+
   if (bestIdx >= 0) {
-    return [
-      pts[bestIdx] + nrms[bestIdx] * offsetM,
-      pts[bestIdx + 1] + nrms[bestIdx + 1] * offsetM,
-      pts[bestIdx + 2] + nrms[bestIdx + 2] * offsetM,
-    ];
+    const nx = nrms[bestIdx], ny = nrms[bestIdx + 1], nz = nrms[bestIdx + 2];
+    const sd = (pw[0] - pts[bestIdx]) * nx + (pw[1] - pts[bestIdx + 1]) * ny + (pw[2] - pts[bestIdx + 2]) * nz;
+    const delta = clamp(offsetM - sd, -0.045, 0.045);
+    return [pw[0] + nx * delta, pw[1] + ny * delta, pw[2] + nz * delta];
   }
   return pw;
 }
@@ -489,8 +547,8 @@ function makeScalpStrand(
   for (let i = 0; i < segments; i++) {
     const t = i / (segments - 1);
     const az = azStart + (azEnd - azStart) * t;
-    const archLift = Math.sin(t * Math.PI) * lift;
-    const r = 1.06 + archLift + t * 0.10;
+    const archLift = Math.sin(t * Math.PI) * lift * 0.65;
+    const r = 1.012 + archLift + t * 0.035;
     const elev = elevStart * (1 - t * 0.85);
     const base = scalpPt(az, clamp(elev, -0.35, 1.0), r);
     // Smooth gravity drop below ear/nape level
@@ -902,10 +960,507 @@ export const BEARD_LOOM_STARTERS: HairStarterPreset[] = [
     id: 'blank_beard',
     label: 'Clean Shaven (Blank)',
     layer: 'beard',
-    description: 'No 3D beard strands — use Barber Fade shade or draw with Add brush',
+    description: 'No 3D beard strands — use Barber Fade shade or draw with Add/Mask brush',
     build: () => ({ strands: [], pins: [] }),
   },
 ];
+
+function makeEyebrowStrand(
+  id: string,
+  side: -1 | 1,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  archLift: number,
+  width: number,
+  seed: number
+): HairGuideStrand {
+  const pts: Vec3[] = [];
+  const segs = 5;
+  const browBaseY = -0.135;
+  for (let i = 0; i < segs; i++) {
+    const t = i / (segs - 1);
+    const x = side * (x0 + (x1 - x0) * t);
+    const y = browBaseY + y0 + (y1 - y0) * t + Math.sin(t * Math.PI) * archLift;
+    const z = 1.36 - Math.abs(x) * 0.25;
+    pts.push([x, y, z]);
+  }
+  return { id, layer: 'eyebrows', points: pts, width, thickness: 0.42, taper: 0.85, lane: 0, seed };
+}
+
+export const EYEBROWS_LOOM_STARTERS: HairStarterPreset[] = [
+  {
+    id: 'natural_brows',
+    label: 'Natural Arched Brows',
+    layer: 'eyebrows',
+    description: 'Balanced organic Indian eyebrows hugging the brow ridge cleanly',
+    build: () => {
+      const strands: HairGuideStrand[] = [];
+      let n = 0;
+      for (const side of [-1, 1] as const) {
+        strands.push(makeEyebrowStrand(`eb_n_${n++}`, side, 0.14, 0.02, 0.54, 0.04, 0.075, 0.68, 3100 + n));
+        strands.push(makeEyebrowStrand(`eb_n_${n++}`, side, 0.16, -0.02, 0.52, 0.00, 0.060, 0.56, 3110 + n));
+        strands.push(makeEyebrowStrand(`eb_n_${n++}`, side, 0.26, 0.05, 0.60, 0.01, 0.045, 0.48, 3120 + n));
+      }
+      return {
+        strands,
+        pins: [],
+        modifiersPatch: { childDensity: 2, clumpStrength: 0.74, widthScale: 0.56, frizz: 0.07 },
+      };
+    },
+  },
+  {
+    id: 'thick_indian_brows',
+    label: 'Thick Full Brows',
+    layer: 'eyebrows',
+    description: 'Expressive bold dense eyebrows with soft feathered ends',
+    build: () => {
+      const strands: HairGuideStrand[] = [];
+      let n = 0;
+      for (const side of [-1, 1] as const) {
+        strands.push(makeEyebrowStrand(`eb_t_${n++}`, side, 0.11, 0.04, 0.56, 0.05, 0.065, 0.85, 3200 + n));
+        strands.push(makeEyebrowStrand(`eb_t_${n++}`, side, 0.12, -0.02, 0.54, 0.00, 0.055, 0.82, 3210 + n));
+        strands.push(makeEyebrowStrand(`eb_t_${n++}`, side, 0.18, 0.06, 0.62, 0.02, 0.050, 0.72, 3220 + n));
+      }
+      return {
+        strands,
+        pins: [],
+        modifiersPatch: { childDensity: 3, clumpStrength: 0.68, widthScale: 0.72, frizz: 0.10 },
+      };
+    },
+  },
+  {
+    id: 'sharp_defined_brows',
+    label: 'Sharp Defined Brows',
+    layer: 'eyebrows',
+    description: 'Sleek sculpted high-arch eyebrows for stylized & sharp characters',
+    build: () => {
+      const strands: HairGuideStrand[] = [];
+      let n = 0;
+      for (const side of [-1, 1] as const) {
+        strands.push(makeEyebrowStrand(`eb_s_${n++}`, side, 0.16, 0.00, 0.58, 0.05, 0.115, 0.52, 3300 + n));
+        strands.push(makeEyebrowStrand(`eb_s_${n++}`, side, 0.18, -0.02, 0.55, 0.02, 0.095, 0.44, 3310 + n));
+      }
+      return {
+        strands,
+        pins: [],
+        modifiersPatch: { childDensity: 2, clumpStrength: 0.82, widthScale: 0.48, frizz: 0.04 },
+      };
+    },
+  },
+  {
+    id: 'soft_rounded_brows',
+    label: 'Soft Rounded Brows',
+    layer: 'eyebrows',
+    description: 'Gentle low-arch natural brows with soft taper',
+    build: () => {
+      const strands: HairGuideStrand[] = [];
+      let n = 0;
+      for (const side of [-1, 1] as const) {
+        strands.push(makeEyebrowStrand(`eb_r_${n++}`, side, 0.15, 0.02, 0.53, 0.01, 0.045, 0.58, 3400 + n));
+        strands.push(makeEyebrowStrand(`eb_r_${n++}`, side, 0.18, -0.01, 0.52, -0.01, 0.038, 0.48, 3410 + n));
+      }
+      return {
+        strands,
+        pins: [],
+        modifiersPatch: { childDensity: 2, clumpStrength: 0.72, widthScale: 0.52, frizz: 0.08 },
+      };
+    },
+  },
+  {
+    id: 'blank_eyebrows',
+    label: 'Clear 3D Eyebrows',
+    layer: 'eyebrows',
+    description: 'Remove 3D brow strands (uses skin painted brows only)',
+    build: () => ({ strands: [], pins: [] }),
+  },
+];
+
+/** Smooth Catmull-Rom spline resampling so hair strands curve like silk during physics & rendering. */
+export function resampleCatmullRom(pts: Vec3[], targetCount: number): Vec3[] {
+  if (pts.length <= 2 || targetCount <= 2) return resamplePolyline(pts, targetCount);
+  const out: Vec3[] = [];
+  const n = pts.length;
+  for (let i = 0; i < targetCount; i++) {
+    const u = (i / (targetCount - 1)) * (n - 1);
+    const seg = Math.min(n - 2, Math.floor(u));
+    const t = u - seg;
+    const p0 = pts[Math.max(0, seg - 1)];
+    const p1 = pts[seg];
+    const p2 = pts[Math.min(n - 1, seg + 1)];
+    const p3 = pts[Math.min(n - 1, seg + 2)];
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const interp = (a: number, b: number, c: number, d: number) =>
+      0.5 *
+      (2 * b +
+        (-a + c) * t +
+        (2 * a - 5 * b + 4 * c - d) * t2 +
+        (-a + 3 * b - 3 * c + d) * t3);
+    out.push([
+      interp(p0[0], p1[0], p2[0], p3[0]),
+      interp(p0[1], p1[1], p2[1], p3[1]),
+      interp(p0[2], p1[2], p2[2], p3[2]),
+    ]);
+  }
+  return out;
+}
+
+/**
+ * Spawn high-resolution strands/hair-cards cleanly from painted 3D Mask points!
+ * Users paint/stamp the exact root area on the scalp, jaw, or brow ridge, choose length/density/width,
+ * then run `createHairFallSimulation` (one-click smooth animated drop) and comb/cut/bake!
+ */
+export function growStrandsFromMask(
+  maskPoints: HairMaskPoint[],
+  layer: HairLoomLayer,
+  frame: HeadFrame,
+  opts: { length: number; density: number; width: number; mirrorX: boolean }
+): HairGuideStrand[] {
+  const layerMasks = maskPoints.filter((m) => m.layer === layer);
+  if (layerMasks.length === 0) return [];
+
+  const spawned: HairGuideStrand[] = [];
+  const segs = layer === 'eyebrows' ? 6 : layer === 'beard' ? 8 : 14;
+  const subCount = Math.max(1, Math.min(5, Math.round(opts.density)));
+
+  for (let mi = 0; mi < layerMasks.length; mi++) {
+    const mp = layerMasks[mi];
+    for (let si = 0; si < subCount; si++) {
+      const seed = mi * 97 + si * 31 + 5001;
+      const jitterR = si === 0 ? 0 : mp.radius * (0.22 + hash01(seed) * 0.58);
+      const ang = hash01(seed + 4.3) * Math.PI * 2;
+      const nrm = vNorm(mp.normal);
+      const ref: Vec3 = Math.abs(nrm[1]) < 0.88 ? [0, 1, 0] : [1, 0, 0];
+      const t1 = vNorm(vCross(nrm, ref));
+      const t2 = vNorm(vCross(nrm, t1));
+
+      const rawRoot = vAdd(
+        mp.pos,
+        vAdd(vScale(t1, Math.cos(ang) * jitterR), vScale(t2, Math.sin(ang) * jitterR))
+      );
+      const rootW = snapWorldToSurface(
+        headLocalToWorld(rawRoot, frame),
+        frame,
+        layer === 'eyebrows' ? 0.0020 : layer === 'beard' ? 0.0018 : 0.0022
+      );
+      const rootLocal = worldToHeadLocal(rootW, frame);
+
+      // Initial follicle emergence: starts lifting softly outward from scalp so one-click physics drop arcs naturally!
+      const growDir: Vec3 =
+        layer === 'eyebrows'
+          ? vNorm([rootLocal[0] >= 0 ? 0.92 : -0.92, 0.12, -0.18])
+          : layer === 'beard'
+            ? vNorm([nrm[0] * 0.30, -0.88, nrm[2] * 0.32])
+            : vNorm([nrm[0] * 0.72, nrm[1] * 0.45 - 0.18, nrm[2] * 0.72]);
+
+      const totalLen = Math.max(0.18, opts.length) * (0.86 + hash01(seed + 9.1) * 0.28);
+      const pts: Vec3[] = [rootLocal];
+      for (let k = 1; k < segs; k++) {
+        const t = k / (segs - 1);
+        const archOut = vScale(nrm, Math.sin(Math.min(1, t * 1.4) * Math.PI * 0.5) * (layer === 'eyebrows' ? 0.012 : 0.12));
+        const p = vAdd(vAdd(rootLocal, vScale(growDir, totalLen * t)), archOut);
+        pts.push(enforceHeadCollisionLocal(p, frame, layer, 0.024));
+      }
+
+      const strand: HairGuideStrand = {
+        id: `mask_s_${Date.now()}_${mi}_${si}`,
+        layer,
+        points: pts,
+        width: opts.width,
+        thickness: layer === 'eyebrows' ? 0.42 : layer === 'beard' ? 0.85 : 1.0,
+        taper: 0.84,
+        lane: (mi + si) % 4,
+        seed,
+      };
+      spawned.push(strand);
+      if (opts.mirrorX && Math.abs(rootLocal[0]) > 0.06) {
+        spawned.push(mirrorStrandX(strand, `${strand.id}_m`));
+      }
+    }
+  }
+  return spawned;
+}
+
+/**
+ * Stateful Real-Time 60 FPS XPBD Hair Physics Drop Simulation!
+ * Runs smoothly across ~72 frames in ONE click with full morphed Head, Face, Neck,
+ * Shoulders & Upper-Torso collision, follicle root-lift stiffness, bending stiffness,
+ * exact segment inextensibility, and strand-to-strand volume repulsion!
+ */
+export interface HairFallSimStrand {
+  strandIndex: number;
+  pts: Vec3[];
+  prev: Vec3[];
+  origLens: number[];
+  rootNormal: Vec3;
+  seed: number;
+}
+
+export interface HairFallSimulation {
+  layer: HairLoomLayer;
+  frame: HeadFrame;
+  gravityStrength: number;
+  allStrands: HairGuideStrand[];
+  active: HairFallSimStrand[];
+  frameIndex: number;
+  totalFrames: number;
+  done: boolean;
+}
+
+export function createHairFallSimulation(
+  strands: HairGuideStrand[],
+  frame: HeadFrame,
+  layer: HairLoomLayer,
+  gravityStrength = 1.0,
+  totalFrames = 72
+): HairFallSimulation {
+  const targetNodes = layer === 'eyebrows' ? 6 : layer === 'beard' ? 9 : 14;
+  const allStrands = strands.map((s) => ({ ...s, points: s.points.map((p) => [...p] as Vec3) }));
+  const active: HairFallSimStrand[] = [];
+
+  for (let idx = 0; idx < allStrands.length; idx++) {
+    const s = allStrands[idx];
+    if (s.layer !== layer || s.points.length < 2) continue;
+
+    // Upsample coarse strands smoothly via Catmull-Rom so physics curves naturally without sharp kinks!
+    const smoothPts =
+      s.points.length < targetNodes ? resampleCatmullRom(s.points, targetNodes) : s.points.map((p) => [...p] as Vec3);
+
+    // Pin root tightly to morphed exterior skin
+    const r0W = snapWorldToSurface(
+      headLocalToWorld(smoothPts[0], frame),
+      frame,
+      layer === 'eyebrows' ? 0.0020 : layer === 'beard' ? 0.0018 : 0.0022
+    );
+    smoothPts[0] = worldToHeadLocal(r0W, frame);
+
+    const origLens = smoothPts.slice(1).map((p, i) => Math.max(0.025, vLen(vSub(p, smoothPts[i]))));
+    const refC: Vec3 = layer === 'beard' ? [0, -1.1, 0.15] : layer === 'eyebrows' ? [0, -0.08, 0.2] : [0, 0.04, 0];
+    const rootNormal = vNorm(vSub(smoothPts[0], refC));
+
+    // Give subtle initial upward/outward follicle buoyancy impulse on frame 0 so hair arcs before cascading!
+    const prev = smoothPts.map((p, k) => {
+      if (k === 0 || layer === 'eyebrows') return [...p] as Vec3;
+      const t = k / (smoothPts.length - 1);
+      const pop = (1 - t * 0.55) * 0.006;
+      return [p[0] - rootNormal[0] * pop, p[1] - 0.003 * (1 - t), p[2] - rootNormal[2] * pop] as Vec3;
+    });
+
+    allStrands[idx] = { ...s, points: smoothPts.map((p) => [...p] as Vec3) };
+    active.push({
+      strandIndex: idx,
+      pts: smoothPts,
+      prev,
+      origLens,
+      rootNormal,
+      seed: s.seed,
+    });
+  }
+
+  return {
+    layer,
+    frame,
+    gravityStrength,
+    allStrands,
+    active,
+    frameIndex: 0,
+    totalFrames,
+    done: active.length === 0,
+  };
+}
+
+/** Collide a hair node cleanly against morphed Head, Face, Neck, Shoulders & Upper Torso! */
+function collideHairWithFullBody(p: Vec3, frame: HeadFrame, layer: HairLoomLayer): Vec3 {
+  let out = enforceHeadCollisionLocal(p, frame, layer, layer === 'eyebrows' ? 0.015 : layer === 'beard' ? 0.024 : 0.026);
+  if (layer !== 'hair') return out;
+
+  const invRx = 1 / Math.max(frame.rx, 0.055);
+  const neckY = (frame.neckY - frame.skullCenter[1]) * invRx;
+  const shoulderY = (frame.shoulderY - frame.skullCenter[1]) * invRx;
+
+  // 1. Neck cylinder collision
+  if (out[1] < neckY + 0.35 && out[1] > shoulderY - 0.15) {
+    const ncZ = -0.10;
+    const dx = out[0];
+    const dz = out[2] - ncZ;
+    const r = Math.hypot(dx, dz);
+    const minNeckR = 0.78;
+    if (r < minNeckR && r > 1e-4) {
+      const s = minNeckR / r;
+      out = [dx * s, out[1], ncZ + dz * s];
+    }
+  }
+
+  // 2. Anatomical Shoulder Slope + Upper Chest/Back Torso Capsule so long hair cascades over shoulders naturally!
+  if (out[1] < shoulderY + 0.42) {
+    const ax = Math.abs(out[0]);
+    // Shoulder slope curves smoothly downward from neck base (ax=0.75) out to deltoid cap (ax=2.4)
+    const shoulderRidgeY = shoulderY + 0.24 - Math.max(0, ax - 0.70) * 0.20;
+    const torsoHalfZ = ax < 1.35 ? 1.08 : Math.max(0.55, 1.08 - (ax - 1.35) * 0.35);
+
+    if (ax < 2.35 && Math.abs(out[2] + 0.05) < torsoHalfZ) {
+      // If node is near the top shoulder shelf, lift gently over shoulder and slide forward/back naturally
+      if (out[1] > shoulderRidgeY - 0.45 && out[1] < shoulderRidgeY) {
+        out = [out[0], shoulderRidgeY, out[2] + (out[2] >= -0.05 ? 0.022 : -0.022)];
+      } else if (out[1] <= shoulderRidgeY - 0.45) {
+        // Below shoulder crest -> push cleanly out of chest/back ellipsoid!
+        const tZ = out[2] + 0.06;
+        const ellD = Math.hypot(out[0] / 1.95, tZ / 1.06);
+        if (ellD < 1.0 && ellD > 1e-4) {
+          const push = 1.04 / ellD;
+          out = [out[0] * push, out[1], -0.06 + tZ * push];
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Advance the real-time XPBD Hair Physics Drop simulation by 1 rendered frame (multiple XPBD substeps).
+ * Returns updated HairGuideStrand[] array ready for immediate 60 FPS GPU mesh rendering!
+ */
+export function stepHairFallSimulation(sim: HairFallSimulation, subSteps = 4): HairGuideStrand[] {
+  if (sim.done || sim.active.length === 0) {
+    sim.done = true;
+    return sim.allStrands;
+  }
+
+  const { layer, frame, gravityStrength, active } = sim;
+  const progress = sim.frameIndex / Math.max(1, sim.totalFrames);
+  // Smooth ease-in gravity ramp + gentle settling damping toward end of drop
+  const gravRamp = Math.min(1.0, 0.35 + progress * 2.4);
+  const damping = progress > 0.72 ? 0.80 : 0.90;
+  const gBase = (layer === 'eyebrows' ? 0.0005 : layer === 'beard' ? 0.0055 : 0.0092) * gravityStrength * gravRamp;
+
+  for (let sub = 0; sub < subSteps; sub++) {
+    // 1. Verlet integration + follicle crown lift + subtle natural wave variance
+    for (let si = 0; si < active.length; si++) {
+      const st = active[si];
+      const { pts, prev, rootNormal, seed } = st;
+      const n = pts.length;
+      const windPhase = hash01(seed) * Math.PI * 2;
+      const sideBias = (hash01(seed + 11.3) - 0.5) * 0.0014;
+
+      for (let i = 1; i < n; i++) {
+        const t = i / (n - 1);
+        const cur = pts[i];
+        const prv = prev[i];
+
+        const vx = (cur[0] - prv[0]) * damping;
+        const vy = (cur[1] - prv[1]) * damping;
+        const vz = (cur[2] - prv[2]) * damping;
+
+        prev[i] = [cur[0], cur[1], cur[2]];
+
+        // Root lift arch (first 28% of strand emerges cleanly from scalp before cascading down)
+        const liftFactor = Math.max(0, 1 - t * 3.4);
+        const liftMag = liftFactor * (layer === 'hair' ? 0.0042 : layer === 'beard' ? 0.0014 : 0);
+
+        // Gentle tangential spread so hair parts organically around face/temples instead of falling straight over eyes!
+        const frontFaceAvoid =
+          layer === 'hair' && cur[2] > 0.75 && Math.abs(cur[0]) < 0.78 && cur[1] < 0.35 && cur[1] > -0.85
+            ? (cur[0] >= 0 ? 1 : -1) * 0.0022 * t
+            : 0;
+
+        cur[0] += vx + rootNormal[0] * liftMag + frontFaceAvoid + Math.sin(windPhase + t * 3) * sideBias;
+        cur[1] += vy - gBase * (0.45 + 0.55 * t) + Math.max(0, rootNormal[1]) * liftMag * 0.65;
+        cur[2] += vz + rootNormal[2] * liftMag;
+      }
+    }
+
+    // 2. Strand-to-strand volumetric repulsion (gives full, layered natural hair volume — uses GPU/CPU budget!)
+    if (layer === 'hair' && active.length > 1 && sub === 0) {
+      const repDist = 0.145;
+      const repDist2 = repDist * repDist;
+      for (let a = 0; a < active.length; a++) {
+        const pA = active[a].pts;
+        for (let b = a + 1; b < active.length; b++) {
+          const pB = active[b].pts;
+          const maxK = Math.min(pA.length, pB.length);
+          for (let k = 2; k < maxK; k++) {
+            const dx = pA[k][0] - pB[k][0];
+            const dy = pA[k][1] - pB[k][1];
+            const dz = pA[k][2] - pB[k][2];
+            const d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > 1e-6 && d2 < repDist2) {
+              const d = Math.sqrt(d2);
+              const push = ((repDist - d) / d) * 0.075;
+              pA[k][0] += dx * push;
+              pA[k][1] += dy * push * 0.4;
+              pA[k][2] += dz * push;
+              pB[k][0] -= dx * push;
+              pB[k][1] -= dy * push * 0.4;
+              pB[k][2] -= dz * push;
+            }
+          }
+        }
+      }
+    }
+
+    // 3. XPBD Bending Smoothness + Exact Segment Length Constraints + Full Body Collision (5 Gauss-Seidel passes)
+    for (let si = 0; si < active.length; si++) {
+      const st = active[si];
+      let pts = st.pts;
+      const origLens = st.origLens;
+      const n = pts.length;
+
+      // Soft bending stiffness (prevents jagged kinks while keeping graceful arcs)
+      const bendStiff = layer === 'hair' ? 0.16 : 0.22;
+      for (let i = 1; i < n - 1; i++) {
+        const mx = (pts[i - 1][0] + pts[i + 1][0]) * 0.5;
+        const my = (pts[i - 1][1] + pts[i + 1][1]) * 0.5;
+        const mz = (pts[i - 1][2] + pts[i + 1][2]) * 0.5;
+        pts[i][0] += (mx - pts[i][0]) * bendStiff;
+        pts[i][1] += (my - pts[i][1]) * bendStiff;
+        pts[i][2] += (mz - pts[i][2]) * bendStiff;
+      }
+
+      // Multi-pass inextensibility + collision
+      for (let pass = 0; pass < 3; pass++) {
+        pts = restoreStrandLengths(pts, origLens);
+        for (let i = 1; i < n; i++) {
+          pts[i] = collideHairWithFullBody(pts[i], frame, layer);
+        }
+      }
+      st.pts = restoreStrandLengths(pts, origLens);
+    }
+  }
+
+  // Sync simulated strands back into allStrands snapshot
+  for (const st of active) {
+    sim.allStrands[st.strandIndex] = {
+      ...sim.allStrands[st.strandIndex],
+      points: st.pts.map((p) => [...p] as Vec3),
+    };
+  }
+
+  sim.frameIndex += 1;
+  if (sim.frameIndex >= sim.totalFrames) {
+    sim.done = true;
+  }
+  return sim.allStrands;
+}
+
+/**
+ * Synchronous one-shot wrapper (runs full natural drop to convergence in one call if needed).
+ */
+export function simulateNaturalHairFall(
+  strands: HairGuideStrand[],
+  frame: HeadFrame,
+  layer: HairLoomLayer,
+  frames = 60,
+  gravityStrength = 1.0
+): HairGuideStrand[] {
+  const sim = createHairFallSimulation(strands, frame, layer, gravityStrength, frames);
+  while (!sim.done) {
+    stepHairFallSimulation(sim, 4);
+  }
+  return sim.allStrands;
+}
 
 export function createInitialHairLoomProject(): HairLoomProject {
   const starter = HAIR_LOOM_STARTERS[0].build();
@@ -916,8 +1471,10 @@ export function createInitialHairLoomProject(): HairLoomProject {
     mirrorX: true,
     strands: starter.strands,
     pins: starter.pins,
+    maskPoints: [],
     modifiers: { ...DEFAULT_HAIR_MODIFIERS, ...(starter.modifiersPatch || {}) },
     beardModifiers: { ...DEFAULT_BEARD_MODIFIERS },
+    eyebrowsModifiers: { ...DEFAULT_EYEBROWS_MODIFIERS },
   };
 }
 
@@ -957,7 +1514,8 @@ function expandStrandsWithModifiers(
       const isChild = ci > 0;
       const cSeed = g.seed + ci * 131.7;
       const ang = hash01(cSeed) * Math.PI * 2;
-      const radMag = isChild ? (0.055 + hash01(cSeed + 3.1) * 0.145) * (layer === 'beard' ? 0.55 : 1.0) : 0;
+      const layerSpread = layer === 'eyebrows' ? 0.15 : layer === 'beard' ? 0.55 : 1.0;
+      const radMag = isChild ? (0.055 + hash01(cSeed + 3.1) * 0.145) * layerSpread : 0;
       const phase = hash01(cSeed + 7.7) * Math.PI * 2;
 
       const pts: Vec3[] = [];
@@ -981,8 +1539,8 @@ function expandStrandsWithModifiers(
           p = vAdd(p, vAdd(vScale(binorm, ox), vScale(norm, oy)));
         }
 
-        // 2. Curl / Wave helical displacement
-        if (mods.curlAmp > 0.01 && i > 0) {
+        // 2. Curl / Wave helical displacement (zero curl on eyebrows so arches stay sleek)
+        if (layer !== 'eyebrows' && mods.curlAmp > 0.01 && i > 0) {
           const amp = mods.curlAmp * (layer === 'beard' ? 0.075 : 0.13) * Math.pow(t, 0.9);
           const theta = t * mods.curlFreq * Math.PI * 2 + phase;
           p = vAdd(p, vAdd(vScale(binorm, Math.cos(theta) * amp), vScale(norm, Math.sin(theta) * amp * 0.65)));
@@ -990,14 +1548,15 @@ function expandStrandsWithModifiers(
 
         // 3. Frizz / Organic Flyaway noise
         if (mods.frizz > 0.01 && i > 0) {
-          const fAmp = mods.frizz * (layer === 'beard' ? 0.045 : 0.085) * t;
+          const fScale = layer === 'eyebrows' ? 0.008 : layer === 'beard' ? 0.045 : 0.085;
+          const fAmp = mods.frizz * fScale * t;
           const nx = (hash01(cSeed + i * 19.3) - 0.5) * 2 * fAmp;
           const ny = (hash01(cSeed + i * 37.1) - 0.5) * 2 * fAmp;
           p = vAdd(p, vAdd(vScale(binorm, nx), vScale(norm, ny)));
         }
 
-        // 4. Gravity drape
-        if (mods.gravity > 0.01 && i > 0) {
+        // 4. Gravity drape (skip on eyebrows so arches hug brow bone)
+        if (layer !== 'eyebrows' && mods.gravity > 0.01 && i > 0) {
           p[1] -= mods.gravity * Math.pow(t, 1.75) * (layer === 'beard' ? 0.16 : 0.34);
         }
 
@@ -1012,21 +1571,29 @@ function expandStrandsWithModifiers(
         }
 
         if (i === 0) {
-          const pw0 = snapWorldToSurface(headLocalToWorld(p, frame), frame, layer === 'beard' ? 0.003 : 0.005);
+          const snapOff = layer === 'eyebrows' ? 0.0022 : layer === 'beard' ? 0.0016 : 0.0020;
+          const pw0 = snapWorldToSurface(headLocalToWorld(p, frame), frame, snapOff);
           p = worldToHeadLocal(pw0, frame);
+        } else if (layer === 'eyebrows') {
+          const pwB = snapWorldToSurface(headLocalToWorld(p, frame), frame, 0.0022);
+          p = worldToHeadLocal(pwB, frame);
         } else {
-          p = enforceHeadCollisionLocal(p, frame, layer, layer === 'beard' ? 0.045 : 0.065);
+          p = enforceHeadCollisionLocal(p, frame, layer, layer === 'beard' ? 0.022 : 0.026);
         }
         pts.push(p);
       }
 
-      const wBase = (layer === 'beard' ? 0.22 : 0.34) * g.width * mods.widthScale * (isChild ? 0.82 : 1.0);
+      const wBase =
+        (layer === 'eyebrows' ? 0.21 : layer === 'beard' ? 0.22 : 0.34) *
+        g.width *
+        mods.widthScale *
+        (isChild ? (layer === 'eyebrows' ? 0.85 : 0.82) : 1.0);
       out.push({
         points: pts,
         width: wBase,
         thickness: g.thickness * (isChild ? 0.82 : 1.0),
         taper: clamp(g.taper * 0.5 + mods.tipTaper * 0.5, 0.08, 0.98),
-        lane: layer === 'beard' ? ((g.lane + ci) % 2) : ((g.lane + ci) % 4),
+        lane: layer === 'beard' || layer === 'eyebrows' ? ((g.lane + ci) % 2) : ((g.lane + ci) % 4),
       });
     }
   }
@@ -1048,7 +1615,7 @@ function expandStrandsWithModifiers(
           const x = px + Math.cos(a) * (rRing + flare) + wave;
           const y = py + Math.sin(t * Math.PI * 0.5) * 0.12 - Math.pow(t, 1.25) * pin.length;
           const z = pz - Math.sin(t * Math.PI * 0.55) * 0.36 - t * 0.18 + Math.sin(a) * (rRing + flare * 0.65);
-          pts.push(enforceHeadCollisionLocal([x, y, z], frame, 'hair', 0.06));
+          pts.push(enforceHeadCollisionLocal([x, y, z], frame, 'hair', 0.026));
         }
         out.push({
           points: pts,
@@ -1092,7 +1659,7 @@ function expandStrandsWithModifiers(
           const x = px + Math.cos(ang) * taperR * 1.15;
           const y = py - t * pin.length;
           const z = pz - 0.12 - t * 0.14 + Math.sin(ang * 2) * taperR * 0.55;
-          pts.push(enforceHeadCollisionLocal([x, y, z], frame, 'hair', 0.05));
+          pts.push(enforceHeadCollisionLocal([x, y, z], frame, 'hair', 0.025));
         }
         out.push({
           points: pts,
@@ -1125,7 +1692,7 @@ function expandStrandsWithModifiers(
   return out;
 }
 
-/** Build a smooth high-res matte under-scalp cap dome so alpha cards NEVER show bald skin or forehead poke-through! */
+/** Build a tight high-res matte under-scalp cap dome hugging the real skull at 2.4mm (zero gap, zero poke-through!). */
 function appendScalpCap(
   positions: number[],
   uvs: number[],
@@ -1133,8 +1700,8 @@ function appendScalpCap(
   frame: HeadFrame
 ) {
   const baseV = positions.length / 3;
-  const rings = 12;
-  const segs = 32;
+  const rings = 14;
+  const segs = 36;
   const ey = frame.ry / frame.rx;
   const ez = frame.rz / frame.rx;
 
@@ -1143,12 +1710,12 @@ function appendScalpCap(
     for (let s = 0; s <= segs; s++) {
       const u = s / segs;
       const az = u * Math.PI * 2 - Math.PI;
-      // Natural anatomical hairline: higher across forehead (0.34), temple dip (0.14), lower at nape (-0.12)
-      const backFrac = Math.abs(az) / Math.PI; // 0 = front forehead, 1 = back nape
+      // Natural anatomical hairline: higher across forehead (0.36), temple dip (0.14), lower at nape (-0.12)
+      const backFrac = Math.abs(az) / Math.PI;
       const hairlineElev = 0.36 * Math.pow(1 - backFrac, 1.5) - 0.12 * Math.pow(backFrac, 1.3);
       const localElev = 1.0 * (1 - v) + hairlineElev * v;
-      const pLocal = scalpPt(az, clamp(localElev, -0.16, 1.0), 1.08, ey, ez);
-      const pw = snapWorldToSurface(headLocalToWorld(pLocal, frame), frame, 0.0072);
+      const pLocal = scalpPt(az, clamp(localElev, -0.16, 1.0), 1.04, ey, ez);
+      const pw = snapWorldToSurface(headLocalToWorld(pLocal, frame), frame, 0.0048);
       positions.push(pw[0], pw[1], pw[2]);
       uvs.push(u * 0.22 + 0.01, clamp(0.18 + v * 0.42, 0.18, 0.60));
     }
@@ -1167,7 +1734,7 @@ function appendScalpCap(
 }
 
 /**
- * Compile a HairLoomProject's active layer ('hair' or 'beard') into a real-time 3D mesh
+ * Compile a HairLoomProject's active layer ('hair', 'beard', or 'eyebrows') into a real-time 3D mesh
  * in either 'stylized_locks' (volumetric 3D sculpted locks) or 'alpha_cards' (arched C-profile hair cards)!
  */
 export function buildHairLoomMesh(
@@ -1175,7 +1742,12 @@ export function buildHairLoomMesh(
   frame: HeadFrame,
   layer: HairLoomLayer = project.activeLayer
 ): BuiltHairMesh {
-  const mods = layer === 'beard' ? project.beardModifiers : project.modifiers;
+  const mods =
+    layer === 'beard'
+      ? project.beardModifiers
+      : layer === 'eyebrows'
+        ? (project.eyebrowsModifiers || DEFAULT_EYEBROWS_MODIFIERS)
+        : project.modifiers;
   const expanded = expandStrandsWithModifiers(project.strands, project.pins, mods, frame, layer);
 
   const positions: number[] = [];
@@ -1189,15 +1761,16 @@ export function buildHairLoomMesh(
   const isAlpha = project.geometryMode === 'alpha_cards';
 
   for (const s of expanded) {
-    const pts = s.points;
-    if (pts.length < 2) continue;
+    const rawPts = s.points;
+    if (rawPts.length < 2) continue;
+    const pts = layer === 'hair' && rawPts.length >= 3 && rawPts.length < 18 ? resampleCatmullRom(rawPts, 18) : rawPts;
 
     // Choose UV lane: alpha_cards splits 4 lanes (0.25 wide); stylized_locks uses full 0..1
     const u0 = isAlpha ? s.lane * 0.25 + 0.006 : 0.02;
     const u1 = isAlpha ? (s.lane + 1) * 0.25 - 0.006 : 0.98;
 
     const baseV = positions.length / 3;
-    const cols = isAlpha ? 3 : 5; // alpha_cards: 3-wide arched ribbon; stylized_locks: 5-point sculpted 3D diamond tube!
+    const cols = isAlpha ? 3 : 5;
 
     for (let i = 0; i < pts.length; i++) {
       const t = i / (pts.length - 1);
@@ -1207,7 +1780,7 @@ export function buildHairLoomMesh(
       const tan = vNorm(vSub(next, prev));
 
       // Outward normal from skull/jaw center so ribbons ALWAYS face outward cleanly!
-      const refCenter: Vec3 = layer === 'beard' ? [0, -1.12, 0.22] : [0, 0.02, 0];
+      const refCenter: Vec3 = layer === 'beard' ? [0, -1.12, 0.22] : layer === 'eyebrows' ? [0, -0.05, 0.20] : [0, 0.02, 0];
       const outRaw = vSub(p, refCenter);
       let side = vCross(tan, outRaw);
       if (vLen(side) < 1e-5) side = vCross(tan, [0, 1, 0]);
@@ -1219,23 +1792,22 @@ export function buildHairLoomMesh(
       const rootEase = 0.72 + 0.28 * Math.sin(Math.min(t * 2.5, 1) * Math.PI * 0.5);
       const tipEase = Math.pow(1 - t, 0.55 + s.taper * 1.15);
       const wHalf = Math.max(0.004, s.width * 0.5 * rootEase * (0.06 + 0.94 * tipEase));
-      const dDepth = wHalf * (isAlpha ? 0.30 : 0.56 * s.thickness);
+      const dDepth = wHalf * (isAlpha ? 0.24 : 0.52 * s.thickness);
 
       if (isAlpha) {
-        // 3-vertex arched C-profile hair card sitting proudly above the skin!
-        const left = headLocalToWorld(vAdd(p, vAdd(vScale(side, -wHalf), vScale(out, 0.005))), frame);
-        const mid = headLocalToWorld(vAdd(p, vScale(out, dDepth * 0.78 + 0.015)), frame);
-        const right = headLocalToWorld(vAdd(p, vAdd(vScale(side, wHalf), vScale(out, 0.005))), frame);
+        const liftEdge = layer === 'eyebrows' ? 0.002 : 0.003;
+        const left = headLocalToWorld(vAdd(p, vAdd(vScale(side, -wHalf), vScale(out, liftEdge))), frame);
+        const mid = headLocalToWorld(vAdd(p, vScale(out, dDepth * 0.72 + liftEdge * 2)), frame);
+        const right = headLocalToWorld(vAdd(p, vAdd(vScale(side, wHalf), vScale(out, liftEdge))), frame);
         positions.push(left[0], left[1], left[2], mid[0], mid[1], mid[2], right[0], right[1], right[2]);
         uvs.push(u0, t, (u0 + u1) * 0.5, t, u1, t);
       } else {
-        // 5-vertex closed sculpted stylized diamond/ridge tube (crisp Valorant/Zelda lock silhouette!)
         const ringProfile: [number, number, number][] = [
           [-wHalf, 0, 0.0],
           [-wHalf * 0.42, dDepth, 0.25],
           [wHalf * 0.42, dDepth, 0.5],
           [wHalf, 0, 0.75],
-          [0, -dDepth * 0.35, 1.0],
+          [0, -dDepth * 0.28, 1.0],
         ];
         for (const [sx, oy, uf] of ringProfile) {
           const pw = headLocalToWorld(vAdd(p, vAdd(vScale(side, sx), vScale(out, oy))), frame);

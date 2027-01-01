@@ -48,7 +48,14 @@ interface HairStudioPanelProps {
   hairCanUndo: boolean;
   hairBaking: boolean;
   exportingModular: boolean;
-  hairLiveStats: { hairTris: number; beardTris: number; hairStrands: number; beardStrands: number };
+  hairLiveStats: {
+    hairTris: number;
+    beardTris: number;
+    eyebrowsTris?: number;
+    hairStrands: number;
+    beardStrands: number;
+    eyebrowsStrands?: number;
+  };
   onToggleHairLoom: (active: boolean) => void;
   onChangeHairLoomProject: (next: HairLoomProject, pushHistory?: boolean) => void;
   onChangeHairBrushTool: (tool: HairBrushTool) => void;
@@ -56,9 +63,11 @@ interface HairStudioPanelProps {
   onChangeHairBrushStrength: (s: number) => void;
   onChangeHairPinStyle: (style: HairPinStyle) => void;
   onHairUndo: () => void;
+  onGrowFromMask: (opts: { layer: HairLoomLayer; length: number; density: number; width: number }) => void;
+  onSimulateHairFall: (layer: HairLoomLayer, gravityStrength: number) => void;
   onBakeHairLoomLayer: (layer: HairLoomLayer, name: string) => Promise<void>;
   onExportModularGlb: (
-    kind: 'hair' | 'beard' | 'hair_and_beard',
+    kind: 'hair' | 'beard' | 'eyebrows' | 'hair_and_beard',
     attachMode: 'head_attachment' | 'skinned',
     filename: string
   ) => Promise<void>;
@@ -156,6 +165,8 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
   onChangeHairBrushStrength,
   onChangeHairPinStyle,
   onHairUndo,
+  onGrowFromMask,
+  onSimulateHairFall,
   onBakeHairLoomLayer,
   onExportModularGlb,
   onFocusHead,
@@ -214,7 +225,7 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
 
   return (
     <div className="space-y-3.5 p-3.5">
-      {/* Clean 4-Pill Sub-Tabs (Nothing fights each other!) */}
+      {/* Clean 4-Pill Sub-Tabs (Switching tabs NEVER wipes your Hair Loom sculpt!) */}
       <div className="grid grid-cols-4 gap-1 rounded-2xl border border-white/[0.10] bg-[#111114] p-1 text-[10px]">
         {(
           [
@@ -229,7 +240,8 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
             type="button"
             onClick={() => {
               setSubTab(tab.id);
-              if (tab.id !== 'loom' && hairLoomActive) {
+              if (tab.id === 'designer' && hairLoomActive) {
+                // Only pause live draft if user explicitly switches to CC0 Presets tab, never lose strands!
                 onToggleHairLoom(false);
               }
             }}
@@ -265,6 +277,8 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
           onChangeBrushStrength={onChangeHairBrushStrength}
           onChangePinStyle={onChangeHairPinStyle}
           onUndo={onHairUndo}
+          onGrowFromMask={onGrowFromMask}
+          onSimulateHairFall={onSimulateHairFall}
           onBakeLayer={onBakeHairLoomLayer}
           onExportModularGlb={onExportModularGlb}
           onChangeHairSpec={onChangeHair}

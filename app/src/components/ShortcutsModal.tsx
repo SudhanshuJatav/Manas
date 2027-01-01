@@ -38,6 +38,7 @@ const GROUPS = [
     items: [
       ['Numpad 1 / 3 / 7', 'Front / Right Side / Top camera view'],
       ['Numpad 9', 'Back camera view'],
+      ['Shift / MMB Drag', 'Always-on 3D camera orbit (even while sculpting hair or body)'],
       ['Z', 'Toggle Wireframe overlay (outside Pose Mode)'],
       ['Ctrl + Z', 'Undo (Character, Pattern Studio, Wardrobe, Hair, or Pose)'],
       ['Ctrl + Shift + Z', 'Redo (or Ctrl + Y)'],
@@ -62,7 +63,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose })
             <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-white text-black">
               <Keyboard className="h-4 w-4" />
             </div>
-            Blender Keyboard Shortcuts — Manas v5.0
+            Blender Keyboard Shortcuts — Manas v6.0
           </div>
           <button
             type="button"

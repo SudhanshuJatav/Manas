@@ -14,6 +14,8 @@ export type ArrangementZone =
   | 'left_sleeve_back'
   | 'right_sleeve_front'
   | 'right_sleeve_back'
+  | 'left_wrist'
+  | 'right_wrist'
   | 'front_skirt'
   | 'back_skirt'
   | 'left_leg_front'
@@ -22,6 +24,10 @@ export type ArrangementZone =
   | 'right_leg_back'
   | 'left_shoulder'
   | 'right_shoulder'
+  | 'head_crown'
+  | 'head_band'
+  | 'left_foot'
+  | 'right_foot'
   | 'custom';
 
 export interface PatternPoint2D {
@@ -89,6 +95,8 @@ export interface PatternPiece2D {
   offsetX: number;
   offsetY: number;
   offsetZ: number;
+  /** Uniform 3D scale multiplier (0.25..3.0, default 1.0) */
+  scale?: number;
   /** 0 = flat plane, 0.5..1.0 = curved around torso/limb for clean sewing */
   wrapCurvature: number;
   /** Extra rotation around X, Y, Z in degrees around piece 3D centroid */
@@ -251,13 +259,17 @@ export type PatternTextileMode = 'none' | 'stripes' | 'checks' | 'dots' | 'block
 export interface ClothPatternProject {
   id: string;
   name: string;
-  slot: 'top' | 'bottom' | 'drape';
+  slot: 'top' | 'bottom' | 'drape' | 'footwear' | 'headgear';
   fabric: ClothFabricId;
   particleDistanceMm: number; // 16..34 mm (lower = finer folds)
   gravity: number; // 0.2..2.0
   pressure: number; // -0.5..1.5 (puffiness / inflation!)
   shrinkage: number; // 0.85..1.15 (tighten or loosen sewn fit)
   bendMultiplier: number; // 0.2..2.0
+  /** Clean tailored inside seam (default) vs crisp delicate outside topstitch seam */
+  seamFinish?: 'inside' | 'outside';
+  /** Subtlety / detail strength of sewn seams (0.0..1.0, default 0.30) */
+  seamStrength?: number;
   pieces: PatternPiece2D[];
   seams: SeamLink[];
   buttons?: PatternButton2D[];
@@ -752,9 +764,11 @@ export function arrangePieceIn3D(
   const ryRad = ((targetPiece.rotateY ?? 0) * Math.PI) / 180;
   const rzRad = ((targetPiece.rotateZ ?? 0) * Math.PI) / 180;
 
-  // Apply Euler XYZ rotation around the piece's own 3D centroid so rotating never flings the panel away!
+  const scale3D = Math.max(0.25, Math.min(3.0, targetPiece.scale ?? 1.0));
+
+  // Apply uniform 3D scale + Euler XYZ rotation around the piece's own 3D centroid!
   const applyCentroidRotation3D = () => {
-    if (Math.abs(rxRad) < 1e-5 && Math.abs(ryRad) < 1e-5 && Math.abs(rzRad) < 1e-5) return;
+    if (Math.abs(rxRad) < 1e-5 && Math.abs(ryRad) < 1e-5 && Math.abs(rzRad) < 1e-5 && Math.abs(scale3D - 1.0) < 1e-4) return;
     let cx = 0, cy = 0, cz = 0;
     for (let i = 0; i < n; i++) {
       cx += out[i * 3];
@@ -768,9 +782,9 @@ export function arrangePieceIn3D(
     const cZ = Math.cos(rzRad), sZ = Math.sin(rzRad);
 
     for (let i = 0; i < n; i++) {
-      let x = out[i * 3] - cx;
-      let y = out[i * 3 + 1] - cy;
-      let z = out[i * 3 + 2] - cz;
+      let x = (out[i * 3] - cx) * scale3D;
+      let y = (out[i * 3 + 1] - cy) * scale3D;
+      let z = (out[i * 3 + 2] - cz) * scale3D;
 
       // Rotate X (pitch: tilt top/bottom forward or back)
       if (Math.abs(rxRad) >= 1e-5) {
@@ -804,7 +818,8 @@ export function arrangePieceIn3D(
     sh: [number, number, number],
     el: [number, number, number],
     ha: [number, number, number],
-    isFront: boolean
+    isFront: boolean,
+    wristOnly = false
   ) => {
     const dx = ha[0] - sh[0];
     const dy = ha[1] - sh[1];
@@ -824,13 +839,13 @@ export function arrangePieceIn3D(
     sx /= sl; sy /= sl; sz /= sl;
     if (sz < 0) { sx = -sx; sy = -sy; sz = -sz; }
 
-    const armRad = 0.072 + offZ;
+    const armRad = (wristOnly ? 0.044 : 0.072) + offZ;
     const zSign = isFront ? 1 : -1;
 
     for (let i = 0; i < n; i++) {
       const lx = (mappedPts[i][0] - cx2) * 0.01;
       const ly = (mappedPts[i][1] - cy2) * 0.01;
-      const frac = ly / armLen;
+      const frac = wristOnly ? 0.80 + (ly / armLen) : ly / armLen;
       let ax: number, ay: number, az: number;
       if (frac < 0.5) {
         const u = frac * 2;
@@ -844,12 +859,12 @@ export function arrangePieceIn3D(
         az = el[2] + (ha[2] - el[2]) * u;
       }
 
-      const maxAng = Math.PI * 0.46 * (0.25 + 0.75 * curv);
+      const maxAng = wristOnly ? Math.PI * 0.94 : Math.PI * 0.46 * (0.25 + 0.75 * curv);
       const uNorm = Math.max(-1, Math.min(1, lx / (widthM * 0.5)));
       const ang = uNorm * maxAng;
       const rad = armRad;
-      const sideComp = Math.sin(ang) * rad * (curv > 0.05 ? 1 : 0) + lx * (1 - curv);
-      const fwdComp = (Math.cos(ang) * rad * curv + rad * (1 - curv)) * zSign;
+      const sideComp = Math.sin(ang) * rad * (curv > 0.05 || wristOnly ? 1 : 0) + lx * (wristOnly ? 0 : 1 - curv);
+      const fwdComp = (Math.cos(ang) * rad * (wristOnly ? 1 : curv) + rad * (wristOnly ? 0 : 1 - curv)) * zSign;
 
       out[i * 3] = ax + ux * sideComp + sx * fwdComp + offX;
       out[i * 3 + 1] = ay + uy * sideComp + sy * fwdComp + offY;
@@ -873,6 +888,70 @@ export function arrangePieceIn3D(
   if (zone === 'right_sleeve_back') {
     projectSleeve(lm.rightShoulder, lm.rightElbow, lm.rightHand, false);
     return { positions3D: out, flipWinding: !piece.flipNormal };
+  }
+  if (zone === 'left_wrist') {
+    projectSleeve(lm.leftShoulder, lm.leftElbow, lm.leftHand, true, true);
+    return { positions3D: out, flipWinding: Boolean(piece.flipNormal) };
+  }
+  if (zone === 'right_wrist') {
+    projectSleeve(lm.rightShoulder, lm.rightElbow, lm.rightHand, true, true);
+    return { positions3D: out, flipWinding: Boolean(piece.flipNormal) };
+  }
+
+  // Headgear zones (Crown Dome Cap & Headband / Turban Band!)
+  if (zone === 'head_crown' || zone === 'head_band') {
+    const headCy = lm.neckY + 0.145;
+    const headCz = lm.centerZ + 0.025;
+    const radX = 0.098 + offZ;
+    const radZ = 0.116 + offZ;
+    const hSpan = Math.max((maxY - minY) * 0.01, 0.06);
+    for (let i = 0; i < n; i++) {
+      const lx = (mappedPts[i][0] - cx2) * 0.01;
+      const ly = (mappedPts[i][1] - cy2) * 0.01;
+      const uNorm = Math.max(-1, Math.min(1, lx / (widthM * 0.5)));
+      const vNorm = Math.max(0, Math.min(1, ly / hSpan));
+      if (zone === 'head_crown') {
+        // Dome cap arching smoothly over the skull!
+        const ang = uNorm * Math.PI * (0.45 + 0.52 * curv);
+        const phi = 0.12 + vNorm * 1.48; // 0 = crown top, pi/2 = headband rim
+        const sinP = Math.sin(phi);
+        const cosP = Math.cos(phi);
+        out[i * 3] = Math.sin(ang) * sinP * radX + offX;
+        out[i * 3 + 1] = headCy + cosP * (0.115 + offZ) + offY;
+        out[i * 3 + 2] = headCz + Math.cos(ang) * sinP * radZ;
+      } else {
+        // Wrap-around Turban / Safa / Headband cylinder around brow & crown
+        const ang = uNorm * Math.PI * (0.5 + 0.48 * curv);
+        out[i * 3] = Math.sin(ang) * radX + offX;
+        out[i * 3 + 1] = headCy + 0.075 - ly + offY;
+        out[i * 3 + 2] = headCz + Math.cos(ang) * radZ;
+      }
+    }
+    applyCentroidRotation3D();
+    return { positions3D: out, flipWinding: Boolean(piece.flipNormal) };
+  }
+
+  // Footwear zones (Left Foot & Right Foot — wraps over instep, heel & toe cleanly!)
+  if (zone === 'left_foot' || zone === 'right_foot') {
+    const footX = zone === 'left_foot' ? lm.leftHip[0] * 1.42 : lm.rightHip[0] * 1.42;
+    const footY = Math.max(0.015, lm.ankleY - 0.072);
+    const footZ = lm.centerZ + 0.065;
+    const hSpan = Math.max((maxY - minY) * 0.01, 0.08);
+    const rX = 0.054 + offZ * 0.5;
+    for (let i = 0; i < n; i++) {
+      const lx = (mappedPts[i][0] - cx2) * 0.01;
+      const ly = (mappedPts[i][1] - cy2) * 0.01;
+      const uNorm = Math.max(-1, Math.min(1, lx / (widthM * 0.5)));
+      const vNorm = Math.max(0, Math.min(1, ly / hSpan)); // 0 = heel/cuff, 1 = toe tip
+      const ang = uNorm * Math.PI * (0.45 + 0.50 * curv);
+      const archH = (0.068 * (1 - vNorm * 0.52) + offZ * 0.4) * Math.max(0.05, Math.cos(ang * 0.55));
+      const zPos = footZ - 0.085 + vNorm * 0.255;
+      out[i * 3] = footX + Math.sin(ang) * rX + offX;
+      out[i * 3 + 1] = footY + archH + offY;
+      out[i * 3 + 2] = zPos;
+    }
+    applyCentroidRotation3D();
+    return { positions3D: out, flipWinding: Boolean(piece.flipNormal) };
   }
 
   // Torso / Skirt / Leg / Shoulder zones
@@ -1020,6 +1099,12 @@ export function getOppositeBackZone(zone: ArrangementZone): ArrangementZone {
     right_leg_back: 'right_leg_front',
     left_shoulder: 'right_shoulder',
     right_shoulder: 'left_shoulder',
+    left_wrist: 'right_wrist',
+    right_wrist: 'left_wrist',
+    left_foot: 'right_foot',
+    right_foot: 'left_foot',
+    head_crown: 'head_band',
+    head_band: 'head_crown',
     custom: 'back_torso',
   };
   return map[zone] || 'back_torso';
@@ -1470,10 +1555,120 @@ export function buildClothSimDataFromProject(
   };
 }
 
+// --- Draw-and-Cut Knife Tool: Split ANY 2D Pattern Polygon Along a User-Drawn Cut Line! ---
+
+export function slicePatternPieceByLine(
+  piece: PatternPiece2D,
+  cutA: { x: number; y: number },
+  cutB: { x: number; y: number }
+): [PatternPiece2D, PatternPiece2D] | null {
+  const dx = cutB.x - cutA.x;
+  const dy = cutB.y - cutA.y;
+  const lineLen = Math.hypot(dx, dy);
+  if (lineLen < 1.5 || piece.points.length < 3) return null;
+
+  // Flatten curved edges cleanly into polyline segments before half-plane clipping
+  const poly: { x: number; y: number }[] = [];
+  for (let i = 0; i < piece.points.length; i++) {
+    const a = piece.points[i];
+    const hasCurve = a.cx !== undefined && a.cy !== undefined;
+    const segs = hasCurve ? 6 : 1;
+    for (let k = 0; k < segs; k++) {
+      const [px, py] = evalPatternEdge(piece.points, i, k / segs);
+      poly.push({ x: px, y: py });
+    }
+  }
+
+  // Signed distance to infinite cut line (nx, ny)
+  const nx = -dy / lineLen;
+  const ny = dx / lineLen;
+  const sideOf = (p: { x: number; y: number }) => (p.x - cutA.x) * nx + (p.y - cutA.y) * ny;
+
+  const clipHalf = (sign: 1 | -1): { x: number; y: number }[] => {
+    const res: { x: number; y: number }[] = [];
+    for (let i = 0; i < poly.length; i++) {
+      const curr = poly[i];
+      const next = poly[(i + 1) % poly.length];
+      const dC = sideOf(curr) * sign;
+      const dN = sideOf(next) * sign;
+      const inC = dC >= -1e-4;
+      const inN = dN >= -1e-4;
+      if (inC) res.push(curr);
+      if ((inC && !inN) || (!inC && inN)) {
+        const denom = dC - dN;
+        if (Math.abs(denom) > 1e-6) {
+          const t = Math.max(0, Math.min(1, dC / denom));
+          res.push({ x: curr.x + (next.x - curr.x) * t, y: curr.y + (next.y - curr.y) * t });
+        }
+      }
+    }
+    // Deduplicate near-identical points
+    const clean: { x: number; y: number }[] = [];
+    for (const p of res) {
+      const prev = clean[clean.length - 1];
+      if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.35) {
+        clean.push(p);
+      }
+    }
+    if (clean.length > 2 && Math.hypot(clean[0].x - clean[clean.length - 1].x, clean[0].y - clean[clean.length - 1].y) < 0.35) {
+      clean.pop();
+    }
+    return clean;
+  };
+
+  const posPoly = clipHalf(1);
+  const negPoly = clipHalf(-1);
+  if (posPoly.length < 3 || negPoly.length < 3) return null;
+
+  // Verify both halves have meaningful area (> 4 cm^2)
+  const polyArea = (pts: { x: number; y: number }[]) => {
+    let s = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      s += a.x * b.y - b.x * a.y;
+    }
+    return Math.abs(s) * 0.5;
+  };
+  if (polyArea(posPoly) < 4 || polyArea(negPoly) < 4) return null;
+
+  const ts = Date.now();
+  const shiftCm = 1.6;
+  const pieceA: PatternPiece2D = {
+    ...piece,
+    id: `${piece.id}_a_${ts}`,
+    name: `${piece.name} (Cut A)`,
+    pinnedEdges: [],
+    points: posPoly.map((p, idx) => ({
+      id: `ca_${ts}_${idx}`,
+      x: Math.round((p.x + nx * shiftCm) * 10) / 10,
+      y: Math.round((p.y + ny * shiftCm) * 10) / 10,
+    })),
+    elasticEdges: undefined,
+    edgeTrims: undefined,
+    internalLines: undefined,
+  };
+  const pieceB: PatternPiece2D = {
+    ...piece,
+    id: `${piece.id}_b_${ts}`,
+    name: `${piece.name} (Cut B)`,
+    pinnedEdges: [],
+    points: negPoly.map((p, idx) => ({
+      id: `cb_${ts}_${idx}`,
+      x: Math.round((p.x - nx * shiftCm) * 10) / 10,
+      y: Math.round((p.y - ny * shiftCm) * 10) / 10,
+    })),
+    elasticEdges: undefined,
+    edgeTrims: undefined,
+    internalLines: undefined,
+  };
+  return [pieceA, pieceB];
+}
+
 // --- Editable Starter 2D Pattern Templates (User can reshape, cut, add pieces, re-sew freely!) ---
 
 export function createStarterPatternProject(
-  template: 'blank' | 'kurta' | 'tshirt' | 'skirt' | 'apron' | 'cape'
+  template: 'blank' | 'kurta' | 'tshirt' | 'skirt' | 'trousers' | 'apron' | 'cape' | 'shoe_pair' | 'mojari_pair' | 'cap_topi' | 'turban_band'
 ): ClothPatternProject {
   if (template === 'blank') {
     return {
@@ -1486,8 +1681,207 @@ export function createStarterPatternProject(
       pressure: 0.0,
       shrinkage: 1.0,
       bendMultiplier: 1.0,
+      seamFinish: 'inside',
+      seamStrength: 0.28,
       pieces: [],
       seams: [],
+      buttons: [],
+    };
+  }
+
+  if (template === 'trousers') {
+    const mkLeg = (id: string, name: string, cx: number, zone: ArrangementZone, color: string): PatternPiece2D => ({
+      id,
+      name,
+      color,
+      thicknessMm: 2.4,
+      points: [
+        { id: `${id}_0`, x: cx - 12, y: 12 },
+        { id: `${id}_1`, x: cx + 12, y: 12 },
+        { id: `${id}_2`, x: cx + 14, y: 34 },
+        { id: `${id}_3`, x: cx + 10, y: 94 },
+        { id: `${id}_4`, x: cx - 10, y: 94 },
+        { id: `${id}_5`, x: cx - 14, y: 34 },
+      ],
+      pinnedEdges: [0],
+      arrangement: zone,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 1.8,
+      wrapCurvature: 0.65,
+      rotateY: 0,
+    });
+    return {
+      id: `proj_trousers_${Date.now()}`,
+      name: 'Custom_Trousers',
+      slot: 'bottom',
+      fabric: 'denim',
+      particleDistanceMm: 22,
+      gravity: 1.0,
+      pressure: 0.0,
+      shrinkage: 0.98,
+      bendMultiplier: 1.1,
+      seamFinish: 'inside',
+      seamStrength: 0.30,
+      pieces: [
+        mkLeg('lf', 'Left Leg Front', 22, 'left_leg_front', '#2b4263'),
+        mkLeg('lb', 'Left Leg Back', 54, 'left_leg_back', '#223652'),
+        mkLeg('rf', 'Right Leg Front', 88, 'right_leg_front', '#2b4263'),
+        mkLeg('rb', 'Right Leg Back', 120, 'right_leg_back', '#223652'),
+      ],
+      seams: [
+        { id: 's_l_out', pieceA: 'lf', edgeA: 1, pieceB: 'lb', edgeB: 4, reversed: true, color: '#38bdf8' },
+        { id: 's_l_in', pieceA: 'lf', edgeA: 2, pieceB: 'lb', edgeB: 3, reversed: true, color: '#38bdf8' },
+        { id: 's_l_out2', pieceA: 'lf', edgeA: 4, pieceB: 'lb', edgeB: 1, reversed: true, color: '#f59e0b' },
+        { id: 's_r_out', pieceA: 'rf', edgeA: 1, pieceB: 'rb', edgeB: 4, reversed: true, color: '#22c55e' },
+        { id: 's_r_in', pieceA: 'rf', edgeA: 2, pieceB: 'rb', edgeB: 3, reversed: true, color: '#22c55e' },
+        { id: 's_r_out2', pieceA: 'rf', edgeA: 4, pieceB: 'rb', edgeB: 1, reversed: true, color: '#a855f7' },
+      ],
+      buttons: [],
+    };
+  }
+
+  if (template === 'shoe_pair' || template === 'mojari_pair') {
+    const isMojari = template === 'mojari_pair';
+    const col = isMojari ? '#8c3b20' : '#26282e';
+    const mkShoe = (id: string, name: string, cx: number, zone: 'left_foot' | 'right_foot'): PatternPiece2D => ({
+      id,
+      name,
+      color: col,
+      thicknessMm: 3.6,
+      points: isMojari
+        ? [
+            { id: `${id}_0`, x: cx - 9, y: 14 },
+            { id: `${id}_1`, x: cx + 9, y: 14 },
+            { id: `${id}_2`, x: cx + 10.5, y: 26, cx: cx + 11, cy: 33 },
+            { id: `${id}_3`, x: cx, y: 40 },
+            { id: `${id}_4`, x: cx - 10.5, y: 26, cx: cx - 11, cy: 20 },
+          ]
+        : [
+            { id: `${id}_0`, x: cx - 10, y: 12 },
+            { id: `${id}_1`, x: cx + 10, y: 12 },
+            { id: `${id}_2`, x: cx + 11, y: 30, cx: cx + 10, cy: 38 },
+            { id: `${id}_3`, x: cx + 4, y: 39 },
+            { id: `${id}_4`, x: cx - 4, y: 39, cx: cx - 10, cy: 38 },
+            { id: `${id}_5`, x: cx - 11, y: 30 },
+          ],
+      pinnedEdges: [0],
+      arrangement: zone,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0.8,
+      wrapCurvature: 0.92,
+      rotateY: 0,
+      edgeTrims: isMojari
+        ? { 0: { binding: { color: '#f2c94c', widthMm: 8, accentStripe: true } } }
+        : { 0: { topstitch: { style: 'double', color: '#e4e4e7', offsetMm: 5, spi: 12 } } },
+    });
+    return {
+      id: `proj_${template}_${Date.now()}`,
+      name: isMojari ? 'Custom_Mojari_Pair' : 'Custom_Sneaker_Pair',
+      slot: 'footwear',
+      fabric: 'leather',
+      particleDistanceMm: 16,
+      gravity: 0.35,
+      pressure: 0.0,
+      shrinkage: 0.98,
+      bendMultiplier: 1.8,
+      seamFinish: 'outside',
+      seamStrength: 0.35,
+      pieces: [
+        mkShoe('shoe_l', isMojari ? 'Left Mojari Upper' : 'Left Shoe Upper', 28, 'left_foot'),
+        mkShoe('shoe_r', isMojari ? 'Right Mojari Upper' : 'Right Shoe Upper', 64, 'right_foot'),
+      ],
+      seams: [],
+      buttons: [],
+    };
+  }
+
+  if (template === 'cap_topi' || template === 'turban_band') {
+    const isTurban = template === 'turban_band';
+    return {
+      id: `proj_${template}_${Date.now()}`,
+      name: isTurban ? 'Custom_Turban_Safa' : 'Custom_Cap_Topi',
+      slot: 'headgear',
+      fabric: isTurban ? 'cotton' : 'khadi',
+      particleDistanceMm: 16,
+      gravity: 0.25,
+      pressure: 0.05,
+      shrinkage: 0.98,
+      bendMultiplier: 1.4,
+      seamFinish: 'inside',
+      seamStrength: 0.25,
+      pieces: isTurban
+        ? [
+            {
+              id: 'band_main',
+              name: 'Turban Wrap Band',
+              color: '#d95b26',
+              thicknessMm: 3.2,
+              points: [
+                { id: 'tb_0', x: 14, y: 14 },
+                { id: 'tb_1', x: 68, y: 14 },
+                { id: 'tb_2', x: 68, y: 28 },
+                { id: 'tb_3', x: 14, y: 28 },
+              ],
+              pinnedEdges: [0],
+              arrangement: 'head_band',
+              offsetX: 0,
+              offsetY: 0,
+              offsetZ: 1.2,
+              wrapCurvature: 1.0,
+              rotateY: 0,
+              edgeTrims: {
+                2: { binding: { color: '#f2c94c', widthMm: 8, accentStripe: true } },
+              },
+            },
+            {
+              id: 'crown_top',
+              name: 'Crown Cap',
+              color: '#b84214',
+              thicknessMm: 2.5,
+              points: [
+                { id: 'tc_0', x: 18, y: 36 },
+                { id: 'tc_1', x: 64, y: 36 },
+                { id: 'tc_2', x: 64, y: 52 },
+                { id: 'tc_3', x: 18, y: 52 },
+              ],
+              pinnedEdges: [0],
+              arrangement: 'head_crown',
+              offsetX: 0,
+              offsetY: 0.5,
+              offsetZ: 0.8,
+              wrapCurvature: 1.0,
+              rotateY: 0,
+            },
+          ]
+        : [
+            {
+              id: 'cap_dome',
+              name: 'Topi / Cap Dome',
+              color: '#f4f4f5',
+              thicknessMm: 2.6,
+              points: [
+                { id: 'cd_0', x: 16, y: 14 },
+                { id: 'cd_1', x: 66, y: 14 },
+                { id: 'cd_2', x: 68, y: 32 },
+                { id: 'cd_3', x: 14, y: 32 },
+              ],
+              pinnedEdges: [0],
+              arrangement: 'head_crown',
+              offsetX: 0,
+              offsetY: 0,
+              offsetZ: 0.8,
+              wrapCurvature: 1.0,
+              rotateY: 0,
+              edgeTrims: {
+                2: { binding: { color: '#18181b', widthMm: 7 } },
+              },
+            },
+          ],
+      seams: isTurban
+        ? [{ id: 's_tb', pieceA: 'band_main', edgeA: 1, pieceB: 'band_main', edgeB: 3, reversed: true, color: '#38bdf8' }]
+        : [{ id: 's_cd', pieceA: 'cap_dome', edgeA: 1, pieceB: 'cap_dome', edgeB: 3, reversed: true, color: '#38bdf8' }],
       buttons: [],
     };
   }

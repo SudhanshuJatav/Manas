@@ -644,6 +644,75 @@ def generate_skin_textures(spec: CharacterSpec, size: int = 512) -> PBRMaterialT
             ux, uy = uv_px(0.812 + du, cx_face_v)
             draw.line([(ux, uy - half_len), (ux, uy + half_len)], fill=(236, 232, 222, 220), width=w_line)
 
+    # 8. Composite User Body Decals (PNG tattoos, body hair, scars, mehndi) at exact 3D-picked UVs!
+    if spec.skin.body_decals:
+        img_rgba = img.convert("RGBA")
+        for bdec in spec.skin.body_decals:
+            stamp: Optional[Image.Image] = None
+            if bdec.image_b64:
+                stamp = _decode_b64_image(bdec.image_b64)
+            else:
+                tint_rgb = hex_to_rgb(bdec.tint_color)
+                s_px = 256
+                if bdec.preset == "chest_hair":
+                    stamp = Image.new("RGBA", (s_px, s_px), (0, 0, 0, 0))
+                    sd = ImageDraw.Draw(stamp, "RGBA")
+                    drng = np.random.default_rng(abs(hash(bdec.id)) % 99999)
+                    for _ in range(420):
+                        px = float(drng.normal(s_px * 0.5, s_px * 0.19))
+                        py = float(drng.normal(s_px * 0.5, s_px * 0.17))
+                        ang = float(drng.uniform(-0.7, 0.7))
+                        ln = float(drng.uniform(6, 15))
+                        a = int(drng.uniform(95, 195))
+                        sd.line([(px, py), (px + math.sin(ang) * ln, py + math.cos(ang) * ln)], fill=(*tint_rgb, a), width=2)
+                    stamp = stamp.filter(ImageFilter.GaussianBlur(radius=0.6))
+                elif bdec.preset == "arm_hair":
+                    stamp = Image.new("RGBA", (s_px, s_px), (0, 0, 0, 0))
+                    sd = ImageDraw.Draw(stamp, "RGBA")
+                    drng = np.random.default_rng(abs(hash(bdec.id)) % 99999 + 7)
+                    for _ in range(300):
+                        px = float(drng.uniform(s_px * 0.15, s_px * 0.85))
+                        py = float(drng.uniform(s_px * 0.15, s_px * 0.85))
+                        ang = float(drng.uniform(-0.35, 0.35))
+                        ln = float(drng.uniform(8, 16))
+                        a = int(drng.uniform(80, 165))
+                        sd.line([(px, py), (px + math.sin(ang) * ln, py + math.cos(ang) * ln)], fill=(*tint_rgb, a), width=1)
+                elif bdec.preset == "scar_slash":
+                    stamp = Image.new("RGBA", (s_px, s_px), (0, 0, 0, 0))
+                    sd = ImageDraw.Draw(stamp, "RGBA")
+                    sd.line([(s_px * 0.18, s_px * 0.25), (s_px * 0.82, s_px * 0.75)], fill=(145, 76, 68, 195), width=10)
+                    sd.line([(s_px * 0.18, s_px * 0.25), (s_px * 0.82, s_px * 0.75)], fill=(215, 168, 152, 225), width=4)
+                    for k in range(6):
+                        t = 0.28 + k * 0.09
+                        mx = s_px * (0.18 + 0.64 * t)
+                        my = s_px * (0.25 + 0.50 * t)
+                        sd.line([(mx - 8, my + 8), (mx + 8, my - 8)], fill=(165, 102, 92, 160), width=2)
+                    stamp = stamp.filter(ImageFilter.GaussianBlur(radius=1.0))
+                elif bdec.preset in ("tattoo_mandala", "tattoo_mehndi", "tattoo_tribal", "tattoo_om"):
+                    cid = "mandala" if bdec.preset == "tattoo_mandala" else "paisley" if bdec.preset == "tattoo_mehndi" else "sunburst" if bdec.preset == "tattoo_om" else "abstract_waves"
+                    stamp = render_clipart_stamp(cid, tint_rgb, stamp_size=s_px)
+            if stamp is None:
+                continue
+            box = max(12, int(round(float(bdec.scale) * size)))
+            aspect = stamp.height / max(1, stamp.width)
+            st_w = box
+            st_h = max(12, int(round(box * aspect)))
+            resized = stamp.resize((st_w, st_h), Image.Resampling.LANCZOS)
+            if abs(float(bdec.rotation_deg)) > 0.1:
+                resized = resized.rotate(-float(bdec.rotation_deg), resample=Image.Resampling.BICUBIC, expand=True)
+            if float(bdec.opacity) < 0.999:
+                arr = np.asarray(resized, dtype=np.float32)
+                arr[:, :, 3] = np.clip(arr[:, :, 3] * float(bdec.opacity), 0, 255)
+                resized = Image.fromarray(arr.astype(np.uint8), mode="RGBA")
+            # glTF / Three.js hit.uv has v=0 at top when flipY=false or v=1 at top in standard glTF;
+            # In MakeHuman Body UV (y = v * size in skin_textiles.py), uv_px maps (u, v) -> (u * size, v * size).
+            px = int(round(float(bdec.u) * size)) - resized.width // 2
+            py = int(round(float(bdec.v) * size)) - resized.height // 2
+            layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+            layer.paste(resized, (px, py), resized)
+            img_rgba = Image.alpha_composite(img_rgba, layer)
+        img = img_rgba.convert("RGB")
+
     r_val = int(np.clip(spec.skin.roughness * 255, 70, 245))
     orm_arr = np.zeros((size, size, 3), dtype=np.uint8)
     orm_arr[:, :, 0] = 240

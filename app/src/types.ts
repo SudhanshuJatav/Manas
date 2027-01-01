@@ -250,6 +250,19 @@ export interface AssetsCatalog {
   mhclo_assets: { asset_id: string; category: string; label: string; verts: number; tris: number; kind?: string }[];
 }
 
+export interface BodyDecal {
+  id: string;
+  name: string;
+  preset: 'custom' | 'chest_hair' | 'arm_hair' | 'scar_slash' | 'tattoo_om' | 'tattoo_mandala' | 'tattoo_mehndi' | 'tattoo_tribal';
+  image_b64?: string | null;
+  u: number;
+  v: number;
+  scale: number;
+  rotation_deg: number;
+  opacity: number;
+  tint_color: string;
+}
+
 export interface RandomizeFilters {
   seed: number;
   gender_mode: 'any' | 'female' | 'male' | 'keep';
@@ -265,6 +278,8 @@ export interface RandomizeFilters {
   headwear_mode: 'allow' | 'exclude' | 'keep';
   glasses_mode: 'allow' | 'exclude' | 'keep';
   randomize_clothing: boolean;
+  clothing_source?: 'saved_only' | 'keep' | 'procedural';
+  saved_wardrobe_names?: string[];
   wardrobe_theme: 'mixed' | 'urban_modern' | 'traditional_everyday' | 'festive' | 'casual_rural';
   randomize_footwear: boolean;
   current_spec?: CharacterSpec | null;
@@ -356,6 +371,7 @@ export interface CharacterSpec {
     custom_skin_blend?: number;
     custom_eye_texture_b64?: string | null;
     face_overlay?: FaceTextureOverlay;
+    body_decals?: BodyDecal[];
   };
   hair: {
     render_mode: HairRenderMode;
@@ -376,6 +392,7 @@ export interface CharacterSpec {
     custom_headwear_blend?: number;
     hair_custom_mhclo?: string | null;
     beard_custom_mhclo?: string | null;
+    eyebrows_custom_mhclo?: string | null;
     headwear_custom_mhclo?: string | null;
     beard_cheek_height?: number;
     beard_neck_trim?: number;
@@ -459,7 +476,7 @@ export interface CharacterSpec {
 
 export interface SavedWardrobeItem {
   name: string;
-  slot: 'full_outfit' | 'top' | 'bottom' | 'drape' | 'footwear';
+  slot: 'full_outfit' | 'top' | 'bottom' | 'drape' | 'footwear' | 'headgear';
   description?: string;
   thumbnail_b64?: string | null;
   clothing: CharacterSpec['clothing'];
@@ -468,7 +485,7 @@ export interface SavedWardrobeItem {
 
 export interface SavedHairstyleItem {
   name: string;
-  kind?: 'hair' | 'beard' | 'hair_and_beard';
+  kind?: 'hair' | 'beard' | 'eyebrows' | 'hair_and_beard';
   description?: string;
   thumbnail_b64?: string | null;
   hair: CharacterSpec['hair'];

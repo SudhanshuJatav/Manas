@@ -586,6 +586,20 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
       {activeSlot === 'footwear' && (
         <div className="space-y-3.5">
           <Section title="Footwear & Shoes" badge="Feet" defaultOpen>
+            {c.footwear_custom_mhclo?.startsWith('pattern_') && (
+              <div className="mb-1.5 flex items-center justify-between rounded border border-emerald-500/50 bg-emerald-950/40 px-2 py-1.5 text-[10px] text-emerald-200">
+                <span>
+                  Baked 2D Pattern Footwear: <b className="text-white">{c.footwear_custom_mhclo.replace(/^pattern_/, '').replace(/_\d+$/, '')}</b>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onChangeClothing({ footwear_custom_mhclo: null })}
+                  className="rounded border border-emerald-500/40 px-1.5 py-0.5 text-[9px] text-emerald-100 hover:bg-emerald-900/60"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
             <SelectRow
               label="Footwear"
               value={c.footwear}
@@ -623,6 +637,20 @@ export const WardrobeStudioPanel: React.FC<WardrobeStudioPanelProps> = ({
 
           {onChangeHair && (
             <Section title="Headwear & Hair Accessories" badge="Head" defaultOpen>
+              {spec.hair.headwear_custom_mhclo?.startsWith('pattern_') && (
+                <div className="mb-1.5 flex items-center justify-between rounded border border-emerald-500/50 bg-emerald-950/40 px-2 py-1.5 text-[10px] text-emerald-200">
+                  <span>
+                    Baked 2D Pattern Headgear: <b className="text-white">{spec.hair.headwear_custom_mhclo.replace(/^pattern_/, '').replace(/_\d+$/, '')}</b>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onChangeHair({ headwear_custom_mhclo: null })}
+                    className="rounded border border-emerald-500/40 px-1.5 py-0.5 text-[9px] text-emerald-100 hover:bg-emerald-900/60"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
               <SelectRow
                 label="Headwear Style"
                 value={spec.hair.headwear}

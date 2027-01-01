@@ -57,6 +57,8 @@ interface AnimationStudioPanelProps {
   onDeleteSavedClip: (clipName: string) => void;
   onImportClipJson: (clip: CustomAnimationClip) => void;
   onDownloadSharedAnimLibGlb: () => void;
+  pinFeetRootIK?: boolean;
+  onTogglePinFeetRootIK?: () => void;
   onError?: (msg: string) => void;
   onToast?: (msg: string) => void;
 }
@@ -66,7 +68,7 @@ const IK_HANDLES: { id: IKHandleId; label: string; desc: string }[] = [
   { id: 'IK_Hand_R', label: 'R Hand IK', desc: '2-Bone Arm IK' },
   { id: 'IK_Foot_L', label: 'L Foot IK', desc: '2-Bone Leg IK' },
   { id: 'IK_Foot_R', label: 'R Foot IK', desc: '2-Bone Leg IK' },
-  { id: 'CTRL_COG', label: 'COG / Hips', desc: 'Master Root' },
+  { id: 'CTRL_COG', label: 'COG / Hips (Tail-Base Root)', desc: 'Squat IK Ready' },
 ];
 
 const EXPRESSION_PRESETS: Record<string, { label: string; values: Record<string, number> }> = {
@@ -102,6 +104,8 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
   onDeleteSavedClip,
   onImportClipJson,
   onDownloadSharedAnimLibGlb,
+  pinFeetRootIK = true,
+  onTogglePinFeetRootIK,
   onError,
   onToast,
 }) => {
@@ -220,14 +224,31 @@ export const AnimationStudioPanel: React.FC<AnimationStudioPanelProps> = ({
                 } ${h.id === 'CTRL_COG' ? 'col-span-2' : ''}`}
               >
                 <span className="flex items-center gap-1.5 text-[11px] font-medium">
-                  <Crosshair className="h-3 w-3 text-white" />
+                  <Crosshair className={`h-3 w-3 ${active ? 'text-black' : 'text-white'}`} />
                   {h.label}
                 </span>
-                <span className="text-[9px] text-[#8d94a0]">{h.desc}</span>
+                <span className={`text-[9px] ${active ? 'text-zinc-700' : 'text-[#8d94a0]'}`}>{h.desc}</span>
               </button>
             );
           })}
         </div>
+        {onTogglePinFeetRootIK && (
+          <button
+            type="button"
+            data-testid="pin-feet-squat-ik-btn"
+            onClick={onTogglePinFeetRootIK}
+            className={`mt-1.5 flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-[10.5px] font-medium transition ${
+              pinFeetRootIK
+                ? 'border-white bg-white/[0.12] text-white'
+                : 'border-white/[0.10] bg-[#141417] text-zinc-400 hover:text-white'
+            }`}
+          >
+            <span>Pin Feet on Hips / Root Move (Knees Bend)</span>
+            <span className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold ${pinFeetRootIK ? 'bg-white text-black' : 'bg-white/10 text-zinc-400'}`}>
+              {pinFeetRootIK ? 'ON' : 'OFF'}
+            </span>
+          </button>
+        )}
       </Section>
 
       {/* 1b. Facial Expressions & Talking/Yelling Visemes (Godot BlendShapes) */}

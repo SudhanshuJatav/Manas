@@ -5,6 +5,7 @@ import {
   ChevronUp,
   CircleDot,
   Copy,
+  Crosshair,
   Download,
   FlipHorizontal2,
   Image as ImageIcon,
@@ -23,7 +24,6 @@ import {
   Trash2,
   Undo2,
   Upload,
-  UserCheck,
   Waves,
   ZoomIn,
   ZoomOut,
@@ -35,6 +35,7 @@ import {
   FABRIC_SIM_PRESETS,
   getOppositeBackZone,
   measurePatternEdgeCm,
+  slicePatternPieceByLine,
   type ArrangementZone,
   type ButtonStyleId,
   type ClothFabricId,
@@ -50,7 +51,10 @@ import {
 import { renderUvTemplatePng } from '../utils/patternTextureBaker';
 import { SliderRow } from './Controls';
 
-export type PatternTool = 'edit' | 'draw' | 'internal' | 'sew' | 'pin' | 'elastic' | 'button' | 'trim';
+export type PatternTool = 'edit' | 'draw' | 'cut' | 'pocket' | 'internal' | 'sew' | 'pin' | 'elastic' | 'button' | 'trim';
+export type GuideMode = 'both' | 'top' | 'bottom' | 'footwear' | 'headgear' | 'off';
+export type PocketShape = 'square' | 'rounded' | 'pointed';
+export type PocketSide = 'left' | 'right' | 'center' | 'both';
 
 interface PatternEditor2DProps {
   project: ClothPatternProject;
@@ -62,6 +66,9 @@ interface PatternEditor2DProps {
   onUndo?: () => void;
   onRedo?: () => void;
   onOpenTemplates?: () => void;
+  pickBodyZone3D?: boolean;
+  onTogglePickBodyZone3D?: () => void;
+  lastPickedZone3D?: { zone: ArrangementZone; nonce: number } | null;
 }
 
 const SEAM_PALETTE = [
@@ -87,10 +94,18 @@ const BUTTON_STYLES: { id: ButtonStyleId; label: string; defaultColor: string }[
 const QUICK_ZONES: { value: ArrangementZone; label: string }[] = [
   { value: 'front_torso', label: 'Front Torso' },
   { value: 'back_torso', label: 'Back Torso' },
-  { value: 'left_sleeve_front', label: 'L Sleeve' },
-  { value: 'right_sleeve_front', label: 'R Sleeve' },
-  { value: 'front_skirt', label: 'Front Skirt' },
-  { value: 'back_skirt', label: 'Back Skirt' },
+  { value: 'left_sleeve_front', label: 'L Arm' },
+  { value: 'right_sleeve_front', label: 'R Arm' },
+  { value: 'left_wrist', label: 'L Wrist' },
+  { value: 'right_wrist', label: 'R Wrist' },
+  { value: 'front_skirt', label: 'Front Waist' },
+  { value: 'back_skirt', label: 'Back Waist' },
+  { value: 'left_leg_front', label: 'L Leg' },
+  { value: 'right_leg_front', label: 'R Leg' },
+  { value: 'left_foot', label: 'L Foot' },
+  { value: 'right_foot', label: 'R Foot' },
+  { value: 'head_crown', label: 'Head Crown' },
+  { value: 'head_band', label: 'Head Band' },
   { value: 'custom', label: 'Custom' },
 ];
 
@@ -101,12 +116,18 @@ const ARRANGEMENT_OPTIONS: { value: ArrangementZone; label: string }[] = [
   { value: 'left_sleeve_back', label: 'Left Sleeve (Back Half)' },
   { value: 'right_sleeve_front', label: 'Right Sleeve (Front Half)' },
   { value: 'right_sleeve_back', label: 'Right Sleeve (Back Half)' },
+  { value: 'left_wrist', label: 'Left Wrist / Cuff' },
+  { value: 'right_wrist', label: 'Right Wrist / Cuff' },
   { value: 'front_skirt', label: 'Front Skirt / Waist' },
   { value: 'back_skirt', label: 'Back Skirt / Waist' },
   { value: 'left_leg_front', label: 'Left Leg (Front)' },
   { value: 'left_leg_back', label: 'Left Leg (Back)' },
   { value: 'right_leg_front', label: 'Right Leg (Front)' },
   { value: 'right_leg_back', label: 'Right Leg (Back)' },
+  { value: 'left_foot', label: 'Left Foot / Shoe' },
+  { value: 'right_foot', label: 'Right Foot / Shoe' },
+  { value: 'head_crown', label: 'Head Crown / Cap Top' },
+  { value: 'head_band', label: 'Head Band / Turban Wrap' },
   { value: 'left_shoulder', label: 'Left Shoulder Drape' },
   { value: 'right_shoulder', label: 'Right Shoulder Drape' },
   { value: 'custom', label: 'Custom Free Position' },
@@ -182,6 +203,51 @@ function buildTorsoSilhouettePath(cx: number, isBack: boolean): string {
   ].join(' ');
 }
 
+function buildBottomSilhouettePath(cx: number, topY: number): string {
+  // 1:1 cm Trousers / Skirt silhouette from waist (topY) down 88cm to ankle!
+  const hipY = topY + 18;
+  const crotchY = topY + 26;
+  const kneeY = topY + 56;
+  const ankleY = topY + 88;
+  return [
+    `M ${cx - 19.5} ${topY}`,
+    `L ${cx + 19.5} ${topY}`,
+    `Q ${cx + 24.5} ${hipY} ${cx + 23.0} ${crotchY}`,
+    `L ${cx + 18.5} ${kneeY}`,
+    `L ${cx + 15.5} ${ankleY}`,
+    `L ${cx + 3.5} ${ankleY}`,
+    `L ${cx + 2.5} ${kneeY}`,
+    `Q ${cx} ${crotchY + 2} ${cx - 2.5} ${kneeY}`,
+    `L ${cx - 3.5} ${ankleY}`,
+    `L ${cx - 15.5} ${ankleY}`,
+    `L ${cx - 18.5} ${kneeY}`,
+    `L ${cx - 23.0} ${crotchY}`,
+    `Q ${cx - 24.5} ${hipY} ${cx - 19.5} ${topY}`,
+    'Z',
+  ].join(' ');
+}
+
+function buildShoeGuidePath(cx: number, topY: number): string {
+  return [
+    `M ${cx - 10} ${topY}`,
+    `Q ${cx} ${topY - 5} ${cx + 10} ${topY}`,
+    `L ${cx + 12} ${topY + 15}`,
+    `Q ${cx} ${topY + 22} ${cx - 12} ${topY + 15}`,
+    'Z',
+  ].join(' ');
+}
+
+function buildHeadgearGuidePath(cx: number, topY: number): string {
+  return [
+    `M ${cx - 14} ${topY + 14}`,
+    `Q ${cx - 13} ${topY} ${cx} ${topY - 2}`,
+    `Q ${cx + 13} ${topY} ${cx + 14} ${topY + 14}`,
+    `L ${cx + 14} ${topY + 22}`,
+    `Q ${cx} ${topY + 24} ${cx - 14} ${topY + 22}`,
+    'Z',
+  ].join(' ');
+}
+
 function evalRefMid(p: PatternPiece2D, edgeIdx: number, intLineId?: string): [number, number] | null {
   if (intLineId) {
     const line = p.internalLines?.find((l) => l.id === intLineId);
@@ -226,6 +292,9 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
   onUndo,
   onRedo,
   onOpenTemplates,
+  pickBodyZone3D = false,
+  onTogglePickBodyZone3D,
+  lastPickedZone3D = null,
 }) => {
   const [tool, setTool] = useState<PatternTool>(() => (project.pieces.length === 0 ? 'draw' : 'edit'));
   const [drawZone, setDrawZone] = useState<ArrangementZone>('front_torso');
@@ -240,14 +309,27 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
   const [sewPending, setSewPending] = useState<{ pieceId: string; edgeIdx: number; internalLineId?: string } | null>(null);
   const [activeSeamColor, setActiveSeamColor] = useState<string>('auto');
   const [draftPoints, setDraftPoints] = useState<{ x: number; y: number }[]>([]);
+  const [drawPaused, setDrawPaused] = useState(false);
+  const [drawFillPreview, setDrawFillPreview] = useState(false);
+  const [mirrorDraw, setMirrorDraw] = useState(false);
+  const [mirrorAxisX, setMirrorAxisX] = useState(35);
+  const [cutStart, setCutStart] = useState<{ x: number; y: number } | null>(null);
   const [snapGuides, setSnapGuides] = useState<{ x: number | null; y: number | null }>({ x: null, y: null });
   const [intDraftPts, setIntDraftPts] = useState<{ x: number; y: number }[]>([]);
   const [cursorBoard, setCursorBoard] = useState<{ x: number; y: number } | null>(null);
   const [showDimensions, setShowDimensions] = useState(true);
-  const [showGuide, setShowGuide] = useState(true);
+  const [guideMode, setGuideMode] = useState<GuideMode>('both');
   const [syncMove3D, setSyncMove3D] = useState(true);
   const [showUvTexture2D, setShowUvTexture2D] = useState(true);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
+
+  // Pocket Builder options (full control instead of blind auto-placement!)
+  const [pocketHostId, setPocketHostId] = useState<string>('');
+  const [pocketSide, setPocketSide] = useState<PocketSide>('left');
+  const [pocketWidthCm, setPocketWidthCm] = useState(12);
+  const [pocketHeightCm, setPocketHeightCm] = useState(13);
+  const [pocketYRatio, setPocketYRatio] = useState(0.42);
+  const [pocketShape, setPocketShape] = useState<PocketShape>('square');
 
   // Button placement options
   const [buttonMode, setButtonMode] = useState<'single' | 'row'>('single');
@@ -277,6 +359,18 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
     | { kind: 'pan'; startClientX: number; startClientY: number; origVB: typeof viewBox }
   >(null);
 
+  // Auto-switch guide mode cleanly when user switches slot to footwear or headgear
+  useEffect(() => {
+    if (project.slot === 'footwear') setGuideMode('footwear');
+    else if (project.slot === 'headgear') setGuideMode('headgear');
+    else if (guideMode === 'footwear' || guideMode === 'headgear') setGuideMode('both');
+  }, [project.slot]);
+
+  // Auto-update mirror axis when drawZone switches between front & back
+  useEffect(() => {
+    setMirrorAxisX(drawZone.includes('back') ? 105 : 35);
+  }, [drawZone]);
+
   // Auto-switch to Draw tool when canvas becomes completely blank
   useEffect(() => {
     if (project.pieces.length === 0) {
@@ -291,6 +385,22 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
     () => project.pieces.find((p) => p.id === selectedPieceId) || project.pieces[0] || null,
     [project.pieces, selectedPieceId]
   );
+
+  // Apply 3D Viewport clicked body zone directly to Draw Zone & active panel!
+  const lastZoneNonceRef = useRef<number>(-1);
+  useEffect(() => {
+    if (!lastPickedZone3D || lastPickedZone3D.nonce === lastZoneNonceRef.current) return;
+    lastZoneNonceRef.current = lastPickedZone3D.nonce;
+    setDrawZone(lastPickedZone3D.zone);
+    if (selectedPiece && tool !== 'draw') {
+      onChange({
+        ...project,
+        pieces: project.pieces.map((p) =>
+          p.id === selectedPiece.id ? { ...p, arrangement: lastPickedZone3D.zone } : p
+        ),
+      });
+    }
+  }, [lastPickedZone3D]);
 
   const activeEdgePiece = useMemo(() => {
     if (selectedEdge) return project.pieces.find((p) => p.id === selectedEdge.pieceId) || null;
@@ -386,13 +496,21 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
     setTool(nextTool);
     setSewPending(null);
     setDraftPoints([]);
+    setDrawPaused(false);
+    setCutStart(null);
     setSnapGuides({ x: null, y: null });
     setIntDraftPts([]);
     setButtonRowStart(null);
     if (nextTool === 'sew') {
       setInspectorTab('seams');
       setInspectorOpen(true);
-    } else if (nextTool === 'elastic' || nextTool === 'button' || nextTool === 'trim' || nextTool === 'internal') {
+    } else if (
+      nextTool === 'elastic' ||
+      nextTool === 'button' ||
+      nextTool === 'trim' ||
+      nextTool === 'internal' ||
+      nextTool === 'pocket'
+    ) {
       setInspectorTab('finishing');
       setInspectorOpen(true);
     }
@@ -416,11 +534,33 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
   };
 
   const finishDraftPolygon = () => {
-    if (draftPoints.length < 3) {
+    const minPts = mirrorDraw ? 2 : 3;
+    if (draftPoints.length < minPts) {
       setDraftPoints([]);
+      setDrawPaused(false);
       setSnapGuides({ x: null, y: null });
       return;
     }
+
+    let finalPts: { x: number; y: number }[] = [...draftPoints];
+    if (mirrorDraw) {
+      const mirrored = [...draftPoints]
+        .reverse()
+        .map((pt) => ({ x: Math.round((2 * mirrorAxisX - pt.x) * 2) / 2, y: pt.y }));
+      // Concatenate without duplicating points sitting right on the symmetry axis
+      const merged: { x: number; y: number }[] = [...draftPoints];
+      for (const mp of mirrored) {
+        const prev = merged[merged.length - 1];
+        if (!prev || Math.hypot(mp.x - prev.x, mp.y - prev.y) > 0.6) {
+          merged.push(mp);
+        }
+      }
+      if (merged.length > 3 && Math.hypot(merged[0].x - merged[merged.length - 1].x, merged[0].y - merged[merged.length - 1].y) < 0.6) {
+        merged.pop();
+      }
+      if (merged.length >= 3) finalPts = merged;
+    }
+
     const id = `panel_${Date.now()}`;
     const zoneLabel = QUICK_ZONES.find((z) => z.value === drawZone)?.label || `Panel ${project.pieces.length + 1}`;
     const isDuplicateZone = project.pieces.some((p) => p.arrangement === drawZone);
@@ -430,18 +570,25 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
       name,
       color: PIECE_PALETTE[project.pieces.length % PIECE_PALETTE.length],
       thicknessMm: 2.2,
-      points: draftPoints.map((pt, i) => ({ id: `${id}_${i}`, x: pt.x, y: pt.y })),
+      points: finalPts.map((pt, i) => ({ id: `${id}_${i}`, x: pt.x, y: pt.y })),
       pinnedEdges: [],
       arrangement: drawZone,
       offsetX: 0,
       offsetY: 0,
       offsetZ: 2.2,
-      wrapCurvature: drawZone.includes('sleeve') ? 0.85 : drawZone.includes('skirt') ? 0.72 : 0.48,
+      wrapCurvature:
+        drawZone.includes('sleeve') || drawZone.includes('wrist') || drawZone.includes('leg')
+          ? 0.85
+          : drawZone.includes('skirt') || drawZone.includes('head') || drawZone.includes('foot')
+            ? 0.72
+            : 0.48,
       rotateY: 0,
+      scale: 1.0,
     };
     onChange({ ...project, pieces: [...project.pieces, newPiece] });
     onSelectPiece(id);
     setDraftPoints([]);
+    setDrawPaused(false);
     setSnapGuides({ x: null, y: null });
     setTool('edit');
     setInspectorTab('panel');
@@ -671,77 +818,192 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
     fitPiecesInView(nextPieces);
   };
 
-  const handleAddPocket = () => {
-    const host = selectedPiece;
-    if (!host) return;
-    const xs = host.points.map((p) => p.x);
-    const ys = host.points.map((p) => p.y);
-    const hCx = (Math.min(...xs) + Math.max(...xs)) * 0.5;
-    const hCy = (Math.min(...ys) + Math.max(...ys)) * 0.5 + 4;
-    const pw = 14;
-    const ph = 14;
-    const stamp = Date.now();
-    const lineId = `pk_line_${stamp}`;
-    const pkId = `pocket_${stamp}`;
-    const rightBoardX = Math.max(...project.pieces.flatMap((p) => p.points.map((pt) => pt.x))) + 12;
-
-    const newLine: InternalLine2D = {
-      id: lineId,
-      name: 'Pocket Line',
-      kind: 'stitch',
-      points: [
-        { x: Math.round(hCx + pw * 0.5), y: Math.round(hCy - ph * 0.5) },
-        { x: Math.round(hCx + pw * 0.5), y: Math.round(hCy + ph * 0.5) },
-        { x: Math.round(hCx - pw * 0.5), y: Math.round(hCy + ph * 0.5) },
-        { x: Math.round(hCx - pw * 0.5), y: Math.round(hCy - ph * 0.5) },
-      ],
-    };
-
-    const pocketPiece: PatternPiece2D = {
-      id: pkId,
-      name: 'Patch Pocket',
-      color: '#b45309',
-      thicknessMm: host.thicknessMm ?? 2.8,
-      hostPieceId: host.id,
-      hostInternalLineId: lineId,
-      points: [
-        { id: `${pkId}_0`, x: rightBoardX, y: Math.round(hCy - ph * 0.5) },
-        { id: `${pkId}_1`, x: rightBoardX + pw, y: Math.round(hCy - ph * 0.5) },
-        { id: `${pkId}_2`, x: rightBoardX + pw, y: Math.round(hCy + ph * 0.5) },
-        { id: `${pkId}_3`, x: rightBoardX, y: Math.round(hCy + ph * 0.5) },
-      ],
-      pinnedEdges: [],
-      arrangement: host.arrangement,
-      offsetX: 0,
-      offsetY: 0,
-      offsetZ: 2.2,
-      wrapCurvature: host.wrapCurvature,
-      rotateY: 0,
-      edgeTrims: {
-        0: { topstitch: { style: 'double', color: '#fef3c7', offsetMm: 4, spi: 10 } },
-        1: { topstitch: { style: 'single', color: '#fef3c7', offsetMm: 3, spi: 10 } },
-        2: { topstitch: { style: 'single', color: '#fef3c7', offsetMm: 3, spi: 10 } },
-        3: { topstitch: { style: 'single', color: '#fef3c7', offsetMm: 3, spi: 10 } },
-      },
-    };
-
-    const newSeams: SeamLink[] = [
-      { id: `${pkId}_s0`, pieceA: pkId, edgeA: 1, pieceB: host.id, edgeB: 0, internalLineB: lineId, reversed: false, color: '#64d2ff' },
-      { id: `${pkId}_s1`, pieceA: pkId, edgeA: 2, pieceB: host.id, edgeB: 1, internalLineB: lineId, reversed: false, color: '#64d2ff' },
-      { id: `${pkId}_s2`, pieceA: pkId, edgeA: 3, pieceB: host.id, edgeB: 2, internalLineB: lineId, reversed: false, color: '#64d2ff' },
+  const buildPocketGeometry = (
+    pkId: string,
+    cx: number,
+    cy: number,
+    pw: number,
+    ph: number,
+    shape: PocketShape
+  ): { linePts: { x: number; y: number }[]; piecePts: PatternPoint2D[]; seamCount: number } => {
+    const r = (n: number) => Math.round(n * 10) / 10;
+    const hw = pw * 0.5;
+    const hh = ph * 0.5;
+    if (shape === 'pointed') {
+      const tipY = r(cy + hh);
+      const shoulderY = r(cy + hh - Math.min(3.5, ph * 0.28));
+      const linePts = [
+        { x: r(cx + hw), y: r(cy - hh) },
+        { x: r(cx + hw), y: shoulderY },
+        { x: r(cx), y: tipY },
+        { x: r(cx - hw), y: shoulderY },
+        { x: r(cx - hw), y: r(cy - hh) },
+      ];
+      return {
+        linePts,
+        piecePts: [
+          { id: `${pkId}_0`, x: 0, y: 0 },
+          { id: `${pkId}_1`, x: r(pw), y: 0 },
+          { id: `${pkId}_2`, x: r(pw), y: r(shoulderY - (cy - hh)) },
+          { id: `${pkId}_3`, x: r(hw), y: r(ph) },
+          { id: `${pkId}_4`, x: 0, y: r(shoulderY - (cy - hh)) },
+        ],
+        seamCount: 4,
+      };
+    }
+    const linePts = [
+      { x: r(cx + hw), y: r(cy - hh) },
+      { x: r(cx + hw), y: r(cy + hh) },
+      { x: r(cx - hw), y: r(cy + hh) },
+      { x: r(cx - hw), y: r(cy - hh) },
     ];
+    const curveDrop = shape === 'rounded' ? Math.min(2.6, ph * 0.22) : 0;
+    return {
+      linePts,
+      piecePts: [
+        { id: `${pkId}_0`, x: 0, y: 0 },
+        { id: `${pkId}_1`, x: r(pw), y: 0 },
+        {
+          id: `${pkId}_2`,
+          x: r(pw),
+          y: r(ph),
+          cx: curveDrop > 0 ? r(hw) : undefined,
+          cy: curveDrop > 0 ? r(ph + curveDrop) : undefined,
+        },
+        { id: `${pkId}_3`, x: 0, y: r(ph) },
+      ],
+      seamCount: 3,
+    };
+  };
+
+  const stampPocketAt = (host: PatternPiece2D, centers: { cx: number; cy: number; tag: string }[]) => {
+    const pw = Math.max(5, Math.min(28, pocketWidthCm));
+    const ph = Math.max(5, Math.min(28, pocketHeightCm));
+    let rightBoardX = Math.max(...project.pieces.flatMap((p) => p.points.map((pt) => pt.x))) + 12;
+    const addedLines: InternalLine2D[] = [];
+    const addedPieces: PatternPiece2D[] = [];
+    const addedSeams: SeamLink[] = [];
+    const stamp = Date.now();
+
+    centers.forEach((loc, idx) => {
+      const lineId = `pk_line_${stamp}_${idx}`;
+      const pkId = `pocket_${stamp}_${idx}`;
+      const geom = buildPocketGeometry(pkId, loc.cx, loc.cy, pw, ph, pocketShape);
+      const oy = Math.round(loc.cy - ph * 0.5);
+      const shiftedPiecePts = geom.piecePts.map((pt) => ({
+        ...pt,
+        x: Math.round((rightBoardX + pt.x) * 10) / 10,
+        y: Math.round((oy + pt.y) * 10) / 10,
+        cx: pt.cx !== undefined ? Math.round((rightBoardX + pt.cx) * 10) / 10 : undefined,
+        cy: pt.cy !== undefined ? Math.round((oy + pt.cy) * 10) / 10 : undefined,
+      }));
+      rightBoardX += pw + 6;
+
+      addedLines.push({
+        id: lineId,
+        name: `Pocket (${loc.tag})`,
+        kind: 'stitch',
+        points: geom.linePts,
+      });
+
+      addedPieces.push({
+        id: pkId,
+        name: `Pocket ${loc.tag}`,
+        color: host.color,
+        thicknessMm: host.thicknessMm ?? 2.2,
+        hostPieceId: host.id,
+        hostInternalLineId: lineId,
+        points: shiftedPiecePts,
+        pinnedEdges: [],
+        arrangement: host.arrangement,
+        offsetX: 0,
+        offsetY: 0,
+        offsetZ: 2.2,
+        wrapCurvature: host.wrapCurvature,
+        rotateY: 0,
+        scale: 1.0,
+        edgeTrims: {
+          0: { topstitch: { style: 'double', color: '#fef3c7', offsetMm: 3, spi: 11 } },
+        },
+      });
+
+      for (let s = 0; s < geom.seamCount; s++) {
+        addedSeams.push({
+          id: `${pkId}_s${s}`,
+          pieceA: pkId,
+          edgeA: s + 1,
+          pieceB: host.id,
+          edgeB: s,
+          internalLineB: lineId,
+          reversed: false,
+          color: '#64d2ff',
+        });
+      }
+    });
 
     const nextPieces = [
       ...project.pieces.map((p) =>
-        p.id === host.id ? { ...p, internalLines: [...(p.internalLines || []), newLine] } : p
+        p.id === host.id ? { ...p, internalLines: [...(p.internalLines || []), ...addedLines] } : p
       ),
-      pocketPiece,
+      ...addedPieces,
     ];
-    onChange({ ...project, pieces: nextPieces, seams: [...project.seams, ...newSeams] });
-    onSelectPiece(pkId);
-    setInspectorTab('seams');
-    setInspectorOpen(true);
+    onChange({ ...project, pieces: nextPieces, seams: [...project.seams, ...addedSeams] });
+    if (addedPieces[0]) onSelectPiece(addedPieces[0].id);
     fitPiecesInView(nextPieces);
+  };
+
+  const handleAddConfiguredPocket = () => {
+    const nonPockets = project.pieces.filter((p) => !p.hostPieceId);
+    const host =
+      project.pieces.find((p) => p.id === pocketHostId) ||
+      (selectedPiece && !selectedPiece.hostPieceId ? selectedPiece : nonPockets[0]);
+    if (!host) return;
+    const xs = host.points.map((p) => p.x);
+    const ys = host.points.map((p) => p.y);
+    const minX = Math.min(...xs), maxX = Math.max(...xs);
+    const minY = Math.min(...ys), maxY = Math.max(...ys);
+    const w = maxX - minX;
+    const h = maxY - minY;
+    const hCx = 0.5 * (minX + maxX);
+    const cy = minY + h * Math.max(0.18, Math.min(0.82, pocketYRatio));
+    const sideOffset = Math.max(4, Math.min(w * 0.26, (w - pocketWidthCm) * 0.42));
+
+    const centers: { cx: number; cy: number; tag: string }[] = [];
+    if (pocketSide === 'left') centers.push({ cx: hCx - sideOffset, cy, tag: 'Left' });
+    else if (pocketSide === 'right') centers.push({ cx: hCx + sideOffset, cy, tag: 'Right' });
+    else if (pocketSide === 'center') centers.push({ cx: hCx, cy, tag: 'Center' });
+    else {
+      centers.push({ cx: hCx - sideOffset, cy, tag: 'Left' });
+      centers.push({ cx: hCx + sideOffset, cy, tag: 'Right' });
+    }
+    stampPocketAt(host, centers);
+  };
+
+  const handleExecuteCut = (cutA: { x: number; y: number }, cutB: { x: number; y: number }) => {
+    if (Math.hypot(cutB.x - cutA.x, cutB.y - cutA.y) < 1.5) return;
+    const ordered = selectedPiece
+      ? [selectedPiece, ...project.pieces.filter((p) => p.id !== selectedPiece.id)]
+      : project.pieces;
+    for (const piece of ordered) {
+      const sliced = slicePatternPieceByLine(piece, cutA, cutB);
+      if (sliced) {
+        const [pa, pb] = sliced;
+        const nextPieces: PatternPiece2D[] = [];
+        for (const p of project.pieces) {
+          if (p.id === piece.id) {
+            nextPieces.push(pa, pb);
+          } else {
+            nextPieces.push(p);
+          }
+        }
+        const nextSeams = project.seams.filter((s) => s.pieceA !== piece.id && s.pieceB !== piece.id);
+        onChange({ ...project, pieces: nextPieces, seams: nextSeams });
+        onSelectPiece(pa.id);
+        setCutStart(null);
+        return;
+      }
+    }
+    setCutStart(null);
   };
 
   const handleDeletePiece = (pieceId: string) => {
@@ -916,10 +1178,17 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
   };
 
   const handlePieceBodyPointerDown = (e: React.PointerEvent, piece: PatternPiece2D) => {
-    if (tool === 'draw') return; // Allow clicking straight over silhouette/board while drawing
+    if (tool === 'draw' || tool === 'cut') return; // Allow clicking freely across board while drawing or cutting
     e.stopPropagation();
     onSelectPiece(piece.id);
     const pt = clientToBoard(e.clientX, e.clientY);
+
+    if (tool === 'pocket') {
+      if (e.button === 0 && !piece.hostPieceId) {
+        stampPocketAt(piece, [{ cx: pt.x, cy: pt.y, tag: 'Custom' }]);
+      }
+      return;
+    }
 
     if (tool === 'internal') {
       setIntDraftPts((prev) => [...prev, pt]);
@@ -1129,16 +1398,44 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
       dragRef.current = { kind: 'pan', startClientX: e.clientX, startClientY: e.clientY, origVB: { ...viewBox } };
       return;
     }
+    if (tool === 'cut') {
+      if (e.button === 2) {
+        setCutStart(null);
+        return;
+      }
+      if (e.button !== 0) return;
+      const raw = clientToBoard(e.clientX, e.clientY);
+      if (!cutStart) {
+        setCutStart(raw);
+      } else {
+        handleExecuteCut(cutStart, raw);
+      }
+      return;
+    }
     if (tool === 'draw') {
+      // Right-click cleanly leaves/lifts the point without auto-filling!
+      if (e.button === 2) {
+        if (draftPoints.length > 0) {
+          if (!drawPaused) {
+            setDrawPaused(true);
+            setSnapGuides({ x: null, y: null });
+          } else {
+            setDraftPoints((prev) => prev.slice(0, -1));
+          }
+        }
+        return;
+      }
+      if (e.button !== 0) return;
       const raw = clientToBoard(e.clientX, e.clientY);
       const { pt } = applyDrawSnap(raw);
-      if (draftPoints.length >= 3) {
+      if (!mirrorDraw && draftPoints.length >= 3) {
         const d0 = Math.hypot(raw.x - draftPoints[0].x, raw.y - draftPoints[0].y);
         if (d0 < 4.5) {
           finishDraftPolygon();
           return;
         }
       }
+      setDrawPaused(false);
       setDraftPoints((prev) => [...prev, pt]);
     }
   };
@@ -1327,15 +1624,16 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
   const activeEdgeTrim = activeEdgePiece?.edgeTrims?.[activeEdgeIdx];
 
   const isAnchorGroup = tool === 'pin' || tool === 'elastic';
-  const isDetailGroup = tool === 'button' || tool === 'trim' || tool === 'internal';
+  const isDetailGroup = tool === 'button' || tool === 'trim' || tool === 'internal' || tool === 'pocket';
   const nearCloseStart =
     tool === 'draw' &&
+    !mirrorDraw &&
     draftPoints.length >= 3 &&
     cursorBoard !== null &&
     Math.hypot(cursorBoard.x - draftPoints[0].x, cursorBoard.y - draftPoints[0].y) < 4.5;
 
   const liveSegLenCm =
-    tool === 'draw' && draftPoints.length > 0 && cursorBoard
+    tool === 'draw' && !drawPaused && draftPoints.length > 0 && cursorBoard
       ? Math.hypot(
           cursorBoard.x - draftPoints[draftPoints.length - 1].x,
           cursorBoard.y - draftPoints[draftPoints.length - 1].y
@@ -1353,12 +1651,13 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
           onPointerMove={handleSvgPointerMove}
           onPointerUp={handleSvgPointerUp}
           onPointerCancel={handleSvgPointerUp}
+          onContextMenu={(e) => e.preventDefault()}
           onWheel={(e) => {
             e.preventDefault();
             zoom(e.deltaY > 0 ? 1.1 : 0.91);
           }}
           className={`h-full w-full select-none touch-none ${
-            tool === 'draw' || tool === 'internal' || tool === 'button'
+            tool === 'draw' || tool === 'cut' || tool === 'pocket' || tool === 'internal' || tool === 'button'
               ? 'cursor-crosshair'
               : tool === 'sew'
                 ? 'cursor-pointer'
@@ -1382,36 +1681,122 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
             fill="url(#appleMajorGrid)"
           />
 
-          {/* Subtle 1:1 cm Avatar Body Reference Silhouette */}
-          {showGuide && (
-            <g pointerEvents="none" opacity={0.9}>
-              <path
-                d={buildTorsoSilhouettePath(35, false)}
-                fill="rgba(255,255,255,0.015)"
-                stroke="rgba(255,255,255,0.10)"
-                strokeWidth="0.4"
-                strokeDasharray="1.8 1.5"
+          {/* Subtle 1:1 cm Avatar Body Reference Silhouettes (Top + Bottom + Footwear + Headgear) */}
+          {guideMode !== 'off' && (
+            <g pointerEvents="none" opacity={0.92}>
+              {(guideMode === 'both' || guideMode === 'top') && (
+                <>
+                  <path
+                    d={buildTorsoSilhouettePath(35, false)}
+                    fill="rgba(255,255,255,0.015)"
+                    stroke="rgba(255,255,255,0.11)"
+                    strokeWidth="0.4"
+                    strokeDasharray="1.8 1.5"
+                  />
+                  <path
+                    d={buildTorsoSilhouettePath(105, true)}
+                    fill="rgba(255,255,255,0.015)"
+                    stroke="rgba(255,255,255,0.11)"
+                    strokeWidth="0.4"
+                    strokeDasharray="1.8 1.5"
+                  />
+                  <line x1="8" y1="47" x2="132" y2="47" stroke="rgba(255,255,255,0.055)" strokeWidth="0.28" strokeDasharray="1 2" />
+                  <line x1="8" y1="62" x2="132" y2="62" stroke="rgba(255,255,255,0.055)" strokeWidth="0.28" strokeDasharray="1 2" />
+                  <text x="35" y="7.2" textAnchor="middle" fill="rgba(255,255,255,0.24)" fontSize="2.2" fontWeight="600">
+                    FRONT TOP GUIDE · 1:1 cm
+                  </text>
+                  <text x="105" y="7.2" textAnchor="middle" fill="rgba(255,255,255,0.24)" fontSize="2.2" fontWeight="600">
+                    BACK TOP GUIDE · 1:1 cm
+                  </text>
+                  <text x="6.5" y="13.8" textAnchor="end" fill="rgba(255,255,255,0.2)" fontSize="1.9">Shoulder</text>
+                  <text x="6.5" y="47.5" textAnchor="end" fill="rgba(255,255,255,0.2)" fontSize="1.9">Waist</text>
+                  <text x="6.5" y="62.5" textAnchor="end" fill="rgba(255,255,255,0.2)" fontSize="1.9">Hip</text>
+                  <text x="6.5" y="84.5" textAnchor="end" fill="rgba(255,255,255,0.2)" fontSize="1.9">Hem</text>
+                </>
+              )}
+
+              {(guideMode === 'both' || guideMode === 'bottom') && (() => {
+                const topY = guideMode === 'both' ? 47 : 12;
+                return (
+                  <>
+                    <path
+                      d={buildBottomSilhouettePath(35, topY)}
+                      fill="rgba(99,102,241,0.015)"
+                      stroke="rgba(165,180,252,0.16)"
+                      strokeWidth="0.4"
+                      strokeDasharray="1.8 1.5"
+                    />
+                    <path
+                      d={buildBottomSilhouettePath(105, topY)}
+                      fill="rgba(99,102,241,0.015)"
+                      stroke="rgba(165,180,252,0.16)"
+                      strokeWidth="0.4"
+                      strokeDasharray="1.8 1.5"
+                    />
+                    <line x1="8" y1={topY + 26} x2="132" y2={topY + 26} stroke="rgba(165,180,252,0.07)" strokeWidth="0.28" strokeDasharray="1 2" />
+                    <line x1="8" y1={topY + 56} x2="132" y2={topY + 56} stroke="rgba(165,180,252,0.07)" strokeWidth="0.28" strokeDasharray="1 2" />
+                    <line x1="8" y1={topY + 88} x2="132" y2={topY + 88} stroke="rgba(165,180,252,0.07)" strokeWidth="0.28" strokeDasharray="1 2" />
+                    {guideMode === 'bottom' && (
+                      <>
+                        <text x="35" y="9" textAnchor="middle" fill="rgba(165,180,252,0.32)" fontSize="2.2" fontWeight="600">
+                          FRONT BOTTOM GUIDE · 1:1 cm
+                        </text>
+                        <text x="105" y="9" textAnchor="middle" fill="rgba(165,180,252,0.32)" fontSize="2.2" fontWeight="600">
+                          BACK BOTTOM GUIDE · 1:1 cm
+                        </text>
+                        <text x="6.5" y={topY + 0.5} textAnchor="end" fill="rgba(165,180,252,0.26)" fontSize="1.9">Waist</text>
+                      </>
+                    )}
+                    <text x="6.5" y={topY + 26.5} textAnchor="end" fill="rgba(165,180,252,0.26)" fontSize="1.9">Crotch</text>
+                    <text x="6.5" y={topY + 56.5} textAnchor="end" fill="rgba(165,180,252,0.26)" fontSize="1.9">Knee</text>
+                    <text x="6.5" y={topY + 88.5} textAnchor="end" fill="rgba(165,180,252,0.26)" fontSize="1.9">Ankle</text>
+                  </>
+                );
+              })()}
+
+              {guideMode === 'footwear' && (
+                <>
+                  <path d={buildShoeGuidePath(26, 20)} fill="rgba(255,255,255,0.02)" stroke="rgba(255,255,255,0.16)" strokeWidth="0.4" strokeDasharray="1.6 1.2" />
+                  <path d={buildShoeGuidePath(62, 20)} fill="rgba(255,255,255,0.02)" stroke="rgba(255,255,255,0.16)" strokeWidth="0.4" strokeDasharray="1.6 1.2" />
+                  <text x="26" y="12" textAnchor="middle" fill="rgba(255,255,255,0.28)" fontSize="2.1" fontWeight="600">LEFT FOOT UPPER</text>
+                  <text x="62" y="12" textAnchor="middle" fill="rgba(255,255,255,0.28)" fontSize="2.1" fontWeight="600">RIGHT FOOT UPPER</text>
+                </>
+              )}
+
+              {guideMode === 'headgear' && (
+                <>
+                  <path d={buildHeadgearGuidePath(35, 16)} fill="rgba(255,255,255,0.02)" stroke="rgba(255,255,255,0.16)" strokeWidth="0.4" strokeDasharray="1.6 1.2" />
+                  <rect x="64" y="20" width="56" height="12" fill="rgba(255,255,255,0.02)" stroke="rgba(255,255,255,0.16)" strokeWidth="0.4" strokeDasharray="1.6 1.2" />
+                  <text x="35" y="11" textAnchor="middle" fill="rgba(255,255,255,0.28)" fontSize="2.1" fontWeight="600">CROWN DOME</text>
+                  <text x="92" y="17" textAnchor="middle" fill="rgba(255,255,255,0.28)" fontSize="2.1" fontWeight="600">HEADBAND (56cm)</text>
+                </>
+              )}
+            </g>
+          )}
+
+          {/* Mirror Draw Center Symmetry Axis */}
+          {tool === 'draw' && mirrorDraw && (
+            <g pointerEvents="none">
+              <line
+                x1={mirrorAxisX}
+                y1={viewBox.y - 100}
+                x2={mirrorAxisX}
+                y2={viewBox.y + viewBox.h + 100}
+                stroke="#30d158"
+                strokeWidth="0.45"
+                strokeDasharray="2.2 1.4"
+                opacity={0.85}
               />
-              <path
-                d={buildTorsoSilhouettePath(105, true)}
-                fill="rgba(255,255,255,0.015)"
-                stroke="rgba(255,255,255,0.10)"
-                strokeWidth="0.4"
-                strokeDasharray="1.8 1.5"
-              />
-              {/* Horizontal anatomical guides */}
-              <line x1="8" y1="47" x2="132" y2="47" stroke="rgba(255,255,255,0.05)" strokeWidth="0.28" strokeDasharray="1 2" />
-              <line x1="8" y1="62" x2="132" y2="62" stroke="rgba(255,255,255,0.05)" strokeWidth="0.28" strokeDasharray="1 2" />
-              <text x="35" y="7.2" textAnchor="middle" fill="rgba(255,255,255,0.22)" fontSize="2.2" fontWeight="600">
-                FRONT GUIDE · 1:1 cm
+              <text
+                x={mirrorAxisX}
+                y={Math.max(viewBox.y + 5, 4.5)}
+                textAnchor="middle"
+                fill="#30d158"
+                fontSize="2.0"
+                fontWeight="700"
+              >
+                MIRROR AXIS (X={mirrorAxisX}cm)
               </text>
-              <text x="105" y="7.2" textAnchor="middle" fill="rgba(255,255,255,0.22)" fontSize="2.2" fontWeight="600">
-                BACK GUIDE · 1:1 cm
-              </text>
-              <text x="6.5" y="13.8" textAnchor="end" fill="rgba(255,255,255,0.18)" fontSize="1.9">Shoulder</text>
-              <text x="6.5" y="47.5" textAnchor="end" fill="rgba(255,255,255,0.18)" fontSize="1.9">Waist</text>
-              <text x="6.5" y="62.5" textAnchor="end" fill="rgba(255,255,255,0.18)" fontSize="1.9">Hip</text>
-              <text x="6.5" y="84.5" textAnchor="end" fill="rgba(255,255,255,0.18)" fontSize="1.9">Hem</text>
             </g>
           )}
 
@@ -1923,17 +2308,76 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
             </g>
           )}
 
-          {/* Freeform Polygon Cut Preview + Live Segment Length! */}
+          {/* Draw-and-Cut Knife Preview Line */}
+          {tool === 'cut' && cutStart && cursorBoard && (
+            <g pointerEvents="none">
+              <line
+                x1={cutStart.x}
+                y1={cutStart.y}
+                x2={cursorBoard.x}
+                y2={cursorBoard.y}
+                stroke="#ff375f"
+                strokeWidth="0.9"
+                strokeDasharray="2.0 1.0"
+              />
+              <circle cx={cutStart.x} cy={cutStart.y} r="1.4" fill="#ff375f" stroke="#ffffff" strokeWidth="0.35" />
+              <circle cx={cursorBoard.x} cy={cursorBoard.y} r="1.2" fill="#ffffff" stroke="#ff375f" strokeWidth="0.35" />
+            </g>
+          )}
+
+          {/* Freeform Polygon Draft Preview (Unfilled Open Polyline by Default + Mirror Draw Preview!) */}
           {tool === 'draw' && draftPoints.length > 0 && (
             <g pointerEvents="none">
-              <polygon
+              {drawFillPreview && draftPoints.length >= 3 && (
+                <polygon
+                  points={draftPoints.map((p) => `${p.x},${p.y}`).join(' ')}
+                  fill="rgba(255,255,255,0.12)"
+                  stroke="none"
+                />
+              )}
+              <polyline
                 points={draftPoints.map((p) => `${p.x},${p.y}`).join(' ')}
-                fill="rgba(10,132,255,0.14)"
-                stroke="#0a84ff"
-                strokeWidth="0.6"
+                fill="none"
+                stroke={drawPaused ? '#30d158' : '#0a84ff'}
+                strokeWidth="0.7"
                 strokeDasharray="1.6 1.0"
               />
-              {cursorBoard && (
+              {/* Live Mirror Draw Ghost Polyline & Mirrored Vertices */}
+              {mirrorDraw && (
+                <>
+                  <polyline
+                    points={draftPoints.map((p) => `${(2 * mirrorAxisX - p.x).toFixed(2)},${p.y.toFixed(2)}`).join(' ')}
+                    fill="none"
+                    stroke="#30d158"
+                    strokeWidth="0.65"
+                    strokeDasharray="1.4 1.0"
+                    opacity={0.85}
+                  />
+                  {draftPoints.map((p, i) => (
+                    <circle
+                      key={`m_${i}`}
+                      cx={2 * mirrorAxisX - p.x}
+                      cy={p.y}
+                      r={1.15}
+                      fill="#30d158"
+                      opacity={0.75}
+                    />
+                  ))}
+                  {!drawPaused && cursorBoard && (
+                    <line
+                      x1={2 * mirrorAxisX - draftPoints[draftPoints.length - 1].x}
+                      y1={draftPoints[draftPoints.length - 1].y}
+                      x2={2 * mirrorAxisX - cursorBoard.x}
+                      y2={cursorBoard.y}
+                      stroke="#30d158"
+                      strokeWidth="0.45"
+                      strokeDasharray="1.1 0.9"
+                      opacity={0.7}
+                    />
+                  )}
+                </>
+              )}
+              {!drawPaused && cursorBoard && (
                 <>
                   <line
                     x1={draftPoints[draftPoints.length - 1].x}
@@ -1980,12 +2424,12 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
         {/* Subtle Blank-Canvas Onboarding Card (pointer-events-none wrapper so grid stays 100% clickable!) */}
         {project.pieces.length === 0 && draftPoints.length === 0 && (
           <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
-            <div className="pointer-events-auto flex max-w-md flex-col items-center gap-1.5 rounded-2xl border border-white/[0.12] bg-[#1a1d24]/88 px-4 py-3 text-center shadow-xl backdrop-blur-xl">
+            <div className="pointer-events-auto flex max-w-lg flex-col items-center gap-1.5 rounded-2xl border border-white/[0.12] bg-[#1a1d24]/88 px-4 py-3 text-center shadow-xl backdrop-blur-xl">
               <div className="text-[12px] font-semibold tracking-tight text-white">
-                Click anywhere on the grid to plot polygon points
+                Left-click to plot points · Right-click to lift pen (unfilled until you Fill)
               </div>
               <div className="text-[10.5px] leading-snug text-[#9aa3b2]">
-                Close shape by clicking the green first dot or pressing <span className="font-semibold text-white">Enter</span> · Curves can be bent in or out right after!
+                Turn on <span className="font-semibold text-white">Mirror Draw</span> for symmetric patterns or click <span className="font-semibold text-white">Pick on 3D Body</span> to target head, arms, legs, or feet.
               </div>
               <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5">
                 <select
@@ -1999,6 +2443,30 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                     </option>
                   ))}
                 </select>
+                {onTogglePickBodyZone3D && (
+                  <button
+                    type="button"
+                    onClick={onTogglePickBodyZone3D}
+                    className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition ${
+                      pickBodyZone3D
+                        ? 'border-white bg-white text-black'
+                        : 'border-white/20 bg-white/[0.06] text-white hover:bg-white/[0.14]'
+                    }`}
+                  >
+                    <Crosshair className="h-3 w-3" /> {pickBodyZone3D ? 'Click 3D Avatar…' : 'Pick on 3D Body'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMirrorDraw((v) => !v)}
+                  className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition ${
+                    mirrorDraw
+                      ? 'border-emerald-400 bg-emerald-400 text-black'
+                      : 'border-white/20 bg-white/[0.06] text-white hover:bg-white/[0.14]'
+                  }`}
+                >
+                  <FlipHorizontal2 className="h-3 w-3" /> Mirror {mirrorDraw ? 'ON' : 'OFF'}
+                </button>
                 {onOpenTemplates && (
                   <button
                     type="button"
@@ -2013,10 +2481,10 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
           </div>
         )}
 
-        {/* Active Contextual Top Pill: Draw Progress / Seam Color Picker / Piece Actions */}
+        {/* Active Contextual Top Pill: Draw Progress + Mirror Draw + Pick 3D Body + Fill */}
         {tool === 'draw' && (project.pieces.length > 0 || draftPoints.length > 0) && (
           <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
-            <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#1b1e26]/92 px-2.5 py-1 text-[10.5px] shadow-xl backdrop-blur-xl">
+            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#1b1e26]/92 px-2.5 py-1 text-[10px] shadow-xl backdrop-blur-xl">
               <select
                 value={drawZone}
                 onChange={(e) => setDrawZone(e.target.value as ArrangementZone)}
@@ -2028,7 +2496,45 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                   </option>
                 ))}
               </select>
-              <span className="text-[#9aa3b2]">{draftPoints.length} pts</span>
+              {onTogglePickBodyZone3D && (
+                <button
+                  type="button"
+                  onClick={onTogglePickBodyZone3D}
+                  title="Click any part of the 3D avatar to auto-target that body region"
+                  className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-semibold transition ${
+                    pickBodyZone3D
+                      ? 'bg-white text-black'
+                      : 'bg-white/[0.08] text-zinc-200 hover:bg-white/[0.16]'
+                  }`}
+                >
+                  <Crosshair className="h-3 w-3" /> {pickBodyZone3D ? 'Click 3D…' : '3D Zone'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setMirrorDraw((v) => !v)}
+                title="Draw half a symmetric garment across the Mirror Axis"
+                className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-semibold transition ${
+                  mirrorDraw
+                    ? 'bg-emerald-400 text-black'
+                    : 'bg-white/[0.08] text-zinc-200 hover:bg-white/[0.16]'
+                }`}
+              >
+                <FlipHorizontal2 className="h-3 w-3" /> Mirror
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawFillPreview((v) => !v)}
+                title="Toggle draft fill preview"
+                className={`rounded-full px-2 py-0.5 text-[9.5px] font-medium ${
+                  drawFillPreview ? 'bg-white text-black font-semibold' : 'bg-white/[0.08] text-zinc-300'
+                }`}
+              >
+                Fill {drawFillPreview ? 'ON' : 'OFF'}
+              </button>
+              <span className="text-[#9aa3b2]">
+                {draftPoints.length} pts{drawPaused ? ' · Pen Up' : ''}
+              </span>
               {draftPoints.length > 0 && (
                 <button
                   type="button"
@@ -2038,13 +2544,13 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                   Undo Pt
                 </button>
               )}
-              {draftPoints.length >= 3 && (
+              {draftPoints.length >= (mirrorDraw ? 2 : 3) && (
                 <button
                   type="button"
                   onClick={finishDraftPolygon}
                   className="rounded-full bg-[#30d158] px-2.5 py-0.5 text-[10px] font-semibold text-black hover:bg-[#49dc6e]"
                 >
-                  Finish Shape
+                  Fill &amp; Create
                 </button>
               )}
               {draftPoints.length > 0 && (
@@ -2052,13 +2558,47 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                   type="button"
                   onClick={() => {
                     setDraftPoints([]);
+                    setDrawPaused(false);
                     setSnapGuides({ x: null, y: null });
                   }}
                   className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] text-[#ff6961] hover:bg-white/[0.14]"
                 >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Active Cut Knife Pill */}
+        {tool === 'cut' && (
+          <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
+            <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-rose-500/40 bg-[#1b1e26]/92 px-3 py-1 text-[10px] shadow-xl backdrop-blur-xl">
+              <Scissors className="h-3.5 w-3.5 text-rose-400" />
+              <span className="font-semibold text-white">
+                {cutStart ? 'Click 2nd point across the panel to slice' : 'Click 1st cut point outside or on panel · Right-click cancels'}
+              </span>
+              {cutStart && (
+                <button
+                  type="button"
+                  onClick={() => setCutStart(null)}
+                  className="rounded-full bg-white/[0.1] px-2 py-0.5 text-[9.5px] text-rose-300"
+                >
                   Cancel
                 </button>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Active Pocket Click-to-Place Pill */}
+        {tool === 'pocket' && (
+          <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
+            <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/25 bg-[#1b1e26]/92 px-3 py-1 text-[10px] shadow-xl backdrop-blur-xl">
+              <span className="font-semibold text-white">
+                Click anywhere on a panel to stamp a {pocketWidthCm}×{pocketHeightCm}cm {pocketShape} pocket
+              </span>
+              <span className="text-zinc-400">or configure exact Side below</span>
             </div>
           </div>
         )}
@@ -2136,7 +2676,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
           </div>
         )}
 
-        {/* Contextual Selection Pill (Copy as Back · New Panel · +Pocket · Mirror · Delete) */}
+        {/* Contextual Selection Pill (Copy as Back · New Panel · Cut · +Pocket · Mirror · Delete) */}
         {tool === 'edit' && selectedPiece && (
           <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
             <div className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-full border border-white/[0.14] bg-[#1b1e26]/90 px-2 py-1 text-[10px] shadow-xl backdrop-blur-xl">
@@ -2158,8 +2698,19 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
               </button>
               <button
                 type="button"
-                onClick={handleAddPocket}
-                title="1-Click Patch Pocket stitched onto this panel"
+                onClick={() => selectTool('cut')}
+                title="Draw a knife line to cut/split this panel"
+                className="flex items-center gap-1 rounded-full bg-white/[0.07] px-2.5 py-1 font-medium text-rose-200 transition hover:bg-rose-500/20 hover:text-white"
+              >
+                <Scissors className="h-3 w-3" /> Cut
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPocketHostId(selectedPiece.hostPieceId || selectedPiece.id);
+                  selectTool('pocket');
+                }}
+                title="Open Pocket Builder & click anywhere on a panel to place"
                 className="rounded-full bg-white/[0.07] px-2.5 py-1 font-medium text-[#d6dce8] transition hover:bg-white/[0.14] hover:text-white"
               >
                 + Pocket
@@ -2223,6 +2774,15 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                 <>
                   <button
                     type="button"
+                    onClick={() => selectTool('pocket')}
+                    className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
+                      tool === 'pocket' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    <Square className="h-3 w-3" /> Pockets
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => selectTool('button')}
                     className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
                       tool === 'button' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
@@ -2254,18 +2814,19 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
           </div>
         )}
 
-        {/* Unified Non-Overlapping Floating Bottom Row: 5-Tool Dock + Utility Pill */}
+        {/* Unified Non-Overlapping Floating Bottom Row: 6-Tool Dock + Utility Pill */}
         <div className="pointer-events-none absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
-          <div className="hidden w-8 xl:block" aria-hidden="true" />
+          <div className="hidden w-6 xl:block" aria-hidden="true" />
 
           <div className="pointer-events-auto flex items-center gap-0.5 rounded-2xl border border-white/[0.14] bg-[#111114]/94 p-1 shadow-2xl backdrop-blur-xl">
             {(
               [
                 ['edit', 'Shape', <MousePointer2 key="e" className="h-3.5 w-3.5" />, tool === 'edit', 'Move corners, drag edge midpoints to curve IN/OUT, or move panels'],
-                ['draw', 'Draw', <PenTool key="d" className="h-3.5 w-3.5" />, tool === 'draw', 'Plot custom polygon points on the grid'],
+                ['draw', 'Draw', <PenTool key="d" className="h-3.5 w-3.5" />, tool === 'draw', 'Left-click points, Right-click lifts pen, Mirror Draw supported'],
+                ['cut', 'Cut', <Scissors key="c" className="h-3.5 w-3.5" />, tool === 'cut', 'Draw a 2-point knife line across any panel to split it'],
                 ['sew', 'Sew', <Link2 key="s" className="h-3.5 w-3.5" />, tool === 'sew', 'Color-coded edge-to-edge sewing'],
                 ['pin', 'Anchor', <Pin key="p" className="h-3.5 w-3.5" />, isAnchorGroup, 'Tack pins & elastic gathering edges'],
-                ['trim', 'Detail', <Sparkles key="t" className="h-3.5 w-3.5" />, isDetailGroup, '3D buttons, borders/topstitch & internal lines'],
+                ['trim', 'Detail', <Sparkles key="t" className="h-3.5 w-3.5" />, isDetailGroup, 'Pockets, 3D buttons, borders/topstitch & internal lines'],
               ] as const
             ).map(([id, label, icon, active, title]) => (
               <button
@@ -2285,7 +2846,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
             ))}
           </div>
 
-          {/* Floating Glass Utility Pill (Undo/Redo · Guide · cm · Zoom) */}
+          {/* Floating Glass Utility Pill (Undo/Redo · Guide Mode · cm · Zoom) */}
           <div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full border border-white/[0.14] bg-[#111114]/92 p-1 text-[10px] shadow-lg backdrop-blur-xl">
             {onUndo && (
               <button
@@ -2310,16 +2871,20 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
               </button>
             )}
             <span className="mx-0.5 h-3 w-px bg-white/[0.1]" />
-            <button
-              type="button"
-              onClick={() => setShowGuide((v) => !v)}
-              title="Toggle 1:1 cm Avatar Body Reference Silhouette"
-              className={`rounded-full p-1 transition ${
-                showGuide ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'
-              }`}
+            <select
+              value={guideMode}
+              onChange={(e) => setGuideMode(e.target.value as GuideMode)}
+              title="1:1 cm Avatar Body Reference Silhouette (Top, Bottom, Both, Shoes, Headgear)"
+              aria-label="2D Silhouette Guide Mode"
+              className="rounded-full bg-white/[0.08] px-1.5 py-0.5 text-[9.5px] font-semibold text-white outline-none"
             >
-              <UserCheck className="h-3 w-3" />
-            </button>
+              <option value="both" className="bg-[#141417]">Guide: Top+Bot</option>
+              <option value="top" className="bg-[#141417]">Guide: Top</option>
+              <option value="bottom" className="bg-[#141417]">Guide: Bottom</option>
+              <option value="footwear" className="bg-[#141417]">Guide: Shoes</option>
+              <option value="headgear" className="bg-[#141417]">Guide: Hat</option>
+              <option value="off" className="bg-[#141417]">Guide: Off</option>
+            </select>
             <button
               type="button"
               onClick={() => setShowDimensions((v) => !v)}
@@ -2484,9 +3049,25 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                       </div>
 
                       <div>
-                        <div className="mb-1 text-[9.5px] font-medium text-zinc-400">3D Body Zone</div>
+                        <div className="mb-1 flex items-center justify-between gap-1">
+                          <span className="text-[9.5px] font-medium text-zinc-400">3D Body Zone</span>
+                          {onTogglePickBodyZone3D && (
+                            <button
+                              type="button"
+                              onClick={onTogglePickBodyZone3D}
+                              className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[9px] font-semibold transition ${
+                                pickBodyZone3D
+                                  ? 'bg-white text-black'
+                                  : 'border border-white/[0.14] bg-white/[0.06] text-zinc-200 hover:bg-white/[0.15]'
+                              }`}
+                            >
+                              <Crosshair className="h-2.5 w-2.5" />
+                              {pickBodyZone3D ? 'Click 3D Avatar…' : 'Pick on 3D Body'}
+                            </button>
+                          )}
+                        </div>
                         <div className="flex flex-wrap gap-1">
-                          {QUICK_ZONES.map((z) => (
+                          {QUICK_ZONES.slice(0, 10).map((z) => (
                             <button
                               key={z.value}
                               type="button"
@@ -2810,6 +3391,17 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                           step={0.02}
                           onChange={(v) => updatePiece(selectedPiece.id, (p) => ({ ...p, wrapCurvature: v }))}
                         />
+                        <div className="col-span-2">
+                          <SliderRow
+                            label="3D Scale"
+                            value={selectedPiece.scale ?? 1.0}
+                            min={0.3}
+                            max={2.2}
+                            step={0.02}
+                            unit="x"
+                            onChange={(v) => updatePiece(selectedPiece.id, (p) => ({ ...p, scale: v }))}
+                          />
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -2821,10 +3413,48 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
               )
             )}
 
-            {/* 2. SEAMS CARD */}
+            {/* 2. SEAMS CARD (Thin Tailored Seam Finish: Inside vs Outside + Seam Links) */}
             {inspectorTab === 'seams' && (
-              project.seams.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-white/[0.14] bg-white/[0.02] text-[11px] text-zinc-400">
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.09] bg-[#16161a] px-3 py-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-semibold text-white">Seam Finish</span>
+                    <div className="inline-flex rounded-lg border border-white/[0.1] bg-[#09090b] p-0.5 text-[9.5px]">
+                      {(
+                        [
+                          ['inside', 'Inside (Flat)'],
+                          ['outside', 'Outside (Topstitch)'],
+                        ] as const
+                      ).map(([mode, lbl]) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => onChange({ ...project, seamFinish: mode })}
+                          className={`rounded-md px-2 py-0.5 font-medium transition ${
+                            (project.seamFinish ?? 'inside') === mode
+                              ? 'bg-white text-black font-semibold'
+                              : 'text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="w-44">
+                    <SliderRow
+                      label="Seam Detail"
+                      value={project.seamStrength ?? 0.30}
+                      min={0.0}
+                      max={1.0}
+                      step={0.05}
+                      onChange={(v) => onChange({ ...project, seamStrength: v })}
+                    />
+                  </div>
+                </div>
+
+                {project.seams.length === 0 ? (
+                <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-white/[0.14] bg-white/[0.02] py-6 text-[11px] text-zinc-400">
                   <span>No seams yet.</span>
                   <button
                     type="button"
@@ -2925,7 +3555,8 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                     );
                   })}
                 </div>
-              )
+                )}
+              </div>
             )}
 
             {/* 3. PRE-BAKE UV-UNWRAPPED CLOTH TEXTURE TAB */}
@@ -3440,51 +4071,161 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
                   </div>
                 </div>
 
-                {/* Internal Lines & Pockets Card */}
-                <div className="space-y-2 rounded-2xl border border-white/[0.09] bg-[#16161a] p-3">
+                {/* Configurable Pocket Builder & Internal Lines Card */}
+                <div className="space-y-1.5 rounded-2xl border border-white/[0.09] bg-[#16161a] p-3">
                   <div className="flex items-center justify-between text-[10.5px] font-semibold text-white">
-                    <span>Internal Lines &amp; Pockets</span>
-                    <button
-                      type="button"
-                      onClick={() => selectTool('internal')}
-                      className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[9px] font-semibold text-white hover:bg-white hover:text-black"
-                    >
-                      + Draw
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!selectedPiece}
-                    onClick={handleAddPocket}
-                    className="w-full rounded-xl bg-white py-1.5 text-[10px] font-semibold text-black transition hover:bg-zinc-200 disabled:opacity-40"
-                  >
-                    + 1-Click Patch Pocket
-                  </button>
-                  <div className="max-h-24 space-y-1 overflow-y-auto">
-                    {(selectedPiece?.internalLines || []).map((ln) => (
-                      <div
-                        key={ln.id}
-                        className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-[#09090b] px-2.5 py-1.5 text-[9.5px]"
+                    <span>Pocket Builder &amp; Lines</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => selectTool('pocket')}
+                        className={`rounded-full px-2 py-0.5 text-[9px] font-semibold transition ${
+                          tool === 'pocket' ? 'bg-white text-black' : 'bg-white/[0.08] text-white hover:bg-white hover:text-black'
+                        }`}
                       >
-                        <span className="truncate text-zinc-200">
-                          {ln.kind === 'fold' ? 'Fold' : 'Stitch'} · {ln.name}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            selectedPiece &&
-                            updatePiece(selectedPiece.id, (p) => ({
-                              ...p,
-                              internalLines: (p.internalLines || []).filter((x) => x.id !== ln.id),
-                            }))
-                          }
-                          className="text-zinc-400 hover:text-white"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </div>
+                        Click Place
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectTool('internal')}
+                        className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[9px] font-semibold text-white hover:bg-white hover:text-black"
+                      >
+                        + Line
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Target Host Panel Selector */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      value={
+                        pocketHostId && project.pieces.some((p) => p.id === pocketHostId)
+                          ? pocketHostId
+                          : selectedPiece && !selectedPiece.hostPieceId
+                            ? selectedPiece.id
+                            : project.pieces.find((p) => !p.hostPieceId)?.id || ''
+                      }
+                      onChange={(e) => setPocketHostId(e.target.value)}
+                      aria-label="Target panel for pocket"
+                      className="rounded-lg border border-white/[0.1] bg-[#09090b] px-1.5 py-1 text-[9.5px] text-white outline-none"
+                    >
+                      {project.pieces
+                        .filter((p) => !p.hostPieceId)
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            On: {p.name}
+                          </option>
+                        ))}
+                    </select>
+                    <select
+                      value={pocketShape}
+                      onChange={(e) => setPocketShape(e.target.value as PocketShape)}
+                      aria-label="Pocket shape"
+                      className="rounded-lg border border-white/[0.1] bg-[#09090b] px-1.5 py-1 text-[9.5px] text-white outline-none"
+                    >
+                      <option value="square">Shape: Square</option>
+                      <option value="rounded">Shape: Rounded</option>
+                      <option value="pointed">Shape: Pointed</option>
+                    </select>
+                  </div>
+
+                  {/* Side Selection: Left / Right / Center / Both */}
+                  <div className="grid grid-cols-4 gap-1">
+                    {(
+                      [
+                        ['left', 'Left'],
+                        ['right', 'Right'],
+                        ['center', 'Center'],
+                        ['both', 'Both'],
+                      ] as const
+                    ).map(([s, lbl]) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => setPocketSide(s)}
+                        className={`rounded-lg py-0.5 text-[9px] font-medium transition ${
+                          pocketSide === s
+                            ? 'bg-white font-semibold text-black'
+                            : 'bg-white/[0.06] text-zinc-300 hover:bg-white/[0.12]'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
                     ))}
                   </div>
+
+                  {/* Width, Height & Vertical Placement */}
+                  <div className="grid grid-cols-3 gap-1 text-[9px]">
+                    <label className="flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#09090b] px-1.5 py-0.5 text-zinc-400">
+                      <span>W</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={26}
+                        value={pocketWidthCm}
+                        onChange={(e) => setPocketWidthCm(Number(e.target.value) || 12)}
+                        className="w-8 bg-transparent text-right font-mono text-white outline-none"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between rounded-lg border border-white/[0.08] bg-[#09090b] px-1.5 py-0.5 text-zinc-400">
+                      <span>H</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={26}
+                        value={pocketHeightCm}
+                        onChange={(e) => setPocketHeightCm(Number(e.target.value) || 13)}
+                        className="w-8 bg-transparent text-right font-mono text-white outline-none"
+                      />
+                    </label>
+                    <select
+                      value={pocketYRatio}
+                      onChange={(e) => setPocketYRatio(Number(e.target.value))}
+                      aria-label="Pocket vertical height"
+                      className="rounded-lg border border-white/[0.08] bg-[#09090b] px-1 py-0.5 text-[9px] text-white outline-none"
+                    >
+                      <option value={0.28}>Chest</option>
+                      <option value={0.48}>Mid</option>
+                      <option value={0.72}>Hip/Low</option>
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={project.pieces.filter((p) => !p.hostPieceId).length === 0}
+                    onClick={handleAddConfiguredPocket}
+                    className="w-full rounded-xl bg-white py-1 text-[10px] font-semibold text-black transition hover:bg-zinc-200 disabled:opacity-40"
+                  >
+                    + Add {pocketSide === 'both' ? 'Left & Right Pockets' : `${pocketSide[0].toUpperCase() + pocketSide.slice(1)} Pocket`}
+                  </button>
+
+                  {(selectedPiece?.internalLines || []).length > 0 && (
+                    <div className="max-h-14 space-y-1 overflow-y-auto pt-0.5">
+                      {(selectedPiece?.internalLines || []).map((ln) => (
+                        <div
+                          key={ln.id}
+                          className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-[#09090b] px-2 py-1 text-[9px]"
+                        >
+                          <span className="truncate text-zinc-200">
+                            {ln.kind === 'fold' ? 'Fold' : 'Stitch'} · {ln.name}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              selectedPiece &&
+                              updatePiece(selectedPiece.id, (p) => ({
+                                ...p,
+                                internalLines: (p.internalLines || []).filter((x) => x.id !== ln.id),
+                              }))
+                            }
+                            className="text-zinc-400 hover:text-white"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}

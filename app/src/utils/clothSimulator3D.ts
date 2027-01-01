@@ -37,7 +37,7 @@ function hashCell(ix: number, iy: number, iz: number): number {
  */
 export function buildAvatarCollisionFromThreeGroup(
   root: THREE.Object3D,
-  activeSlot: 'top' | 'bottom' | 'drape' = 'top'
+  activeSlot: 'top' | 'bottom' | 'drape' | 'footwear' | 'headgear' = 'top'
 ): AvatarCollisionMesh {
   root.updateMatrixWorld(true);
   const posList: number[] = [];

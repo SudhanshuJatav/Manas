@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Upload, Shuffle, ImagePlus, SlidersHorizontal, Sparkles, Camera, Trash2 } from 'lucide-react';
-import type { CharacterSpec, FaceTextureOverlay, RandomizeFilters } from '../types';
+import type { CharacterSpec, FaceTextureOverlay, RandomizeFilters, SavedWardrobeItem } from '../types';
 import { uploadCustomMeshFile } from '../api';
 import { PillGroup, Section, SelectRow, SliderRow, ToggleRow } from './Controls';
 
@@ -14,10 +14,11 @@ function fileToDataUrl(file: File): Promise<string> {
 }
 
 // =========================================================================
-// 1. Smart Filtered Character Randomizer Panel (Requirement #7)
+// 1. Smart Filtered Character Randomizer Panel (User-Made Wardrobe Only by Default!)
 // =========================================================================
 interface SmartRandomizerPanelProps {
   filters: RandomizeFilters;
+  savedWardrobe?: SavedWardrobeItem[];
   onChange: (patch: Partial<RandomizeFilters>) => void;
   onRun: () => void;
   busy?: boolean;
@@ -25,15 +26,26 @@ interface SmartRandomizerPanelProps {
 
 export const SmartRandomizerPanel: React.FC<SmartRandomizerPanelProps> = ({
   filters,
+  savedWardrobe = [],
   onChange,
   onRun,
   busy,
 }) => {
+  const clothingSource = filters.clothing_source ?? 'saved_only';
+  const selectedNames = filters.saved_wardrobe_names || [];
+
+  const toggleSavedName = (name: string) => {
+    const next = selectedNames.includes(name)
+      ? selectedNames.filter((n) => n !== name)
+      : [...selectedNames, name];
+    onChange({ saved_wardrobe_names: next });
+  };
+
   return (
-    <Section title="Smart Filtered Randomizer" defaultOpen>
+    <Section title="Smart Filtered Randomizer" badge="Custom Clothes Only" defaultOpen>
       <p className="text-[10px] leading-relaxed text-[#9ea4ae]">
-        Check what to randomize and uncheck what to <strong>lock/keep</strong>. Example: choose{' '}
-        <strong>Female</strong> + uncheck <strong>Clothing</strong> to randomize diverse women in your exact outfit!
+        Check what to randomize and uncheck what to <strong>lock/keep</strong>. By default, Randomize{' '}
+        <strong>never adds procedural clothing</strong> — only outfits you created &amp; saved in your Wardrobe Library!
       </p>
 
       <PillGroup
@@ -116,18 +128,64 @@ export const SmartRandomizerPanel: React.FC<SmartRandomizerPanelProps> = ({
       <SliderRow label="Skin Tone Max" value={filters.melanin_max} min={0} max={1} step={0.02} onChange={(v) => onChange({ melanin_max: v })} />
 
       {filters.randomize_clothing && (
-        <SelectRow
-          label="Wardrobe Theme"
-          value={filters.wardrobe_theme}
-          options={[
-            { value: 'mixed', label: 'Mixed Styles' },
-            { value: 'urban_modern', label: 'Modern Everyday' },
-            { value: 'traditional_everyday', label: 'Traditional Daily' },
-            { value: 'festive', label: 'Festive / Formal' },
-            { value: 'casual_rural', label: 'Relaxed Casual' },
-          ]}
-          onChange={(v) => onChange({ wardrobe_theme: v as any })}
-        />
+        <div className="space-y-1.5 rounded-xl border border-white/[0.09] bg-[#141417] p-2.5">
+          <SelectRow
+            label="Clothing Source"
+            value={clothingSource}
+            options={[
+              { value: 'saved_only', label: `My Saved Wardrobe Only (${savedWardrobe.length})` },
+              { value: 'keep', label: 'Keep Current Outfit (No Changes)' },
+              { value: 'procedural', label: 'Built-In Procedural Outfits' },
+            ]}
+            onChange={(v) => onChange({ clothing_source: v as any })}
+          />
+          {clothingSource === 'saved_only' && (
+            savedWardrobe.length === 0 ? (
+              <p className="text-[9.5px] leading-snug text-zinc-400">
+                No saved outfits yet — randomizing keeps characters undressed (with modesty cover) instead of adding procedural clothes. Save your custom designs in <strong>Wardrobe Studio → Library</strong>!
+              </p>
+            ) : (
+              <div className="space-y-1">
+                <div className="text-[9px] text-zinc-400">
+                  Pick specific saved outfits (leave all unchecked to pick from all {savedWardrobe.length}):
+                </div>
+                <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+                  {savedWardrobe.map((item) => {
+                    const active = selectedNames.includes(item.name);
+                    return (
+                      <button
+                        key={item.name}
+                        type="button"
+                        onClick={() => toggleSavedName(item.name)}
+                        className={`rounded-full px-2 py-0.5 text-[9.5px] font-medium transition ${
+                          active
+                            ? 'bg-white font-semibold text-black'
+                            : 'border border-white/[0.12] bg-[#09090b] text-zinc-300 hover:border-white/30'
+                        }`}
+                      >
+                        {item.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )
+          )}
+          {clothingSource === 'procedural' && (
+            <SelectRow
+              label="Procedural Theme"
+              value={filters.wardrobe_theme}
+              options={[
+                { value: 'mixed', label: 'Mixed Styles' },
+                { value: 'urban_modern', label: 'Modern Everyday' },
+                { value: 'traditional_everyday', label: 'Traditional Daily' },
+                { value: 'festive', label: 'Festive / Formal' },
+                { value: 'casual_rural', label: 'Relaxed Casual' },
+              ]}
+              onChange={(v) => onChange({ wardrobe_theme: v as any })}
+            />
+          )}
+        </div>
       )}
 
       <button

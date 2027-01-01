@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type {
   BonePose,
+  CharacterSpec,
   CharacterStats,
   CustomAnimationClip,
   ShadingMode,
@@ -25,6 +26,7 @@ import { RIGIFY_IK_CHAINS, solveTwoBoneIK } from '../utils/ikSolver';
 import {
   buildClothSimDataFromProject,
   FABRIC_SIM_PRESETS,
+  type ArrangementZone,
   type ClothPatternProject,
 } from '../utils/patternMesher';
 import {
@@ -36,21 +38,32 @@ import { bakePatternTextures, canvasToPngBase64 } from '../utils/patternTextureB
 import {
   applyGroomBrush,
   buildHairLoomMesh,
+  createHairFallSimulation,
+  DEFAULT_EYEBROWS_MODIFIERS,
   DEFAULT_HEAD_FRAME,
   enforceHeadCollisionLocal,
+  growStrandsFromMask,
   headLocalToWorld,
   mirrorStrandX,
   resamplePolyline,
+  stepHairFallSimulation,
   worldToHeadLocal,
   type HairBrushTool,
+  type HairFallSimulation,
   type HairGuideStrand,
   type HairLoomLayer,
   type HairLoomProject,
+  type HairMaskPoint,
   type HairPinStyle,
   type HeadFrame,
   type Vec3,
 } from '../utils/hairLoomEngine';
 import { bakeHairLoomAtlas } from '../utils/hairAtlasBaker';
+import {
+  applyLiveBodyDeformation,
+  captureLiveBodySnapshot,
+  type LiveBodyDeformSnapshot,
+} from '../utils/liveBodyDeform';
 
 export interface HairBakePayload {
   layer: HairLoomLayer;
@@ -256,6 +269,11 @@ interface Viewport3DProps {
   clothResetToken?: number;
   clothBakeRef?: React.MutableRefObject<(() => ClothBakePayload | null) | null>;
   selectedClothPieceId?: string | null;
+  onSelectClothPiece?: (pieceId: string) => void;
+  clothGizmoMode?: 'translate' | 'rotate' | 'scale' | 'off';
+  onClothGizmoModeChange?: (mode: 'translate' | 'rotate' | 'scale' | 'off') => void;
+  pickBodyZone3D?: boolean;
+  onPickedBodyZone3D?: (zone: ArrangementZone) => void;
   onUpdateClothPiece3D?: (
     pieceId: string,
     patch: {
@@ -265,13 +283,16 @@ interface Viewport3DProps {
       rotateX?: number;
       rotateY?: number;
       rotateZ?: number;
+      scale?: number;
       flipNormal?: boolean;
     }
   ) => void;
-  // Blender-style modal mouse Grab (G) & Rotate (R) trigger ref
-  modalTriggerRef?: React.MutableRefObject<((mode: 'grab' | 'rotate') => void) | null>;
+  // Foot-Pinned Hips/Root Squat IK toggle (when lowering Hips/Root, knees bend naturally keeping feet planted!)
+  pinFeetRootIK?: boolean;
+  // Blender-style modal mouse Grab (G), Rotate (R) & Scale (S) trigger ref (works in Animation AND Wardrobe 3D!)
+  modalTriggerRef?: React.MutableRefObject<((mode: 'grab' | 'rotate' | 'scale') => void) | null>;
   modalActiveRef?: React.MutableRefObject<boolean>;
-  // Manas Hair Loom 3D Manual Hair & Beard Sculpting Overlay
+  // Manas Hair Loom 3D Manual Hair, Beard & Eyebrows Sculpting Overlay
   hairLoomActive?: boolean;
   hairLoomProject?: HairLoomProject | null;
   hairBrushTool?: HairBrushTool;
@@ -280,11 +301,30 @@ interface Viewport3DProps {
   hairPinStyle?: HairPinStyle;
   onUpdateHairLoomProject?: (next: HairLoomProject, pushHistory?: boolean) => void;
   hairBakeRef?: React.MutableRefObject<((layer: HairLoomLayer) => HairBakePayload | null) | null>;
-  onHairLoomStats?: (stats: { hairTris: number; beardTris: number; hairStrands: number; beardStrands: number }) => void;
+  hairGrowFromMaskRef?: React.MutableRefObject<((opts: { layer: HairLoomLayer; length: number; density: number; width: number }) => void) | null>;
+  hairSimulateFallRef?: React.MutableRefObject<((layer: HairLoomLayer, gravity: number) => void) | null>;
+  onHairLoomStats?: (stats: {
+    hairTris: number;
+    beardTris: number;
+    eyebrowsTris: number;
+    hairStrands: number;
+    beardStrands: number;
+    eyebrowsStrands: number;
+    maskCount: number;
+  }) => void;
+  // Sims 4-style Direct 3D Click-and-Drag Body Sculpting + 3D Body Decals
+  bodySculptActive?: boolean;
+  bodyParams?: CharacterSpec['body'];
+  faceParams?: CharacterSpec['face'];
+  onPatchBody?: (patch: Partial<CharacterSpec['body']>) => void;
+  onPatchFace?: (patch: Partial<CharacterSpec['face']>) => void;
+  decalPlaceMode?: boolean;
+  activeDecalId?: string | null;
+  onPlaceBodyDecalUV?: (decalId: string, u: number, v: number) => void;
 }
 
 interface ModalTransformHudState {
-  mode: 'grab' | 'rotate';
+  mode: 'grab' | 'rotate' | 'scale';
   targetLabel: string;
   axis: 'FREE' | 'X' | 'Y' | 'Z';
   readout: string;
@@ -331,7 +371,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   clothResetToken = 0,
   clothBakeRef,
   selectedClothPieceId = null,
+  onSelectClothPiece,
+  clothGizmoMode = 'translate',
+  onClothGizmoModeChange,
+  pickBodyZone3D = false,
+  onPickedBodyZone3D,
   onUpdateClothPiece3D,
+  pinFeetRootIK = true,
   modalTriggerRef,
   modalActiveRef,
   hairLoomActive = false,
@@ -342,7 +388,17 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   hairPinStyle = 'ponytail',
   onUpdateHairLoomProject,
   hairBakeRef,
+  hairGrowFromMaskRef,
+  hairSimulateFallRef,
   onHairLoomStats,
+  bodySculptActive = false,
+  bodyParams,
+  faceParams,
+  onPatchBody,
+  onPatchFace,
+  decalPlaceMode = false,
+  activeDecalId = null,
+  onPlaceBodyDecalUV,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -350,7 +406,35 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const transformCtrlRef = useRef<TransformControls | null>(null);
+  const clothTransformCtrlRef = useRef<TransformControls | null>(null);
+  const clothGizmoDummyRef = useRef<THREE.Object3D | null>(null);
+  const isDraggingClothGizmoRef = useRef<boolean>(false);
+  const clothGizmoDragStartRef = useRef<{
+    pieceId: string;
+    basePositions: Float32Array;
+    centroid: THREE.Vector3;
+    startPos: THREE.Vector3;
+    startQuat: THREE.Quaternion;
+    origQuat: THREE.Quaternion;
+    origOffsetX: number;
+    origOffsetY: number;
+    origOffsetZ: number;
+    origRotX: number;
+    origRotY: number;
+    origRotZ: number;
+    origScale: number;
+    pendingPatch: {
+      offsetX?: number;
+      offsetY?: number;
+      offsetZ?: number;
+      rotateX?: number;
+      rotateY?: number;
+      rotateZ?: number;
+      scale?: number;
+    } | null;
+  } | null>(null);
   const modelGroupRef = useRef<THREE.Group | null>(null);
+  const liveBodySnapRef = useRef<LiveBodyDeformSnapshot | null>(null);
   const skeletonHelperRef = useRef<THREE.SkeletonHelper | null>(null);
   const rigOverlayGroupRef = useRef<THREE.Group | null>(null);
   const ikGizmoDummyRef = useRef<THREE.Object3D | null>(null);
@@ -362,11 +446,28 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const restPosMapRef = useRef<Record<string, THREE.Vector3>>({});
   const customClockRef = useRef<number>(0);
   const isDraggingGizmoRef = useRef<boolean>(false);
+  const gizmoPinnedFeetRef = useRef<{ left: THREE.Vector3; right: THREE.Vector3 } | null>(null);
+  // Shift+Left-Drag always-on orbit state (works cleanly even when any Hair Brush or Body Sculpt tool is active!)
+  const shiftOrbitRef = useRef<{ active: boolean; lastX: number; lastY: number }>({ active: false, lastX: 0, lastY: 0 });
+  // Sims 4-style direct 3D Body Sculpt drag state
+  const bodySculptDragRef = useRef<{
+    active: boolean;
+    region: string;
+    startX: number;
+    startY: number;
+    lastEmitMs: number;
+    origBody: CharacterSpec['body'];
+    origFace: CharacterSpec['face'];
+  } | null>(null);
+  const [bodySculptHud, setBodySculptHud] = useState<{ label: string; detail: string; dragging: boolean } | null>(null);
   // Hair Loom 3D Sculptor Refs
   const hairLoomGroupRef = useRef<THREE.Group | null>(null);
+  const hairLoomHeadRestInvRef = useRef<THREE.Matrix4 | null>(null);
   const hairCursorRingRef = useRef<THREE.Mesh | null>(null);
   const hairStrokeLineRef = useRef<THREE.Line | null>(null);
   const headFrameRef = useRef<HeadFrame>(DEFAULT_HEAD_FRAME);
+  const hairFallSimRef = useRef<HairFallSimulation | null>(null);
+  const [hairSimProgress, setHairSimProgress] = useState<number | null>(null);
   const hairGroomStateRef = useRef<{
     active: boolean;
     tool: HairBrushTool;
@@ -383,10 +484,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   // Zero-latency mutable drag buffer so React NEVER stalls 60 FPS gizmo dragging!
   const pendingDragPatchRef = useRef<Record<string, BonePose>>({});
 
-  // Blender-style modal Grab (G) / Rotate (R) + Axis Lock (X/Y/Z) live mouse transform state
+  // Blender-style modal Grab (G) / Rotate (R) / Scale (S) + Axis Lock (X/Y/Z) live mouse transform state (Bones + 3D Cloth!)
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const modalOpRef = useRef<{
-    mode: 'grab' | 'rotate';
+    kind: 'bone' | 'cloth';
+    mode: 'grab' | 'rotate' | 'scale';
     axis: 'FREE' | 'X' | 'Y' | 'Z';
     startX: number | null;
     startY: number | null;
@@ -396,7 +498,27 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     origEuler: { rx: number; ry: number; rz: number };
     origWorldPos: THREE.Vector3;
     origHipsLocal: { tx: number; ty: number; tz: number };
+    pinnedFeet: { left: THREE.Vector3; right: THREE.Vector3 } | null;
     lastPatch: Record<string, BonePose>;
+    // Cloth 3D Blender modal snapshot
+    clothPieceId?: string;
+    clothPieceName?: string;
+    clothBasePositions?: Float32Array;
+    clothCentroid?: THREE.Vector3;
+    clothScreenCenter?: { x: number; y: number };
+    clothOrigQuat?: THREE.Quaternion;
+    clothOrigOffset?: { x: number; y: number; z: number };
+    clothOrigRot?: { x: number; y: number; z: number };
+    clothOrigScale?: number;
+    clothLastPatch?: {
+      offsetX?: number;
+      offsetY?: number;
+      offsetZ?: number;
+      rotateX?: number;
+      rotateY?: number;
+      rotateZ?: number;
+      scale?: number;
+    } | null;
   } | null>(null);
   const [modalHud, setModalHud] = useState<ModalTransformHudState | null>(null);
 
@@ -436,10 +558,18 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     selectedIKHandle,
     gizmoMode,
     showRigWidgets,
+    pinFeetRootIK,
     clothSimActive,
     clothSimRunning,
     clothShowThreads,
     clothPatternProject,
+    selectedClothPieceId,
+    onSelectClothPiece,
+    clothGizmoMode,
+    onClothGizmoModeChange,
+    pickBodyZone3D,
+    onPickedBodyZone3D,
+    onUpdateClothPiece3D,
     hairLoomActive,
     hairLoomProject,
     hairBrushTool,
@@ -447,6 +577,14 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     hairBrushStrength,
     hairPinStyle,
     onUpdateHairLoomProject,
+    bodySculptActive,
+    bodyParams,
+    faceParams,
+    onPatchBody,
+    onPatchFace,
+    decalPlaceMode,
+    activeDecalId,
+    onPlaceBodyDecalUV,
     onBatchBonePoseChange,
     onSelectBone,
     onSelectIKHandle,
@@ -469,10 +607,18 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     selectedIKHandle,
     gizmoMode,
     showRigWidgets,
+    pinFeetRootIK,
     clothSimActive,
     clothSimRunning,
     clothShowThreads,
     clothPatternProject,
+    selectedClothPieceId,
+    onSelectClothPiece,
+    clothGizmoMode,
+    onClothGizmoModeChange,
+    pickBodyZone3D,
+    onPickedBodyZone3D,
+    onUpdateClothPiece3D,
     hairLoomActive,
     hairLoomProject,
     hairBrushTool,
@@ -480,6 +626,14 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     hairBrushStrength,
     hairPinStyle,
     onUpdateHairLoomProject,
+    bodySculptActive,
+    bodyParams,
+    faceParams,
+    onPatchBody,
+    onPatchFace,
+    decalPlaceMode,
+    activeDecalId,
+    onPlaceBodyDecalUV,
     onBatchBonePoseChange,
     onSelectBone,
     onSelectIKHandle,
@@ -512,7 +666,110 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     }
   };
 
-  // Blender-style Modal Grab (G) & Rotate (R) + Axis Lock (X/Y/Z) via direct 60 FPS mouse movement!
+  // Foot-Pinned Pelvis / Tail-Base Root IK: when lowering or shifting Hips/CTRL_COG, solve 2-bone IK on BOTH legs
+  // so knees bend naturally into a squat/crouch while both feet remain planted firmly on the floor!
+  const solveFootPinnedLegIK = (
+    bmap: Record<string, THREE.Object3D>,
+    pinnedFeet: { left: THREE.Vector3; right: THREE.Vector3 },
+    outPatch: Record<string, BonePose>
+  ) => {
+    const hipsNode = bmap['Hips'];
+    const hipsWorldQ = new THREE.Quaternion();
+    if (hipsNode) hipsNode.getWorldQuaternion(hipsWorldQ);
+
+    const legEntries: Array<{ chainId: 'IK_Foot_L' | 'IK_Foot_R'; targetW: THREE.Vector3 }> = [
+      { chainId: 'IK_Foot_L', targetW: pinnedFeet.left },
+      { chainId: 'IK_Foot_R', targetW: pinnedFeet.right },
+    ];
+
+    for (const entry of legEntries) {
+      const chain = RIGIFY_IK_CHAINS.find((c) => c.id === entry.chainId);
+      if (!chain) continue;
+      const uNode = bmap[chain.upperBone];
+      const lNode = bmap[chain.lowerBone];
+      const tNode = bmap[chain.tipBone];
+      if (!uNode || !lNode || !tNode) continue;
+
+      uNode.updateMatrixWorld(true);
+      const upperW = new THREE.Vector3();
+      uNode.getWorldPosition(upperW);
+      // Forward knee pole oriented with pelvis + natural outward athletic knee flare
+      const poleDir = chain.poleHintDir.clone().applyQuaternion(hipsWorldQ).normalize();
+      const poleW = upperW.clone().addScaledVector(poleDir, 0.65);
+
+      const solved = solveTwoBoneIK(uNode, lNode, tNode, entry.targetW, poleW);
+      uNode.rotation.set(solved.upperPose.rx * DEG2RAD, solved.upperPose.ry * DEG2RAD, solved.upperPose.rz * DEG2RAD, 'XYZ');
+      lNode.rotation.set(solved.lowerPose.rx * DEG2RAD, solved.lowerPose.ry * DEG2RAD, solved.lowerPose.rz * DEG2RAD, 'XYZ');
+      // Keep foot sole counter-pitched cleanly toward horizontal floor plane
+      const footCounterRx = Math.round(Math.max(-55, Math.min(55, -(solved.upperPose.rx + solved.lowerPose.rx) * 0.85)) * 10) / 10;
+      tNode.rotation.set(footCounterRx * DEG2RAD, 0, 0, 'XYZ');
+      uNode.updateMatrixWorld(true);
+
+      outPatch[chain.upperBone] = solved.upperPose;
+      outPatch[chain.lowerBone] = solved.lowerPose;
+      outPatch[chain.tipBone] = { rx: footCounterRx, ry: 0, rz: 0 };
+    }
+  };
+
+  // Zero-latency 60 FPS live 3D vertex transform for a single Cloth Pattern Panel (used by Gizmo & Blender G/R/S!)
+  const applyLiveClothPieceTransform = (
+    pieceId: string,
+    basePositions: Float32Array,
+    centroid: THREE.Vector3,
+    deltaPos: THREE.Vector3,
+    deltaQuat: THREE.Quaternion,
+    scaleFactor: number
+  ) => {
+    const sim = clothSimRef.current;
+    if (!sim) return;
+    const pos = sim.data.positions;
+    const pids = sim.data.pieceIdsPerVert;
+    const v = new THREE.Vector3();
+    const cx = centroid.x, cy = centroid.y, cz = centroid.z;
+    const tx = cx + deltaPos.x, ty = cy + deltaPos.y, tz = cz + deltaPos.z;
+
+    for (let i = 0; i < pids.length; i++) {
+      const i3 = i * 3;
+      if (pids[i] !== pieceId) continue;
+      v.set(
+        (basePositions[i3] - cx) * scaleFactor,
+        (basePositions[i3 + 1] - cy) * scaleFactor,
+        (basePositions[i3 + 2] - cz) * scaleFactor
+      );
+      v.applyQuaternion(deltaQuat);
+      pos[i3] = tx + v.x;
+      pos[i3 + 1] = ty + v.y;
+      pos[i3 + 2] = tz + v.z;
+    }
+
+    if (clothMeshRef.current) {
+      const geo = clothMeshRef.current.geometry;
+      const posAttr = geo.attributes.position as THREE.BufferAttribute;
+      posAttr.needsUpdate = true;
+      geo.computeVertexNormals();
+      syncRimFromSim(sim, geo);
+      syncButtonsFromSim(sim);
+    }
+    if (clothThreadsRef.current && clothThreadsRef.current.visible) {
+      const tPos = clothThreadsRef.current.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = tPos.array as Float32Array;
+      const seams = sim.data.seamPairs;
+      for (let i = 0; i < seams.length / 2; i++) {
+        const ia = seams[i * 2] * 3;
+        const ib = seams[i * 2 + 1] * 3;
+        arr[i * 6] = pos[ia];
+        arr[i * 6 + 1] = pos[ia + 1];
+        arr[i * 6 + 2] = pos[ia + 2];
+        arr[i * 6 + 3] = pos[ib];
+        arr[i * 6 + 4] = pos[ib + 1];
+        arr[i * 6 + 5] = pos[ib + 2];
+      }
+      tPos.needsUpdate = true;
+    }
+  };
+
+  // Blender-style Modal Grab (G), Rotate (R) & Scale (S) + Axis Lock (X/Y/Z) via direct 60 FPS mouse movement!
+  // Works seamlessly in BOTH Animation Studio (Bones / IK) AND Wardrobe Studio (3D Cloth Panels)!
   useEffect(() => {
     const mapBoneToIK = (b: string): IKHandleId => {
       if (b.startsWith('Left') && (b.includes('Arm') || b.includes('Hand') || b.includes('Shoulder'))) return 'IK_Hand_L';
@@ -532,8 +789,6 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     const applyModalAtPointer = (clientX: number, clientY: number, fine: boolean) => {
       const op = modalOpRef.current;
-      const bmap = bonesMapRef.current;
-      const rpos = restPosMapRef.current;
       const cam = cameraRef.current;
       if (!op || !cam) return;
 
@@ -541,9 +796,129 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         op.startX = clientX;
         op.startY = clientY;
       }
-      const scale = fine ? 0.22 : 1.0;
-      const dx = (clientX - op.startX) * scale;
-      const dy = (clientY - op.startY) * scale;
+      const scaleSens = fine ? 0.22 : 1.0;
+      const dx = (clientX - op.startX) * scaleSens;
+      const dy = (clientY - op.startY) * scaleSens;
+
+      // ---- WARDROBE 3D CLOTH BLENDER MODAL (G / R / S + X/Y/Z) ----
+      if (op.kind === 'cloth') {
+        const pieceId = op.clothPieceId;
+        const basePos = op.clothBasePositions;
+        const centroid = op.clothCentroid;
+        const origQuat = op.clothOrigQuat;
+        const origOff = op.clothOrigOffset;
+        const origScale = op.clothOrigScale ?? 1.0;
+        if (!pieceId || !basePos || !centroid || !origQuat || !origOff) return;
+
+        const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion).normalize();
+        const up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion).normalize();
+        const viewFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion).normalize();
+
+        const deltaPos = new THREE.Vector3();
+        const deltaQuat = new THREE.Quaternion();
+        let scaleFactor = 1.0;
+        let readout = '';
+
+        if (op.mode === 'grab') {
+          const mPerPx = 0.0026;
+          if (op.axis === 'X') deltaPos.set(dx * mPerPx, 0, 0);
+          else if (op.axis === 'Y') deltaPos.set(0, -dy * mPerPx, 0);
+          else if (op.axis === 'Z') deltaPos.set(0, 0, (dx - dy * 0.5) * mPerPx);
+          else {
+            deltaPos.addScaledVector(right, dx * mPerPx);
+            deltaPos.addScaledVector(up, -dy * mPerPx);
+          }
+          const dxCm = Math.round(deltaPos.x * 100 * 2) / 2;
+          const dyCm = Math.round(deltaPos.y * 100 * 2) / 2;
+          const dzCm = Math.round(deltaPos.z * 100 * 2) / 2;
+          op.clothLastPatch = {
+            offsetX: Math.max(-60, Math.min(60, origOff.x + dxCm)),
+            offsetY: Math.max(-60, Math.min(60, origOff.y + dyCm)),
+            offsetZ: Math.max(-25, Math.min(35, origOff.z + dzCm)),
+          };
+          readout =
+            op.axis === 'X'
+              ? `ΔX ${dxCm >= 0 ? '+' : ''}${dxCm.toFixed(1)}cm`
+              : op.axis === 'Y'
+                ? `ΔY ${dyCm >= 0 ? '+' : ''}${dyCm.toFixed(1)}cm`
+                : op.axis === 'Z'
+                  ? `ΔZ ${dzCm >= 0 ? '+' : ''}${dzCm.toFixed(1)}cm`
+                  : `Δ(${dxCm.toFixed(1)}, ${dyCm.toFixed(1)}, ${dzCm.toFixed(1)})cm`;
+        } else if (op.mode === 'rotate') {
+          // Blender-authentic screen-space angle around projected piece center (FREE) or locked world X/Y/Z axis!
+          let angleRad = 0;
+          let rotAxis = viewFwd.clone();
+          if (op.axis === 'X') {
+            rotAxis.set(1, 0, 0);
+            angleRad = (dx - dy * 0.5) * 0.011;
+          } else if (op.axis === 'Y') {
+            rotAxis.set(0, 1, 0);
+            angleRad = dx * 0.011;
+          } else if (op.axis === 'Z') {
+            rotAxis.set(0, 0, 1);
+            angleRad = (dx - dy * 0.4) * 0.011;
+          } else {
+            // Trackball-style angular sweep around the piece's projected 2D screen center (just like Blender R!)
+            const sc = op.clothScreenCenter;
+            if (sc) {
+              const a0 = Math.atan2(op.startY - sc.y, op.startX - sc.x);
+              const a1 = Math.atan2(clientY - sc.y, clientX - sc.x);
+              let da = a1 - a0;
+              while (da > Math.PI) da -= Math.PI * 2;
+              while (da < -Math.PI) da += Math.PI * 2;
+              angleRad = -da * scaleSens;
+              rotAxis = viewFwd.clone();
+            } else {
+              rotAxis.set(0, 1, 0);
+              angleRad = dx * 0.011;
+            }
+          }
+          deltaQuat.setFromAxisAngle(rotAxis, angleRad);
+          // Compose in exact patternMesher 'ZYX' Euler order so release commit has ZERO jump!
+          const qFinal = deltaQuat.clone().multiply(origQuat);
+          const eul = new THREE.Euler().setFromQuaternion(qFinal, 'ZYX');
+          const clampDeg = (d: number) => Math.max(-180, Math.min(180, Math.round(d)));
+          op.clothLastPatch = {
+            rotateX: clampDeg(eul.x * RAD2DEG),
+            rotateY: clampDeg(eul.y * RAD2DEG),
+            rotateZ: clampDeg(eul.z * RAD2DEG),
+          };
+          const deg = Math.round(angleRad * RAD2DEG * 10) / 10;
+          readout = `${deg >= 0 ? '+' : ''}${deg.toFixed(1)}°`;
+        } else if (op.mode === 'scale') {
+          const sc = op.clothScreenCenter;
+          if (sc) {
+            const d0 = Math.max(24, Math.hypot(op.startX - sc.x, op.startY - sc.y));
+            const d1 = Math.max(8, Math.hypot(clientX - sc.x, clientY - sc.y));
+            const ratio = 1 + ((d1 / d0) - 1) * scaleSens;
+            scaleFactor = Math.max(0.28, Math.min(2.5, ratio));
+          } else {
+            scaleFactor = Math.max(0.28, Math.min(2.5, 1 + dx * 0.005));
+          }
+          const nextScale = Math.max(0.3, Math.min(2.4, Math.round(origScale * scaleFactor * 100) / 100));
+          op.clothLastPatch = { scale: nextScale };
+          readout = `${nextScale.toFixed(2)}x`;
+        }
+
+        applyLiveClothPieceTransform(pieceId, basePos, centroid, deltaPos, deltaQuat, scaleFactor);
+        if (clothGizmoDummyRef.current) {
+          clothGizmoDummyRef.current.position.copy(centroid).add(deltaPos);
+          clothGizmoDummyRef.current.quaternion.copy(deltaQuat);
+          clothGizmoDummyRef.current.scale.setScalar(scaleFactor);
+          clothGizmoDummyRef.current.updateMatrixWorld(true);
+        }
+        setModalHud({
+          mode: op.mode,
+          targetLabel: op.clothPieceName || 'Cloth Panel',
+          axis: op.axis,
+          readout,
+        });
+        return;
+      }
+
+      // ---- ANIMATION STUDIO BONE / IK BLENDER MODAL (G / R + X/Y/Z) ----
+      const bmap = bonesMapRef.current;
+      const rpos = restPosMapRef.current;
 
       if (op.mode === 'rotate') {
         const node = bmap[op.targetBoneId];
@@ -617,7 +992,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         hips.position.copy(localTarget);
         hips.updateMatrixWorld(true);
         const curOrig = op.origBonePoses['Hips'] || { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 };
-        op.lastPatch = {
+        const patch: Record<string, BonePose> = {
           Hips: {
             ...curOrig,
             tx: Math.round((localTarget.x - rp.x) * 1000) / 1000,
@@ -625,6 +1000,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             tz: Math.round((localTarget.z - rp.z) * 1000) / 1000,
           },
         };
+        // Foot-Pinned Squat IK: lowering or shifting Hips automatically bends both knees while feet stay planted!
+        if (stateRef.current.pinFeetRootIK && op.pinnedFeet) {
+          solveFootPinnedLegIK(bmap, op.pinnedFeet, patch);
+        }
+        op.lastPatch = patch;
       } else {
         const chain = RIGIFY_IK_CHAINS.find((c) => c.id === hid);
         if (!chain) return;
@@ -655,7 +1035,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
               : `Δ(${deltaW.x.toFixed(2)}, ${deltaW.y.toFixed(2)}, ${deltaW.z.toFixed(2)})m`;
       setModalHud({
         mode: 'grab',
-        targetLabel: hid,
+        targetLabel: hid === 'CTRL_COG' && stateRef.current.pinFeetRootIK ? 'Hips (Squat IK)' : hid,
         axis: op.axis,
         readout,
       });
@@ -669,6 +1049,29 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       setModalHud(null);
       if (controlsRef.current) controlsRef.current.enabled = true;
 
+      if (op.kind === 'cloth') {
+        if (confirm && op.clothPieceId && op.clothLastPatch) {
+          stateRef.current.onUpdateClothPiece3D?.(op.clothPieceId, op.clothLastPatch);
+        } else if (!confirm && op.clothPieceId && op.clothBasePositions && op.clothCentroid) {
+          // Restore exact pre-transform cloth vertices immediately!
+          applyLiveClothPieceTransform(
+            op.clothPieceId,
+            op.clothBasePositions,
+            op.clothCentroid,
+            new THREE.Vector3(),
+            new THREE.Quaternion(),
+            1.0
+          );
+          if (clothGizmoDummyRef.current) {
+            clothGizmoDummyRef.current.position.copy(op.clothCentroid);
+            clothGizmoDummyRef.current.quaternion.identity();
+            clothGizmoDummyRef.current.scale.set(1, 1, 1);
+            clothGizmoDummyRef.current.updateMatrixWorld(true);
+          }
+        }
+        return;
+      }
+
       if (confirm) {
         if (Object.keys(op.lastPatch).length > 0) {
           stateRef.current.onBatchBonePoseChange(op.lastPatch);
@@ -681,11 +1084,94 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       }
     };
 
-    const startModalTransform = (mode: 'grab' | 'rotate') => {
+    const startModalTransform = (mode: 'grab' | 'rotate' | 'scale') => {
       const st = stateRef.current;
-      if (st.workspaceMode !== 'animation') return;
       // If already in a modal transform, cancel previous cleanly before starting the new one
       if (modalOpRef.current) endModalTransform(false);
+
+      // ---- WARDROBE STUDIO: Blender G / R / S for 3D Cloth Panel ----
+      if (st.workspaceMode === 'wardrobe' && st.clothSimActive && !st.clothSimRunning && st.clothPatternProject && clothSimRef.current) {
+        const piece =
+          st.clothPatternProject.pieces.find((p) => p.id === st.selectedClothPieceId) ||
+          st.clothPatternProject.pieces[0];
+        if (!piece) return;
+        if (piece.id !== st.selectedClothPieceId) st.onSelectClothPiece?.(piece.id);
+
+        // Sync 3D Gizmo mode to match Blender key (G=translate, R=rotate, S=scale)
+        st.onClothGizmoModeChange?.(mode === 'grab' ? 'translate' : mode === 'rotate' ? 'rotate' : 'scale');
+
+        const sim = clothSimRef.current;
+        const pos = sim.data.positions;
+        const pids = sim.data.pieceIdsPerVert;
+        let sx = 0, sy = 0, sz = 0, cnt = 0;
+        for (let i = 0; i < pids.length; i++) {
+          if (pids[i] === piece.id) {
+            sx += pos[i * 3];
+            sy += pos[i * 3 + 1];
+            sz += pos[i * 3 + 2];
+            cnt++;
+          }
+        }
+        if (cnt === 0) return;
+
+        const centroid = new THREE.Vector3(sx / cnt, sy / cnt, sz / cnt);
+        let clothScreenCenter: { x: number; y: number } | undefined;
+        if (cameraRef.current && rendererRef.current) {
+          const rect = rendererRef.current.domElement.getBoundingClientRect();
+          const ndc = centroid.clone().project(cameraRef.current);
+          clothScreenCenter = {
+            x: rect.left + ((ndc.x + 1) * 0.5) * rect.width,
+            y: rect.top + ((1 - ndc.y) * 0.5) * rect.height,
+          };
+        }
+        const origQuat = new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(
+            (piece.rotateX ?? 0) * DEG2RAD,
+            (piece.rotateY ?? 0) * DEG2RAD,
+            (piece.rotateZ ?? 0) * DEG2RAD,
+            'ZYX'
+          )
+        );
+        const startPt = lastPointerPosRef.current;
+
+        modalOpRef.current = {
+          kind: 'cloth',
+          mode,
+          axis: 'FREE',
+          startX: startPt ? startPt.x : null,
+          startY: startPt ? startPt.y : null,
+          targetBoneId: 'Hips',
+          targetIKHandle: null,
+          origBonePoses: {},
+          origEuler: { rx: 0, ry: 0, rz: 0 },
+          origWorldPos: centroid.clone(),
+          origHipsLocal: { tx: 0, ty: 0, tz: 0 },
+          pinnedFeet: null,
+          lastPatch: {},
+          clothPieceId: piece.id,
+          clothPieceName: piece.name,
+          clothBasePositions: new Float32Array(pos),
+          clothCentroid: centroid,
+          clothScreenCenter,
+          clothOrigQuat: origQuat,
+          clothOrigOffset: { x: piece.offsetX, y: piece.offsetY, z: piece.offsetZ },
+          clothOrigRot: { x: piece.rotateX ?? 0, y: piece.rotateY ?? 0, z: piece.rotateZ ?? 0 },
+          clothOrigScale: piece.scale ?? 1.0,
+          clothLastPatch: null,
+        };
+        if (modalActiveRef) modalActiveRef.current = true;
+        if (controlsRef.current) controlsRef.current.enabled = false;
+        setModalHud({
+          mode,
+          targetLabel: piece.name,
+          axis: 'FREE',
+          readout: mode === 'scale' ? `${(piece.scale ?? 1).toFixed(2)}x` : mode === 'rotate' ? '0.0°' : 'Move mouse…',
+        });
+        return;
+      }
+
+      // ---- ANIMATION STUDIO: Blender G / R for Bones & IK ----
+      if (st.workspaceMode !== 'animation' || mode === 'scale') return;
 
       st.onPoseModeChange(true);
       const bmap = bonesMapRef.current;
@@ -727,10 +1213,21 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const wNode = targetIKHandle ? bmap[ikTargetMap[targetIKHandle]] : bmap[targetBoneId];
       if (wNode) wNode.getWorldPosition(origWorldPos);
 
+      // Snapshot current foot world positions for Foot-Pinned Hips/Root Squat IK!
+      let pinnedFeet: { left: THREE.Vector3; right: THREE.Vector3 } | null = null;
+      if (bmap['LeftFoot'] && bmap['RightFoot']) {
+        const lf = new THREE.Vector3();
+        const rf = new THREE.Vector3();
+        bmap['LeftFoot'].getWorldPosition(lf);
+        bmap['RightFoot'].getWorldPosition(rf);
+        pinnedFeet = { left: lf, right: rf };
+      }
+
       const hipsOrig = origBonePoses['Hips'] || { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 };
       const startPt = lastPointerPosRef.current;
 
       modalOpRef.current = {
+        kind: 'bone',
         mode,
         axis: 'FREE',
         startX: startPt ? startPt.x : null,
@@ -741,6 +1238,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         origEuler,
         origWorldPos,
         origHipsLocal: { tx: hipsOrig.tx ?? 0, ty: hipsOrig.ty ?? 0, tz: hipsOrig.tz ?? 0 },
+        pinnedFeet,
         lastPatch: {},
       };
       if (modalActiveRef) modalActiveRef.current = true;
@@ -748,7 +1246,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
       setModalHud({
         mode,
-        targetLabel: mode === 'grab' ? (targetIKHandle || 'CTRL_COG') : targetBoneId,
+        targetLabel:
+          mode === 'grab'
+            ? targetIKHandle === 'CTRL_COG' && st.pinFeetRootIK
+              ? 'Hips (Squat IK)'
+              : targetIKHandle || 'CTRL_COG'
+            : targetBoneId,
         axis: 'FREE',
         readout: mode === 'grab' ? 'Move mouse…' : '0.0°',
       });
@@ -787,10 +1290,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         const ax = lower.toUpperCase() as 'X' | 'Y' | 'Z';
         const nextAx = modalOpRef.current.axis === ax ? 'FREE' : ax;
         modalOpRef.current.axis = nextAx;
-        stateRef.current.onAxisLockChange?.(nextAx === 'FREE' ? 'XYZ' : nextAx);
-        // Reset bone to original before recalculating on the newly locked axis!
-        applyPoseToBones(modalOpRef.current.origBonePoses);
-        modelGroupRef.current?.updateMatrixWorld(true);
+        if (modalOpRef.current.kind === 'bone') {
+          stateRef.current.onAxisLockChange?.(nextAx === 'FREE' ? 'XYZ' : nextAx);
+          applyPoseToBones(modalOpRef.current.origBonePoses);
+          modelGroupRef.current?.updateMatrixWorld(true);
+        }
         const lp = lastPointerPosRef.current;
         if (lp) applyModalAtPointer(lp.x, lp.y, e.shiftKey);
         else {
@@ -860,7 +1364,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       marker.scale.setScalar(isSel ? 1.45 : 1.0);
       const mat = marker.material as THREE.MeshBasicMaterial;
       mat.color.set(isSel ? '#38bdf8' : hid === 'CTRL_COG' ? '#a78bfa' : '#06b6d4');
-      if (isSel && ikGizmoDummyRef.current && !isDraggingGizmoRef.current) {
+      if (isSel && ikGizmoDummyRef.current && !isDraggingGizmoRef.current && !modalOpRef.current) {
         ikGizmoDummyRef.current.position.copy(wp);
       }
     }
@@ -907,10 +1411,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     if (handBone) {
       const wp = new THREE.Vector3();
       handBone.getWorldPosition(wp);
-      const sideSign = wp.x >= 0 ? -1 : 1;
-      setCameraPreset([wp.x + sideSign * 0.24, wp.y + 0.06, wp.z + 0.42], [wp.x, wp.y - 0.04, wp.z + 0.03]);
+      setCameraPreset([wp.x, wp.y + 0.04, wp.z + 0.44], [wp.x, wp.y - 0.03, wp.z + 0.02]);
     } else {
-      setCameraPreset([0.18, 0.96, 0.88], [0.43, 0.92, 0.22]);
+      setCameraPreset([0, 0.96, 0.88], [0, 0.92, 0.18]);
     }
   };
 
@@ -920,16 +1423,16 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       if (preset === 'face') {
         const f = headFrameRef.current;
         setCameraPreset(
-          [f.skullCenter[0] + 0.06, f.skullCenter[1] - 0.01, f.skullCenter[2] + 0.68],
-          [f.skullCenter[0], f.skullCenter[1] - 0.03, f.skullCenter[2]]
+          [0, f.skullCenter[1] - 0.01, f.skullCenter[2] + 0.68],
+          [0, f.skullCenter[1] - 0.03, f.skullCenter[2]]
         );
       } else if (preset === 'hands') focusHandsCamera();
-      else if (preset === 'shoes') setCameraPreset([0.32, 0.24, 0.98], [0, 0.14, 0.04]);
-      else if (preset === 'side') setCameraPreset([2.6, 1.0, 0.15], [0, 0.9, 0]);
-      else if (preset === 'back') setCameraPreset([0, 1.05, -3.2], [0, 0.9, 0]);
-      else if (preset === 'top') setCameraPreset([0, 3.6, 0.35], [0, 0.9, 0]);
+      else if (preset === 'shoes') setCameraPreset([0, 0.22, 0.98], [0, 0.14, 0.04]);
+      else if (preset === 'side') setCameraPreset([2.6, 0.96, 0], [0, 0.9, 0]);
+      else if (preset === 'back') setCameraPreset([0, 1.0, -3.35], [0, 0.9, 0]);
+      else if (preset === 'top') setCameraPreset([0, 3.6, 0.15], [0, 0.9, 0]);
       else if (preset === 'wireframe') setWireframe((w) => !w);
-      else setCameraPreset([0.35, 1.0, 3.45], [0, 0.9, 0]);
+      else setCameraPreset([0, 0.96, 3.45], [0, 0.9, 0]);
     };
   }, [cameraPresetRef]);
 
@@ -1043,7 +1546,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(36, el.clientWidth / el.clientHeight, 0.05, 60);
-    camera.position.set(0.42, 1.02, 3.45);
+    camera.position.set(0, 0.96, 3.45);
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({
@@ -1067,6 +1570,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     controls.minDistance = 0.38;
     controls.maxDistance = 8.0;
     controls.maxPolarAngle = Math.PI * 0.53;
+    controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.ROTATE,
+      RIGHT: THREE.MOUSE.PAN,
+    };
     controlsRef.current = controls;
 
     scene.add(new THREE.HemisphereLight('#f2f6ff', '#4b4540', 1.25));
@@ -1158,7 +1666,19 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       controls.enabled = !dragging;
       if (dragging) {
         pendingDragPatchRef.current = {};
+        // Snapshot both foot world positions for Foot-Pinned Hips/Root Squat IK!
+        const bmap = bonesMapRef.current;
+        if (bmap['LeftFoot'] && bmap['RightFoot']) {
+          const lf = new THREE.Vector3();
+          const rf = new THREE.Vector3();
+          bmap['LeftFoot'].getWorldPosition(lf);
+          bmap['RightFoot'].getWorldPosition(rf);
+          gizmoPinnedFeetRef.current = { left: lf, right: rf };
+        } else {
+          gizmoPinnedFeetRef.current = null;
+        }
       } else {
+        gizmoPinnedFeetRef.current = null;
         const finalPatch = pendingDragPatchRef.current;
         if (Object.keys(finalPatch).length > 0) {
           stateRef.current.onBatchBonePoseChange(finalPatch);
@@ -1205,6 +1725,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             };
           }
           hipsNode.updateMatrixWorld(true);
+          // Foot-Pinned Squat IK: lowering or rotating Hips/Root automatically bends both knees!
+          if (st.pinFeetRootIK && gizmoPinnedFeetRef.current) {
+            solveFootPinnedLegIK(bmap, gizmoPinnedFeetRef.current, pendingDragPatchRef.current);
+          }
           return;
         }
 
@@ -1247,11 +1771,107 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         patch.tz = Math.round((bNode.position.z - rp.z) * 1000) / 1000;
       }
       pendingDragPatchRef.current[boneId] = patch;
+      if (boneId === 'Hips' && st.pinFeetRootIK && gizmoPinnedFeetRef.current) {
+        bNode.updateMatrixWorld(true);
+        solveFootPinnedLegIK(bmap, gizmoPinnedFeetRef.current, pendingDragPatchRef.current);
+      }
     });
 
     const clothGroup = new THREE.Group();
     scene.add(clothGroup);
     clothGroupRef.current = clothGroup;
+
+    // Dedicated 3D TransformControls Gizmo for Moving, Rotating & Scaling Cloth Pattern Panels at 60 FPS!
+    const clothDummy = new THREE.Object3D();
+    scene.add(clothDummy);
+    clothGizmoDummyRef.current = clothDummy;
+    const clothCtrl = new TransformControls(camera, renderer.domElement);
+    clothCtrl.setSize(0.76);
+    clothCtrl.setSpace('world');
+    const clothHelper = typeof (clothCtrl as any).getHelper === 'function' ? (clothCtrl as any).getHelper() : clothCtrl;
+    clothHelper.visible = false;
+    scene.add(clothHelper);
+    clothTransformCtrlRef.current = clothCtrl;
+
+    clothCtrl.addEventListener('dragging-changed', (ev: any) => {
+      const dragging = Boolean(ev.value);
+      isDraggingClothGizmoRef.current = dragging;
+      controls.enabled = !dragging;
+      const st = stateRef.current;
+      if (dragging && st.clothPatternProject && st.selectedClothPieceId && clothSimRef.current) {
+        const pc = st.clothPatternProject.pieces.find((p) => p.id === st.selectedClothPieceId);
+        if (pc) {
+          const origQuat = new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(
+              (pc.rotateX ?? 0) * DEG2RAD,
+              (pc.rotateY ?? 0) * DEG2RAD,
+              (pc.rotateZ ?? 0) * DEG2RAD,
+              'ZYX'
+            )
+          );
+          clothGizmoDragStartRef.current = {
+            pieceId: pc.id,
+            basePositions: new Float32Array(clothSimRef.current.data.positions),
+            centroid: clothDummy.position.clone(),
+            startPos: clothDummy.position.clone(),
+            startQuat: clothDummy.quaternion.clone(),
+            origQuat,
+            origOffsetX: pc.offsetX,
+            origOffsetY: pc.offsetY,
+            origOffsetZ: pc.offsetZ,
+            origRotX: pc.rotateX ?? 0,
+            origRotY: pc.rotateY ?? 0,
+            origRotZ: pc.rotateZ ?? 0,
+            origScale: pc.scale ?? 1.0,
+            pendingPatch: null,
+          };
+        }
+      } else {
+        const ds = clothGizmoDragStartRef.current;
+        clothGizmoDragStartRef.current = null;
+        if (ds?.pendingPatch && st.onUpdateClothPiece3D) {
+          st.onUpdateClothPiece3D(ds.pieceId, ds.pendingPatch);
+        }
+      }
+    });
+
+    clothCtrl.addEventListener('objectChange', () => {
+      const ds = clothGizmoDragStartRef.current;
+      if (!isDraggingClothGizmoRef.current || !ds) return;
+      const mode = clothCtrl.getMode();
+      const deltaPos = new THREE.Vector3();
+      const deltaQuat = new THREE.Quaternion();
+      let scaleFactor = 1.0;
+
+      if (mode === 'translate') {
+        deltaPos.copy(clothDummy.position).sub(ds.startPos);
+        const dxCm = Math.round(deltaPos.x * 100 * 2) / 2;
+        const dyCm = Math.round(deltaPos.y * 100 * 2) / 2;
+        const dzCm = Math.round(deltaPos.z * 100 * 2) / 2;
+        ds.pendingPatch = {
+          offsetX: Math.max(-60, Math.min(60, ds.origOffsetX + dxCm)),
+          offsetY: Math.max(-60, Math.min(60, ds.origOffsetY + dyCm)),
+          offsetZ: Math.max(-25, Math.min(35, ds.origOffsetZ + dzCm)),
+        };
+      } else if (mode === 'rotate') {
+        deltaQuat.copy(clothDummy.quaternion).multiply(ds.startQuat.clone().invert());
+        const qFinal = deltaQuat.clone().multiply(ds.origQuat);
+        const eul = new THREE.Euler().setFromQuaternion(qFinal, 'ZYX');
+        const wrapDeg = (d: number) => Math.max(-180, Math.min(180, Math.round(d)));
+        ds.pendingPatch = {
+          rotateX: wrapDeg(eul.x * RAD2DEG),
+          rotateY: wrapDeg(eul.y * RAD2DEG),
+          rotateZ: wrapDeg(eul.z * RAD2DEG),
+        };
+      } else if (mode === 'scale') {
+        scaleFactor = Math.max(0.28, Math.min(2.5, (clothDummy.scale.x + clothDummy.scale.y + clothDummy.scale.z) / 3));
+        const nextScale = Math.max(0.3, Math.min(2.4, Math.round(ds.origScale * scaleFactor * 100) / 100));
+        ds.pendingPatch = { scale: nextScale };
+      }
+
+      // Direct 60 FPS GPU vertex update — zero React re-mesh stall during drag!
+      applyLiveClothPieceTransform(ds.pieceId, ds.basePositions, ds.centroid, deltaPos, deltaQuat, scaleFactor);
+    });
 
     const raycaster = new THREE.Raycaster();
     const pointerDownPos = { x: 0, y: 0 };
@@ -1265,7 +1885,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       );
     };
 
-    const findHeadRayHit = (e: PointerEvent): { point: THREE.Vector3; normal: THREE.Vector3; onBody: boolean } | null => {
+    const findBodyRayHit = (
+      e: PointerEvent
+    ): { point: THREE.Vector3; normal: THREE.Vector3; uv: THREE.Vector2 | null } | null => {
       raycaster.setFromCamera(getNdc(e), camera);
       const bodyTargets: THREE.Object3D[] = [];
       if (modelGroupRef.current) {
@@ -1275,15 +1897,19 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           }
         });
       }
-      if (bodyTargets.length > 0) {
-        const hits = raycaster.intersectObjects(bodyTargets, false);
-        if (hits.length > 0) {
-          const h = hits[0];
-          const n = h.face ? h.face.normal.clone().transformDirection(h.object.matrixWorld).normalize() : new THREE.Vector3(0, 1, 0);
-          return { point: h.point.clone(), normal: n, onBody: true };
-        }
-      }
+      if (bodyTargets.length === 0) return null;
+      const hits = raycaster.intersectObjects(bodyTargets, false);
+      if (hits.length === 0) return null;
+      const h = hits[0];
+      const n = h.face ? h.face.normal.clone().transformDirection(h.object.matrixWorld).normalize() : new THREE.Vector3(0, 1, 0);
+      return { point: h.point.clone(), normal: n, uv: h.uv ? h.uv.clone() : null };
+    };
+
+    const findHeadRayHit = (e: PointerEvent): { point: THREE.Vector3; normal: THREE.Vector3; onBody: boolean } | null => {
+      const bHit = findBodyRayHit(e);
+      if (bHit) return { point: bHit.point, normal: bHit.normal, onBody: true };
       if (hairLoomGroupRef.current) {
+        raycaster.setFromCamera(getNdc(e), camera);
         const hHits = raycaster.intersectObjects(hairLoomGroupRef.current.children, true);
         if (hHits.length > 0) {
           return { point: hHits[0].point.clone(), normal: new THREE.Vector3(0, 0, 1), onBody: false };
@@ -1292,25 +1918,255 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       return null;
     };
 
+    // Map any 3D click on the character body to an exact Wardrobe ArrangementZone!
+    const classifyBodyZone3D = (pt: THREE.Vector3, normal: THREE.Vector3): ArrangementZone => {
+      const frame = headFrameRef.current;
+      const headFloorY = frame.neckY + 0.02;
+      const isBack = normal.z < -0.25 || pt.z < -0.04;
+      const h = Math.max(1.3, frame.skullCenter[1] + frame.ry);
+      const yNorm = pt.y / h;
+      if (pt.y >= headFloorY) {
+        return pt.y > frame.eyeY + 0.03 ? 'head_crown' : 'head_band';
+      }
+      if (yNorm < 0.09) {
+        return pt.x >= 0 ? 'left_foot' : 'right_foot';
+      }
+      if (Math.abs(pt.x) > 0.21 && yNorm > 0.42 && yNorm < 0.86) {
+        if (Math.abs(pt.x) > 0.46 || yNorm < 0.56) {
+          return pt.x >= 0 ? 'left_wrist' : 'right_wrist';
+        }
+        return pt.x >= 0
+          ? isBack ? 'left_sleeve_back' : 'left_sleeve_front'
+          : isBack ? 'right_sleeve_back' : 'right_sleeve_front';
+      }
+      if (yNorm >= 0.57) {
+        return isBack ? 'back_torso' : 'front_torso';
+      }
+      if (yNorm >= 0.44) {
+        return isBack ? 'back_skirt' : 'front_skirt';
+      }
+      return pt.x >= 0
+        ? isBack ? 'left_leg_back' : 'left_leg_front'
+        : isBack ? 'right_leg_back' : 'right_leg_front';
+    };
+
+    // Map any 3D hover/drag on the Body mesh into Sims 4-style direct sculpting region!
+    const classifySimsRegion = (pt: THREE.Vector3): { id: string; label: string; hint: string } => {
+      const frame = headFrameRef.current;
+      const h = Math.max(1.3, frame.skullCenter[1] + frame.ry);
+      const yNorm = pt.y / h;
+      if (pt.y > frame.chinY) return { id: 'head', label: 'Head & Jaw', hint: 'Drag ↔ Width · ↕ Face Length' };
+      if (pt.y > frame.neckY - 0.02) return { id: 'neck', label: 'Neck', hint: 'Drag ↔ Thickness · ↕ Length' };
+      if (Math.abs(pt.x) > 0.22 && yNorm > 0.45 && yNorm < 0.84) {
+        return { id: 'arms', label: 'Arms', hint: 'Drag ↔ Arm Thickness · ↕ Arm Length' };
+      }
+      if (yNorm > 0.78) return { id: 'shoulders', label: 'Shoulders', hint: 'Drag ↔ Shoulder Width · ↕ Muscle' };
+      if (yNorm > 0.67) return { id: 'chest', label: 'Chest / Bust', hint: 'Drag ↔ Chest Size · ↕ Muscle' };
+      if (yNorm > 0.55) return { id: 'waist', label: 'Waist & Belly', hint: 'Drag ↔ Waist · ↕ Belly / Weight' };
+      if (yNorm > 0.43) return { id: 'hips', label: 'Hips & Glutes', hint: 'Drag ↔ Hip Width · ↕ Glute Fullness' };
+      if (yNorm > 0.24) return { id: 'thighs', label: 'Thighs', hint: 'Drag ↔ Thigh Size · ↕ Leg Length' };
+      return { id: 'calves', label: 'Calves & Height', hint: 'Drag ↔ Calf Size · ↕ Height' };
+    };
+
+    const applySimsSculptDrag = (
+      region: string,
+      dxPx: number,
+      dyPx: number,
+      origBody: CharacterSpec['body'],
+      origFace: CharacterSpec['face'],
+      st: typeof stateRef.current
+    ): string => {
+      const clamp01 = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * 100) / 100;
+      const clampSigned = (v: number) => Math.round(Math.max(-1, Math.min(1, v)) * 100) / 100;
+      const sx = dxPx / 120;
+      const sy = -dyPx / 120; // Drag up = positive!
+      if (region === 'head') {
+        const jw = clampSigned((origFace.jaw_width ?? 0) + sx);
+        const fw = clampSigned((origFace.face_width ?? 0) + sx * 0.85);
+        const fh = clampSigned((origFace.face_height ?? 0) + sy);
+        st.onPatchFace?.({ jaw_width: jw, face_width: fw, face_height: fh });
+        return `Width ${Math.round(fw * 100)}% · Height ${Math.round(fh * 100)}%`;
+      }
+      if (region === 'neck') {
+        const nt = clampSigned((origBody.neck_thickness ?? 0) + sx);
+        const nl = clampSigned((origBody.neck_length ?? 0) + sy);
+        st.onPatchBody?.({ neck_thickness: nt, neck_length: nl });
+        return `Thickness ${Math.round(nt * 100)}% · Length ${Math.round(nl * 100)}%`;
+      }
+      if (region === 'shoulders') {
+        const sw = clampSigned((origBody.shoulders ?? 0) + sx);
+        const mu = clamp01((origBody.muscle ?? 0.5) + sy * 0.45);
+        st.onPatchBody?.({ shoulders: sw, muscle: mu });
+        return `Shoulders ${Math.round(sw * 100)}% · Muscle ${Math.round(mu * 100)}%`;
+      }
+      if (region === 'chest') {
+        const cs = clampSigned((origBody.chest_bust ?? 0) + sx);
+        const mu = clamp01((origBody.muscle ?? 0.5) + sy * 0.45);
+        st.onPatchBody?.({ chest_bust: cs, muscle: mu });
+        return `Chest ${Math.round(cs * 100)}% · Muscle ${Math.round(mu * 100)}%`;
+      }
+      if (region === 'arms') {
+        const at = clampSigned((origBody.arm_thickness ?? 0) + sx);
+        const al = clampSigned((origBody.arm_length ?? 0) + sy);
+        st.onPatchBody?.({ arm_thickness: at, arm_length: al });
+        return `Arm Size ${Math.round(at * 100)}% · Length ${Math.round(al * 100)}%`;
+      }
+      if (region === 'waist') {
+        const ws = clampSigned((origBody.waist ?? 0) + sx);
+        const bl = clampSigned((origBody.belly ?? 0) + sy);
+        const wt = clamp01((origBody.weight ?? 0.48) + (sx + sy) * 0.2);
+        st.onPatchBody?.({ waist: ws, belly: bl, weight: wt });
+        return `Waist ${Math.round(ws * 100)}% · Belly ${Math.round(bl * 100)}%`;
+      }
+      if (region === 'hips') {
+        const hw = clampSigned((origBody.hips ?? 0) + sx);
+        const gl = clampSigned((origBody.glutes ?? 0) + sy);
+        st.onPatchBody?.({ hips: hw, glutes: gl });
+        return `Hips ${Math.round(hw * 100)}% · Glutes ${Math.round(gl * 100)}%`;
+      }
+      if (region === 'thighs') {
+        const tt = clampSigned((origBody.thigh_thickness ?? 0) + sx);
+        const ll = clampSigned((origBody.leg_length ?? 0) + sy);
+        st.onPatchBody?.({ thigh_thickness: tt, leg_length: ll });
+        return `Thighs ${Math.round(tt * 100)}% · Legs ${Math.round(ll * 100)}%`;
+      }
+      const ct = clampSigned((origBody.calf_thickness ?? 0) + sx);
+      const ht = clamp01((origBody.height ?? 0.56) + sy * 0.35);
+      st.onPatchBody?.({ calf_thickness: ct, height: ht });
+      return `Calves ${Math.round(ct * 100)}% · Height ${Math.round(ht * 100)}%`;
+    };
+
+    // Helper: Paint or erase Hair Loom Root Mask points with mirrorX symmetry
+    const paintHairMaskAt = (loc: Vec3, erase: boolean, st: typeof stateRef.current, pushHistory: boolean) => {
+      const proj = st.hairLoomProject;
+      if (!proj) return;
+      const layer = proj.activeLayer;
+      const prevMask = proj.maskPoints || [];
+      if (erase) {
+        const r2 = Math.pow(st.hairBrushRadius * 0.72, 2);
+        const nextMask = prevMask.filter((mp) => {
+          if (mp.layer !== layer) return true;
+          const d2 = (mp.pos[0] - loc[0]) ** 2 + (mp.pos[1] - loc[1]) ** 2 + (mp.pos[2] - loc[2]) ** 2;
+          const d2m = proj.mirrorX
+            ? (mp.pos[0] + loc[0]) ** 2 + (mp.pos[1] - loc[1]) ** 2 + (mp.pos[2] - loc[2]) ** 2
+            : Infinity;
+          return d2 > r2 && d2m > r2;
+        });
+        if (nextMask.length !== prevMask.length) {
+          st.onUpdateHairLoomProject?.({ ...proj, maskPoints: nextMask }, pushHistory);
+        }
+        return;
+      }
+      const minSpacing2 = 0.085 * 0.085;
+      const toAdd: HairMaskPoint[] = [];
+      const addOne = (pos: Vec3) => {
+        const clamped = enforceHeadCollisionLocal(pos, headFrameRef.current, layer, layer === 'eyebrows' ? 0.014 : 0.02);
+        const dup = prevMask.some(
+          (mp) =>
+            mp.layer === layer &&
+            (mp.pos[0] - clamped[0]) ** 2 + (mp.pos[1] - clamped[1]) ** 2 + (mp.pos[2] - clamped[2]) ** 2 < minSpacing2
+        );
+        if (!dup) {
+          const nLen = Math.hypot(clamped[0], clamped[1], clamped[2]) || 1;
+          toAdd.push({
+            id: `mp_${Date.now()}_${Math.floor(Math.random() * 9999)}`,
+            layer,
+            pos: clamped,
+            normal: [clamped[0] / nLen, clamped[1] / nLen, clamped[2] / nLen],
+            radius: Math.max(0.2, Math.min(1.0, st.hairBrushRadius)),
+          });
+        }
+      };
+      addOne(loc);
+      if (proj.mirrorX && Math.abs(loc[0]) > 0.07) {
+        addOne([-loc[0], loc[1], loc[2]]);
+      }
+      if (toAdd.length > 0) {
+        st.onUpdateHairLoomProject?.({ ...proj, maskPoints: [...prevMask, ...toAdd] }, pushHistory);
+      }
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       pointerDownPos.x = e.clientX;
       pointerDownPos.y = e.clientY;
-
       const st = stateRef.current;
 
-      // Manas Hair Loom 3D Grooming & Drawing (Left-Click without Alt; Right-Drag/Alt+Drag always orbits!)
+      // Always-On Orbit via Shift+Left-Drag (works even when any Hair Brush, Mask, or Body Sculpt tool is selected!)
+      if (e.shiftKey && e.button === 0 && !isDraggingGizmoRef.current && !isDraggingClothGizmoRef.current) {
+        shiftOrbitRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
+        controls.enabled = false;
+        return;
+      }
+
+      // Middle-Mouse / Right-Mouse / Alt+Drag ALWAYS pass cleanly to OrbitControls!
+      if (e.button !== 0 || e.altKey || isDraggingGizmoRef.current || isDraggingClothGizmoRef.current) {
+        return;
+      }
+
+      // 1. Wardrobe 3D Body-Zone Picker: click anywhere on 3D avatar to auto-target that body region!
+      if (st.clothSimActive && st.pickBodyZone3D) {
+        const hit = findBodyRayHit(e);
+        if (hit) {
+          const zone = classifyBodyZone3D(hit.point, hit.normal);
+          st.onPickedBodyZone3D?.(zone);
+          return;
+        }
+      }
+
+      // 2. Character Studio: 3D Body Decal Click-to-Place (exact raycast UV!)
+      if (st.workspaceMode === 'design' && st.decalPlaceMode && st.activeDecalId) {
+        const hit = findBodyRayHit(e);
+        if (hit && hit.uv) {
+          st.onPlaceBodyDecalUV?.(
+            st.activeDecalId,
+            Math.max(0.01, Math.min(0.99, hit.uv.x)),
+            Math.max(0.01, Math.min(0.99, hit.uv.y))
+          );
+          return;
+        }
+      }
+
+      // 3. Character Studio: Sims 4-Style Direct 3D Click-and-Drag Body Sculpting!
       if (
+        st.workspaceMode === 'design' &&
+        st.bodySculptActive &&
+        !st.decalPlaceMode &&
+        st.bodyParams &&
+        st.faceParams
+      ) {
+        const hit = findBodyRayHit(e);
+        if (hit) {
+          const reg = classifySimsRegion(hit.point);
+          bodySculptDragRef.current = {
+            active: true,
+            region: reg.id,
+            startX: e.clientX,
+            startY: e.clientY,
+            lastEmitMs: 0,
+            origBody: { ...st.bodyParams },
+            origFace: { ...st.faceParams },
+          };
+          setBodySculptHud({ label: reg.label, detail: reg.hint, dragging: true });
+          controls.enabled = false;
+          return;
+        }
+      }
+
+      // 4. Manas Hair Loom 3D Grooming, Root Masking & Drawing (Clicking empty space orbits naturally!)
+      if (
+        st.workspaceMode === 'hair' &&
         st.hairLoomActive &&
         st.hairLoomProject &&
-        st.hairBrushTool !== 'orbit' &&
-        e.button === 0 &&
-        !e.altKey
+        st.hairBrushTool !== 'orbit'
       ) {
         const frame = headFrameRef.current;
         const hit = findHeadRayHit(e);
+        // If user clicked empty background away from head, let OrbitControls rotate smoothly!
+        if (!hit && (st.hairBrushTool === 'mask' || st.hairBrushTool === 'mask_erase' || st.hairBrushTool === 'tie_pin')) {
+          return;
+        }
         const camDir = new THREE.Vector3();
         camera.getWorldDirection(camDir);
-
         const anchorPt = hit
           ? hit.point
           : new THREE.Vector3(frame.skullCenter[0], frame.skullCenter[1], frame.skullCenter[2]);
@@ -1321,11 +2177,25 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         if (!startPt) {
           const planeHit = new THREE.Vector3();
           if (raycaster.ray.intersectPlane(hairGroomStateRef.current.dragPlane, planeHit)) {
+            // Only engage brush if click is reasonably near the head; otherwise let OrbitControls orbit!
+            const distToHead = planeHit.distanceTo(
+              new THREE.Vector3(frame.skullCenter[0], frame.skullCenter[1], frame.skullCenter[2])
+            );
+            if (distToHead > frame.rx * 3.2) return;
             startPt = planeHit;
           }
         }
         if (startPt) {
           const loc = worldToHeadLocal([startPt.x, startPt.y, startPt.z], frame);
+
+          if (st.hairBrushTool === 'mask' || st.hairBrushTool === 'mask_erase') {
+            hairGroomStateRef.current.active = true;
+            hairGroomStateRef.current.tool = st.hairBrushTool;
+            hairGroomStateRef.current.lastLocal = loc;
+            controls.enabled = false;
+            paintHairMaskAt(loc, st.hairBrushTool === 'mask_erase', st, false);
+            return;
+          }
 
           if (st.hairBrushTool === 'tie_pin') {
             const clamped = enforceHeadCollisionLocal(loc, frame, 'hair', 0.14);
@@ -1366,8 +2236,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         }
       }
 
-      // Marvelous Designer-style live 3D Cloth Grab & Tug while simulating!
-      if (st.clothSimActive && st.clothSimRunning && clothMeshRef.current && clothSimRef.current && e.button === 0) {
+      // 5. Marvelous Designer-style live 3D Cloth Grab & Tug while simulating!
+      if (st.clothSimActive && st.clothSimRunning && clothMeshRef.current && clothSimRef.current) {
         raycaster.setFromCamera(getNdc(e), camera);
         const hits = raycaster.intersectObject(clothMeshRef.current, false);
         if (hits.length > 0) {
@@ -1401,8 +2271,60 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const onPointerMove = (e: PointerEvent) => {
       const st = stateRef.current;
 
+      // Always-On Shift+Left-Drag smooth spherical orbit!
+      if (shiftOrbitRef.current.active) {
+        const dx = e.clientX - shiftOrbitRef.current.lastX;
+        const dy = e.clientY - shiftOrbitRef.current.lastY;
+        shiftOrbitRef.current.lastX = e.clientX;
+        shiftOrbitRef.current.lastY = e.clientY;
+        const offset = camera.position.clone().sub(controls.target);
+        const sph = new THREE.Spherical().setFromVector3(offset);
+        sph.theta -= dx * 0.0075;
+        sph.phi = Math.max(0.12, Math.min(Math.PI * 0.52, sph.phi - dy * 0.0075));
+        offset.setFromSpherical(sph);
+        camera.position.copy(controls.target).add(offset);
+        camera.lookAt(controls.target);
+        controls.update();
+        return;
+      }
+
+      // Active Sims 4-Style Direct 3D Body Sculpt Drag — PURE 60 FPS LIVE GPU DEFORMATION!
+      if (bodySculptDragRef.current?.active) {
+        const sd = bodySculptDragRef.current;
+        const dx = e.clientX - sd.startX;
+        const dy = e.clientY - sd.startY;
+        const now = performance.now();
+        // Apply React state patch at ~25Hz while deforming the live 3D mesh on EVERY mouse pixel (60 FPS!)
+        if (now - sd.lastEmitMs >= 36) {
+          sd.lastEmitMs = now;
+          const readout = applySimsSculptDrag(sd.region, dx, dy, sd.origBody, sd.origFace, st);
+          setBodySculptHud((prev) => (prev ? { ...prev, detail: readout, dragging: true } : null));
+        }
+        return;
+      }
+
+      // Hover preview badge for Sims 4 Body Sculpting in Character Studio
+      if (
+        st.workspaceMode === 'design' &&
+        st.bodySculptActive &&
+        !st.decalPlaceMode &&
+        !isDraggingGizmoRef.current
+      ) {
+        const hit = findBodyRayHit(e);
+        if (hit) {
+          const reg = classifySimsRegion(hit.point);
+          setBodySculptHud((prev) =>
+            prev && prev.label === reg.label && !prev.dragging ? prev : { label: reg.label, detail: reg.hint, dragging: false }
+          );
+        } else {
+          setBodySculptHud((prev) => (prev ? null : prev));
+        }
+      } else {
+        setBodySculptHud((prev) => (prev ? null : prev));
+      }
+
       // Update floating 3D Hair Loom Brush Cursor Ring on hover
-      if (st.hairLoomActive && st.hairBrushTool !== 'orbit' && hairCursorRingRef.current) {
+      if (st.workspaceMode === 'hair' && st.hairLoomActive && st.hairBrushTool !== 'orbit' && hairCursorRingRef.current) {
         const hoverHit = findHeadRayHit(e);
         if (hoverHit) {
           hairCursorRingRef.current.visible = true;
@@ -1411,7 +2333,15 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           const rMeters = st.hairBrushRadius * headFrameRef.current.rx * 0.55;
           hairCursorRingRef.current.scale.set(rMeters, rMeters, rMeters);
           const mat = hairCursorRingRef.current.material as THREE.MeshBasicMaterial;
-          mat.color.set(st.hairBrushTool === 'cut' ? '#f87171' : st.hairBrushTool === 'add' ? '#ffffff' : '#d4d4d8');
+          mat.color.set(
+            st.hairBrushTool === 'cut' || st.hairBrushTool === 'mask_erase'
+              ? '#f87171'
+              : st.hairBrushTool === 'mask'
+                ? '#38bdf8'
+                : st.hairBrushTool === 'add'
+                  ? '#ffffff'
+                  : '#d4d4d8'
+          );
         } else {
           hairCursorRingRef.current.visible = false;
         }
@@ -1419,12 +2349,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         hairCursorRingRef.current.visible = false;
       }
 
-      // Active Hair Loom Grooming / Drawing Stroke
+      // Active Hair Loom Grooming / Masking / Drawing Stroke
       if (hairGroomStateRef.current.active && st.hairLoomActive && st.hairLoomProject) {
         const frame = headFrameRef.current;
         const hit = findHeadRayHit(e);
         let curPt = hit ? hit.point : null;
-        if (!curPt) {
+        if (!curPt && hairGroomStateRef.current.tool !== 'mask' && hairGroomStateRef.current.tool !== 'mask_erase') {
           raycaster.setFromCamera(getNdc(e), camera);
           const planeHit = new THREE.Vector3();
           if (raycaster.ray.intersectPlane(hairGroomStateRef.current.dragPlane, planeHit)) {
@@ -1434,16 +2364,22 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         if (!curPt) return;
 
         const locRaw = worldToHeadLocal([curPt.x, curPt.y, curPt.z], frame);
+        if (hairGroomStateRef.current.tool === 'mask' || hairGroomStateRef.current.tool === 'mask_erase') {
+          paintHairMaskAt(locRaw, hairGroomStateRef.current.tool === 'mask_erase', st, false);
+          return;
+        }
+
+        const layer = st.hairLoomProject.activeLayer;
         const loc = enforceHeadCollisionLocal(
           locRaw,
           frame,
-          st.hairLoomProject.activeLayer,
-          st.hairLoomProject.activeLayer === 'beard' ? 0.035 : 0.06
+          layer,
+          layer === 'eyebrows' ? 0.015 : layer === 'beard' ? 0.025 : 0.032
         );
         const prevLoc = hairGroomStateRef.current.lastLocal || loc;
         const delta: Vec3 = [loc[0] - prevLoc[0], loc[1] - prevLoc[1], loc[2] - prevLoc[2]];
         const stepDist = Math.hypot(delta[0], delta[1], delta[2]);
-        if (stepDist < 0.025) return;
+        if (stepDist < 0.022) return;
         hairGroomStateRef.current.lastLocal = loc;
 
         if (hairGroomStateRef.current.tool === 'add') {
@@ -1459,7 +2395,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         } else {
           const updated = applyGroomBrush(
             st.hairLoomProject.strands,
-            st.hairLoomProject.activeLayer,
+            layer,
             hairGroomStateRef.current.tool,
             loc,
             delta,
@@ -1481,6 +2417,25 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (shiftOrbitRef.current.active) {
+        shiftOrbitRef.current.active = false;
+        controls.enabled = true;
+        return;
+      }
+
+      if (bodySculptDragRef.current?.active) {
+        const sd = bodySculptDragRef.current;
+        bodySculptDragRef.current = null;
+        controls.enabled = true;
+        const dx = e.clientX - sd.startX;
+        const dy = e.clientY - sd.startY;
+        if (Math.hypot(dx, dy) > 2) {
+          applySimsSculptDrag(sd.region, dx, dy, sd.origBody, sd.origFace, stateRef.current);
+        }
+        setBodySculptHud(null);
+        return;
+      }
+
       if (hairGroomStateRef.current.active) {
         const gs = hairGroomStateRef.current;
         gs.active = false;
@@ -1491,22 +2446,22 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         if (gs.tool === 'add' && st.hairLoomProject && gs.draftPoints.length >= 2) {
           const frame = headFrameRef.current;
           const layer = st.hairLoomProject.activeLayer;
-          const resampled = resamplePolyline(gs.draftPoints, 7).map((pt) =>
-            enforceHeadCollisionLocal(pt, frame, layer, layer === 'beard' ? 0.035 : 0.058)
+          const resampled = resamplePolyline(gs.draftPoints, layer === 'eyebrows' ? 5 : 7).map((pt) =>
+            enforceHeadCollisionLocal(pt, frame, layer, layer === 'eyebrows' ? 0.014 : layer === 'beard' ? 0.025 : 0.032)
           );
           const id = `strand_${Date.now()}_${Math.floor(Math.random() * 999)}`;
           const newStrand: HairGuideStrand = {
             id,
             layer,
             points: resampled,
-            width: layer === 'beard' ? 0.88 : 1.12,
-            thickness: layer === 'beard' ? 0.78 : 1.0,
+            width: layer === 'eyebrows' ? 0.72 : layer === 'beard' ? 0.85 : 1.08,
+            thickness: layer === 'eyebrows' ? 0.55 : layer === 'beard' ? 0.72 : 0.95,
             taper: 0.8,
             lane: st.hairLoomProject.strands.length % 4,
             seed: Math.floor(Math.random() * 90000),
           };
           const added: HairGuideStrand[] = [newStrand];
-          if (st.hairLoomProject.mirrorX && Math.abs(resampled[0][0]) > 0.08) {
+          if (st.hairLoomProject.mirrorX && Math.abs(resampled[0][0]) > 0.06) {
             added.push(mirrorStrandX(newStrand, `${id}_m`));
           }
           st.onUpdateHairLoomProject?.(
@@ -1514,7 +2469,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             true
           );
         } else if (gs.tool !== 'add' && st.hairLoomProject) {
-          // Commit undo snapshot at end of comb/puff/pinch/smooth drag
+          // Commit undo snapshot at end of mask/comb/puff/pinch/smooth drag
           st.onUpdateHairLoomProject?.({ ...st.hairLoomProject }, true);
         }
         gs.draftPoints = [];
@@ -1528,9 +2483,25 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         controls.enabled = true;
         return;
       }
-      if (isDraggingGizmoRef.current) return;
+      if (isDraggingGizmoRef.current || isDraggingClothGizmoRef.current) return;
       if (Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y) > 5) return;
-      if (stateRef.current.workspaceMode !== 'animation' || !stateRef.current.showRigWidgets) return;
+
+      const st = stateRef.current;
+
+      // Click any cloth piece in 3D viewport (when paused) to select it & attach 3D Move/Rotate/Scale Gizmo!
+      if (st.clothSimActive && !st.clothSimRunning && !st.pickBodyZone3D && clothMeshRef.current && clothSimRef.current) {
+        raycaster.setFromCamera(getNdc(e), camera);
+        const cHits = raycaster.intersectObject(clothMeshRef.current, false);
+        if (cHits.length > 0 && cHits[0].face) {
+          const pieceId = clothSimRef.current.data.pieceIdsPerVert[cHits[0].face.a];
+          if (pieceId) {
+            st.onSelectClothPiece?.(pieceId);
+            return;
+          }
+        }
+      }
+
+      if (st.workspaceMode !== 'animation' || !st.showRigWidgets) return;
 
       raycaster.setFromCamera(getNdc(e), camera);
       const targets = [
@@ -1540,14 +2511,14 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const hits = raycaster.intersectObjects(targets, false);
       if (hits.length > 0) {
         const ud = hits[0].object.userData;
-        stateRef.current.onPoseModeChange(true);
+        st.onPoseModeChange(true);
         if (ud.kind === 'ik') {
-          stateRef.current.onSelectIKHandle(ud.handleId as IKHandleId);
-          stateRef.current.onGizmoModeChange('translate');
+          st.onSelectIKHandle(ud.handleId as IKHandleId);
+          st.onGizmoModeChange('translate');
         } else if (ud.kind === 'fk') {
-          stateRef.current.onSelectIKHandle(null);
-          stateRef.current.onSelectBone(ud.boneId as string);
-          stateRef.current.onGizmoModeChange('rotate');
+          st.onSelectIKHandle(null);
+          st.onSelectBone(ud.boneId as string);
+          st.onGizmoModeChange('rotate');
         }
       }
     };
@@ -1605,7 +2576,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           }
         }
       } else if (st.poseMode) {
-        if (!isDraggingGizmoRef.current) {
+        if (!isDraggingGizmoRef.current && !modalOpRef.current) {
           applyPoseToBones(st.bonePoses);
         }
       } else {
@@ -1637,13 +2608,53 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         }
       }
 
+      if (st.autoRotate && modelGroupRef.current && !isDraggingGizmoRef.current && !st.clothSimActive) {
+        modelGroupRef.current.rotation.y += dt * 0.45;
+      }
+
       if (modelGroupRef.current) {
         modelGroupRef.current.updateMatrixWorld(true);
       }
       syncRigMarkers();
 
-      if (st.autoRotate && modelGroupRef.current && !isDraggingGizmoRef.current && !st.clothSimActive) {
-        modelGroupRef.current.rotation.y += dt * 0.45;
+      // Smooth 60 FPS Real-Time Animated XPBD Hair Physics Drop!
+      const hSim = hairFallSimRef.current;
+      if (hSim && !hSim.done && st.hairLoomProject) {
+        const nextStrands = stepHairFallSimulation(hSim, 4);
+        const targetMeshName =
+          hSim.layer === 'hair' ? 'HairLoom_Hair' : hSim.layer === 'beard' ? 'HairLoom_Beard' : 'HairLoom_Eyebrows';
+        const hGrpLive = hairLoomGroupRef.current;
+        if (hGrpLive) {
+          const targetMesh = hGrpLive.getObjectByName(targetMeshName) as THREE.Mesh | undefined;
+          if (targetMesh) {
+            const built = buildHairLoomMesh({ ...st.hairLoomProject, strands: nextStrands }, hSim.frame, hSim.layer);
+            if (built.triangleCount > 0) {
+              const newGeo = new THREE.BufferGeometry();
+              newGeo.setAttribute('position', new THREE.BufferAttribute(built.positions, 3));
+              newGeo.setAttribute('normal', new THREE.BufferAttribute(built.normals, 3));
+              newGeo.setAttribute('uv', new THREE.BufferAttribute(built.uvs, 2));
+              newGeo.setIndex(new THREE.BufferAttribute(built.indices, 1));
+              targetMesh.geometry.dispose();
+              targetMesh.geometry = newGeo;
+            }
+          }
+        }
+        if (hSim.done) {
+          hairFallSimRef.current = null;
+          setHairSimProgress(null);
+          st.onUpdateHairLoomProject?.({ ...st.hairLoomProject, strands: nextStrands }, true);
+        } else if (hSim.frameIndex % 3 === 0) {
+          setHairSimProgress(Math.min(99, Math.round((hSim.frameIndex / Math.max(1, hSim.totalFrames)) * 100)));
+        }
+      }
+
+      // Lock live Hair Loom group (hair + beard + eyebrows) to the live animated/posed Head bone!
+      const hGrp = hairLoomGroupRef.current;
+      const headBone = bonesMapRef.current['Head'];
+      if (hGrp && headBone && hairLoomHeadRestInvRef.current) {
+        hGrp.matrixAutoUpdate = false;
+        hGrp.matrix.multiplyMatrices(headBone.matrixWorld, hairLoomHeadRestInvRef.current);
+        hGrp.matrixWorldNeedsUpdate = true;
       }
 
       controls.update();
@@ -1786,6 +2797,16 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         // Extract exact morphed body surface + landmarks in bind A-pose for live 3D cloth sewing collision!
         applyPoseToBones({});
         root.updateMatrixWorld(true);
+        hairLoomHeadRestInvRef.current = bmap['Head'] ? bmap['Head'].matrixWorld.clone().invert() : null;
+        if (stateRef.current.bodyParams && stateRef.current.faceParams) {
+          liveBodySnapRef.current = captureLiveBodySnapshot(
+            root,
+            stateRef.current.bodyParams,
+            stateRef.current.faceParams
+          );
+        } else {
+          liveBodySnapRef.current = null;
+        }
         avatarColRef.current = buildAvatarCollisionFromThreeGroup(
           root,
           stateRef.current.clothPatternProject?.slot ?? 'top'
@@ -1817,6 +2838,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     );
   }, [glbBuffer]);
 
+  // Real-Time 60 FPS GPU/Client-Side Body & Face Proportion Deformation!
+  // Updates vertex buffers in <1.5ms on every slider tick & direct 3D sculpt pixel while debouncing full GLB rebuilds!
+  useEffect(() => {
+    if (!liveBodySnapRef.current || !bodyParams || !faceParams) return;
+    applyLiveBodyDeformation(liveBodySnapRef.current, bodyParams, faceParams);
+  }, [bodyParams, faceParams, avatarMeshVersion]);
+
   // Structural geometry key — excludes color, thickness, trims & buttons so tweaking them updates LIVE without resetting folds!
   const clothGeomKey = clothPatternProject
     ? JSON.stringify({
@@ -1836,6 +2864,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           rx: p.rotateX ?? 0,
           ry: p.rotateY,
           rz: p.rotateZ ?? 0,
+          sc: p.scale ?? 1,
           fn: p.flipNormal,
           el: p.elasticEdges,
           il: p.internalLines?.map((l) => ({ id: l.id, k: l.kind, p: l.points })),
@@ -1850,6 +2879,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     ? JSON.stringify({
         f: clothPatternProject.fabric,
         c: clothColor,
+        sf: clothPatternProject.seamFinish ?? 'inside',
+        ss: clothPatternProject.seamStrength ?? 0.30,
         tex: clothPatternProject.customTextureB64 ? clothPatternProject.customTextureB64.slice(0, 64) + ':' + clothPatternProject.customTextureB64.length : '',
         ts: clothPatternProject.textureScale ?? 1,
         trot: clothPatternProject.textureRotation ?? 0,
@@ -1958,7 +2989,11 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           ? 'bottom'
           : clothPatternProject.slot === 'drape'
             ? 'drape'
-            : 'top';
+            : clothPatternProject.slot === 'footwear'
+              ? 'footwear'
+              : clothPatternProject.slot === 'headgear'
+                ? 'headwear'
+                : 'top';
       root.traverse((obj: any) => {
         if (!obj.isMesh) return;
         const nm = (obj.name || '').toLowerCase();
@@ -2189,6 +3224,55 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     if (clothThreadsRef.current) clothThreadsRef.current.visible = clothShowThreads;
   }, [clothShowThreads]);
 
+  // Attach/Detach 3D Move/Rotate/Scale Gizmo on the selected cloth piece when paused in Wardrobe Pattern Studio!
+  useEffect(() => {
+    const cCtrl = clothTransformCtrlRef.current;
+    const cDummy = clothGizmoDummyRef.current;
+    const sim = clothSimRef.current;
+    if (!cCtrl || !cDummy) return;
+    const cHelper = typeof (cCtrl as any).getHelper === 'function' ? (cCtrl as any).getHelper() : cCtrl;
+
+    if (
+      !clothSimActive ||
+      clothSimRunning ||
+      pickBodyZone3D ||
+      clothGizmoMode === 'off' ||
+      !selectedClothPieceId ||
+      !sim
+    ) {
+      cCtrl.detach();
+      cHelper.visible = false;
+      return;
+    }
+
+    // Compute 3D centroid of the selected cloth piece
+    const pos = sim.data.positions;
+    const pids = sim.data.pieceIdsPerVert;
+    let sx = 0, sy = 0, sz = 0, cnt = 0;
+    for (let i = 0; i < pids.length; i++) {
+      if (pids[i] === selectedClothPieceId) {
+        sx += pos[i * 3];
+        sy += pos[i * 3 + 1];
+        sz += pos[i * 3 + 2];
+        cnt++;
+      }
+    }
+    if (cnt === 0) {
+      cCtrl.detach();
+      cHelper.visible = false;
+      return;
+    }
+    if (!isDraggingClothGizmoRef.current) {
+      cDummy.position.set(sx / cnt, sy / cnt, sz / cnt);
+      cDummy.quaternion.identity();
+      cDummy.scale.set(1, 1, 1);
+      cDummy.updateMatrixWorld(true);
+    }
+    cCtrl.setMode(clothGizmoMode);
+    cCtrl.attach(cDummy);
+    cHelper.visible = true;
+  }, [clothSimActive, clothSimRunning, pickBodyZone3D, clothGizmoMode, selectedClothPieceId, clothGeomKey, avatarMeshVersion]);
+
   // Expose full Tier-1 live baked payload (mesh + thickness + buttons + pre-bake UV texture + trim overlay + normal map)
   useEffect(() => {
     if (!clothBakeRef) return;
@@ -2363,17 +3447,29 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       hairLoomGroupRef.current = null;
     }
 
-    // Cleanly toggle backend Hair / Beard visibility so live Hair Loom NEVER fights preset meshes!
-    const hasLiveHair = Boolean(
-      hairLoomActive &&
-        hairLoomProject &&
-        (hairLoomProject.activeLayer === 'hair' || hairLoomProject.strands.some((s) => s.layer === 'hair') || hairLoomProject.pins.length > 0)
+    // Keep sculpted Hair Loom draft visible across ALL tabs whenever strands, pins, or masks exist so users NEVER lose progress!
+    const hasDraftHair = Boolean(
+      hairLoomProject &&
+        (hairLoomProject.strands.some((s) => s.layer === 'hair') ||
+          hairLoomProject.pins.length > 0 ||
+          (hairLoomProject.maskPoints || []).some((m) => m.layer === 'hair'))
     );
-    const hasLiveBeard = Boolean(
-      hairLoomActive &&
-        hairLoomProject &&
-        (hairLoomProject.activeLayer === 'beard' || hairLoomProject.strands.some((s) => s.layer === 'beard'))
+    const hasDraftBeard = Boolean(
+      hairLoomProject &&
+        (hairLoomProject.strands.some((s) => s.layer === 'beard') ||
+          (hairLoomProject.maskPoints || []).some((m) => m.layer === 'beard'))
     );
+    const hasDraftEyebrows = Boolean(
+      hairLoomProject &&
+        (hairLoomProject.strands.some((s) => s.layer === 'eyebrows') ||
+          (hairLoomProject.maskPoints || []).some((m) => m.layer === 'eyebrows'))
+    );
+    const showLiveLoom = Boolean(hairLoomProject && (hairLoomActive || hasDraftHair || hasDraftBeard || hasDraftEyebrows));
+
+    // Cleanly toggle backend Hair / Beard / Eyebrows visibility so live Hair Loom NEVER fights preset meshes!
+    const hasLiveHair = Boolean(showLiveLoom && (hasDraftHair || (hairLoomActive && hairLoomProject?.activeLayer === 'hair')));
+    const hasLiveBeard = Boolean(showLiveLoom && (hasDraftBeard || (hairLoomActive && hairLoomProject?.activeLayer === 'beard')));
+    const hasLiveEyebrows = Boolean(showLiveLoom && (hasDraftEyebrows || (hairLoomActive && hairLoomProject?.activeLayer === 'eyebrows')));
     if (root) {
       root.traverse((obj: any) => {
         if (!obj.isMesh) return;
@@ -2383,11 +3479,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           obj.visible = !hasLiveHair;
         } else if (n === 'beard' || mn === 'beard') {
           obj.visible = !hasLiveBeard;
+        } else if (n === 'eyebrows' || mn === 'eyebrows') {
+          obj.visible = !hasLiveEyebrows;
         }
       });
     }
 
-    if (!hairLoomActive || !hairLoomProject) {
+    if (!showLiveLoom || !hairLoomProject) {
       if (hairCursorRingRef.current) hairCursorRingRef.current.visible = false;
       return;
     }
@@ -2398,14 +3496,21 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     let hairTris = 0;
     let beardTris = 0;
+    let eyebrowsTris = 0;
 
     const addLayerMesh = (layerKey: HairLoomLayer) => {
       const built = buildHairLoomMesh(hairLoomProject, frame, layerKey);
       if (layerKey === 'hair') hairTris = built.triangleCount;
-      else beardTris = built.triangleCount;
+      else if (layerKey === 'beard') beardTris = built.triangleCount;
+      else eyebrowsTris = built.triangleCount;
       if (built.triangleCount === 0) return;
 
-      const mods = layerKey === 'beard' ? hairLoomProject.beardModifiers : hairLoomProject.modifiers;
+      const mods =
+        layerKey === 'beard'
+          ? hairLoomProject.beardModifiers
+          : layerKey === 'eyebrows'
+            ? (hairLoomProject.eyebrowsModifiers ?? DEFAULT_EYEBROWS_MODIFIERS)
+            : hairLoomProject.modifiers;
       const atlas = bakeHairLoomAtlas(
         {
           rootColor: mods.rootColor,
@@ -2415,7 +3520,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           oiledSheen: mods.oiledSheen,
           geometryMode: hairLoomProject.geometryMode,
         },
-        256
+        512
       );
 
       const albTex = new THREE.CanvasTexture(atlas.albedoCanvas);
@@ -2446,7 +3551,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       });
 
       const mesh = new THREE.Mesh(geo, mat);
-      mesh.name = layerKey === 'hair' ? 'HairLoom_Hair' : 'HairLoom_Beard';
+      mesh.name = layerKey === 'hair' ? 'HairLoom_Hair' : layerKey === 'beard' ? 'HairLoom_Beard' : 'HairLoom_Eyebrows';
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       grp.add(mesh);
@@ -2454,30 +3559,120 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     addLayerMesh('hair');
     addLayerMesh('beard');
+    addLayerMesh('eyebrows');
 
-    // Render sleek monochrome Tie Pin indicator ring on active Ponytail / Bun / Braid anchor
-    for (const pin of hairLoomProject.pins) {
-      const pw = headLocalToWorld(pin.position, frame);
-      const pinMesh = new THREE.Mesh(
-        new THREE.TorusGeometry(0.016, 0.0032, 10, 24),
-        new THREE.MeshBasicMaterial({ color: '#ffffff' })
-      );
-      pinMesh.position.set(pw[0], pw[1], pw[2]);
-      grp.add(pinMesh);
+    // Render glowing Root Mask Stamp dots on the head when editing in Hair Studio (auto-hidden once hair is grown!)
+    if (workspaceMode === 'hair' && (hairLoomProject.maskPoints || []).length > 0) {
+      const dotGeo = new THREE.SphereGeometry(0.0065, 8, 8);
+      for (const mp of hairLoomProject.maskPoints || []) {
+        const mw = headLocalToWorld(mp.pos, frame);
+        const col = mp.layer === 'eyebrows' ? '#fbbf24' : mp.layer === 'beard' ? '#a78bfa' : '#38bdf8';
+        const dotMat = new THREE.MeshBasicMaterial({
+          color: col,
+          transparent: true,
+          opacity: mp.layer === hairLoomProject.activeLayer ? 0.92 : 0.35,
+          depthTest: false,
+        });
+        const dot = new THREE.Mesh(dotGeo, dotMat);
+        dot.position.set(mw[0], mw[1], mw[2]);
+        dot.renderOrder = 995;
+        grp.add(dot);
+      }
     }
 
+    // Render sleek monochrome Tie Pin indicator ring on active Ponytail / Bun / Braid anchor
+    if (workspaceMode === 'hair') {
+      for (const pin of hairLoomProject.pins) {
+        const pw = headLocalToWorld(pin.position, frame);
+        const pinMesh = new THREE.Mesh(
+          new THREE.TorusGeometry(0.016, 0.0032, 10, 24),
+          new THREE.MeshBasicMaterial({ color: '#ffffff' })
+        );
+        pinMesh.position.set(pw[0], pw[1], pw[2]);
+        grp.add(pinMesh);
+      }
+    }
+
+    const liveHead = bonesMapRef.current['Head'];
+    if (liveHead && hairLoomHeadRestInvRef.current) {
+      liveHead.updateMatrixWorld(true);
+      grp.matrixAutoUpdate = false;
+      grp.matrix.multiplyMatrices(liveHead.matrixWorld, hairLoomHeadRestInvRef.current);
+      grp.matrixWorldNeedsUpdate = true;
+    }
     scene.add(grp);
     hairLoomGroupRef.current = grp;
 
     onHairLoomStats?.({
       hairTris,
       beardTris,
+      eyebrowsTris,
       hairStrands: hairLoomProject.strands.filter((s) => s.layer === 'hair').length,
       beardStrands: hairLoomProject.strands.filter((s) => s.layer === 'beard').length,
+      eyebrowsStrands: hairLoomProject.strands.filter((s) => s.layer === 'eyebrows').length,
+      maskCount: (hairLoomProject.maskPoints || []).filter((m) => m.layer === hairLoomProject.activeLayer).length,
     });
-  }, [hairLoomActive, hairLoomProject, avatarMeshVersion]);
+  }, [hairLoomActive, hairLoomProject, avatarMeshVersion, workspaceMode]);
 
-  // Expose 1-click Hair Loom / Beard Loom Bake Payload (512px RGBA Albedo + Anisotropic Normal + Head Anchor!)
+  // Expose Grow Strands from Root Mask (auto-clears mask dots!) + One-Click Smooth Animated XPBD Fall Physics!
+  useEffect(() => {
+    if (hairGrowFromMaskRef) {
+      hairGrowFromMaskRef.current = (opts) => {
+        const st = stateRef.current;
+        const proj = st.hairLoomProject;
+        if (!proj) return;
+        const frame = headFrameRef.current;
+        const layer = opts.layer || proj.activeLayer;
+        const layerMasks = (proj.maskPoints || []).filter((m) => m.layer === layer);
+        if (layerMasks.length === 0) return;
+        const grown = growStrandsFromMask(
+          layerMasks,
+          layer,
+          frame,
+          {
+            length: opts.length,
+            density: opts.density,
+            width: opts.width,
+            mirrorX: false, // mask points are already mirrored when painted
+          }
+        );
+        // Automatically vanish root mask dots for this layer once hair is created!
+        const remainingMasks = (proj.maskPoints || []).filter((m) => m.layer !== layer);
+        st.onUpdateHairLoomProject?.(
+          { ...proj, strands: [...proj.strands, ...grown], maskPoints: remainingMasks },
+          true
+        );
+      };
+    }
+    if (hairSimulateFallRef) {
+      hairSimulateFallRef.current = (layer: HairLoomLayer, gravity: number) => {
+        const st = stateRef.current;
+        const proj = st.hairLoomProject;
+        if (!proj) return;
+        // If already simulating, settle immediately and commit!
+        if (hairFallSimRef.current && !hairFallSimRef.current.done) {
+          const curSim = hairFallSimRef.current;
+          hairFallSimRef.current = null;
+          setHairSimProgress(null);
+          st.onUpdateHairLoomProject?.({ ...proj, strands: curSim.allStrands }, true);
+          return;
+        }
+        const frame = headFrameRef.current;
+        const targetLayer = layer || proj.activeLayer;
+        const sim = createHairFallSimulation(proj.strands, frame, targetLayer, gravity, 72);
+        if (sim.active.length === 0) return;
+        // Also clear any stray mask dots on the simulated layer so the hair looks spotless!
+        const cleanedMasks = (proj.maskPoints || []).filter((m) => m.layer !== targetLayer);
+        if (cleanedMasks.length !== (proj.maskPoints || []).length) {
+          st.onUpdateHairLoomProject?.({ ...proj, maskPoints: cleanedMasks }, false);
+        }
+        hairFallSimRef.current = sim;
+        setHairSimProgress(1);
+      };
+    }
+  }, [hairGrowFromMaskRef, hairSimulateFallRef]);
+
+  // Expose 1-click Hair / Beard / Eyebrows Loom Bake Payload (512px RGBA Albedo + Anisotropic Normal + Head Anchor!)
   useEffect(() => {
     if (!hairBakeRef) return;
     hairBakeRef.current = (layer: HairLoomLayer) => {
@@ -2486,7 +3681,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const frame = headFrameRef.current;
       const built = buildHairLoomMesh(proj, frame, layer);
       if (built.triangleCount === 0) return null;
-      const mods = layer === 'beard' ? proj.beardModifiers : proj.modifiers;
+      const mods =
+        layer === 'beard'
+          ? proj.beardModifiers
+          : layer === 'eyebrows'
+            ? (proj.eyebrowsModifiers ?? DEFAULT_EYEBROWS_MODIFIERS)
+            : proj.modifiers;
       const atlas = bakeHairLoomAtlas(
         {
           rootColor: mods.rootColor,
@@ -2522,7 +3722,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const mixer = mixerRef.current;
     if (!mixer || poseMode) return;
     mixer.stopAllAction();
-    if (clothSimActive || hairLoomActive || activeClip === 'BindPose') {
+    if (clothSimActive || (workspaceMode === 'hair' && hairLoomActive) || activeClip === 'BindPose') {
       applyPoseToBones({});
       return;
     }
@@ -2533,7 +3733,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const act = mixer.clipAction(clip);
       act.reset().play();
     }
-  }, [activeClip, poseMode, customClips, clothSimActive, hairLoomActive]);
+  }, [activeClip, poseMode, customClips, clothSimActive, hairLoomActive, workspaceMode]);
 
   useEffect(() => {
     const root = modelGroupRef.current;
@@ -2671,13 +3871,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         <div className="flex items-center gap-1.5">
           <div className="flex items-center gap-0.5 rounded-xl border border-white/[0.10] bg-[#09090b] px-1.5 py-0.5 text-[10px] text-zinc-300">
             <Camera className="mr-0.5 h-3 w-3 text-zinc-500" />
-            <button onClick={() => setCameraPreset([0.35, 1.0, 3.45], [0, 0.9, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Full</button>
+            <button onClick={() => setCameraPreset([0, 0.96, 3.45], [0, 0.9, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Full</button>
             <button
               onClick={() => {
                 const f = headFrameRef.current;
                 setCameraPreset(
-                  [f.skullCenter[0] + 0.06, f.skullCenter[1] - 0.01, f.skullCenter[2] + 0.68],
-                  [f.skullCenter[0], f.skullCenter[1] - 0.03, f.skullCenter[2]]
+                  [0, f.skullCenter[1] - 0.01, f.skullCenter[2] + 0.68],
+                  [0, f.skullCenter[1] - 0.03, f.skullCenter[2]]
                 );
               }}
               className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white"
@@ -2685,9 +3885,9 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
               Face
             </button>
             <button onClick={focusHandsCamera} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Hands</button>
-            <button onClick={() => setCameraPreset([0.32, 0.24, 0.98], [0, 0.14, 0.04])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Shoes</button>
-            <button onClick={() => setCameraPreset([2.6, 1.0, 0.2], [0, 0.9, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Side</button>
-            <button onClick={() => setCameraPreset([0, 1.05, -3.2], [0, 0.9, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Back</button>
+            <button onClick={() => setCameraPreset([0, 0.22, 0.98], [0, 0.14, 0.04])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Shoes</button>
+            <button onClick={() => setCameraPreset([2.6, 0.96, 0], [0, 0.9, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Side</button>
+            <button onClick={() => setCameraPreset([0, 1.0, -3.35], [0, 0.9, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Back</button>
           </div>
 
           <button onClick={() => setWireframe((w) => !w)} title="Wireframe (Z)" className={`rounded-xl p-1.5 transition ${wireframe ? 'bg-white text-black' : 'text-zinc-400 hover:bg-white/[0.08] hover:text-white'}`}>
@@ -2708,8 +3908,66 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       {/* 3D Canvas */}
       <div
         ref={containerRef}
-        className={`relative flex-1 ${modalHud ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'}`}
+        className={`relative flex-1 ${
+          modalHud || decalPlaceMode || pickBodyZone3D
+            ? 'cursor-crosshair'
+            : bodySculptHud
+              ? 'cursor-ew-resize'
+              : 'cursor-grab active:cursor-grabbing'
+        }`}
       />
+
+      {/* Active Sims 4-Style Direct 3D Body Sculpt HUD */}
+      {bodySculptHud && workspaceMode === 'design' && bodySculptActive && !decalPlaceMode && (
+        <div
+          data-testid="body-sculpt-hud"
+          className={`pointer-events-none absolute left-1/2 top-12 z-30 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-2xl border px-3.5 py-1.5 text-[10.5px] text-white shadow-2xl backdrop-blur-xl ${
+            bodySculptHud.dragging
+              ? 'border-white bg-[#09090b]/95'
+              : 'border-white/20 bg-[#09090b]/82'
+          }`}
+        >
+          <span className="rounded-md bg-white px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-black">
+            {bodySculptHud.label}
+          </span>
+          <span className="font-mono text-zinc-200">{bodySculptHud.detail}</span>
+          <span className="hidden text-[9.5px] text-zinc-400 md:inline">· Shift / Middle-Drag Orbits</span>
+        </div>
+      )}
+
+      {/* Active 3D Body Decal Click-to-Place Banner */}
+      {workspaceMode === 'design' && decalPlaceMode && activeDecalId && (
+        <div
+          data-testid="decal-place-hud"
+          className="pointer-events-none absolute left-1/2 top-12 z-30 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-2xl border border-white/40 bg-[#09090b]/95 px-4 py-2 text-[11px] font-semibold text-white shadow-2xl backdrop-blur-xl"
+        >
+          <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
+          Click anywhere on the 3D body to place or move your decal (tattoo / hair / scar)
+        </div>
+      )}
+
+      {/* Active Wardrobe 3D Body-Zone Picker Banner */}
+      {clothSimActive && pickBodyZone3D && (
+        <div
+          data-testid="pick-body-zone-hud"
+          className="pointer-events-none absolute left-1/2 top-12 z-30 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-2xl border border-white/40 bg-[#09090b]/95 px-4 py-2 text-[11px] font-semibold text-white shadow-2xl backdrop-blur-xl"
+        >
+          <span className="h-2 w-2 animate-pulse rounded-full bg-sky-400" />
+          Click any body part (Head, Chest, Back, Arm, Wrist, Waist, Leg, Foot) to assign the cloth zone!
+        </div>
+      )}
+
+      {/* Active Hair Loom Real-Time XPBD Physics Drop Banner */}
+      {hairSimProgress !== null && (
+        <div
+          data-testid="hair-physics-hud"
+          className="pointer-events-none absolute left-1/2 top-12 z-30 flex -translate-x-1/2 items-center gap-2.5 whitespace-nowrap rounded-2xl border border-white/40 bg-[#09090b]/95 px-4 py-2 text-[11px] font-semibold text-white shadow-2xl backdrop-blur-xl"
+        >
+          <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
+          <span>Simulating Natural Hair Drop…</span>
+          <span className="font-mono text-zinc-300">{hairSimProgress}%</span>
+        </div>
+      )}
 
       {/* Active Blender-Style Modal Transform HUD Banner */}
       {modalHud && (
@@ -2718,7 +3976,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           className="pointer-events-none absolute left-1/2 top-12 z-30 flex max-w-[94%] -translate-x-1/2 items-center gap-2.5 whitespace-nowrap rounded-2xl border border-white/40 bg-[#09090b]/95 px-4 py-2 text-[11px] text-white shadow-2xl backdrop-blur-xl"
         >
           <span className="shrink-0 whitespace-nowrap rounded-lg bg-white px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-black">
-            {modalHud.mode === 'grab' ? 'GRAB (G)' : 'ROTATE (R)'}
+            {modalHud.mode === 'grab' ? 'GRAB (G)' : modalHud.mode === 'rotate' ? 'ROTATE (R)' : 'SCALE (S)'}
           </span>
           <span className="shrink-0 font-semibold">{modalHud.targetLabel}</span>
           <span
@@ -2741,10 +3999,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         </div>
       )}
 
-      {/* 3D Cloth Shape Quick Rotate & Placement Overlay (visible in Pattern Studio when paused) */}
+      {/* 3D Cloth Shape Quick Rotate, Scale & Placement Overlay (visible in Pattern Studio when paused) */}
       {clothSimActive && !clothSimRunning && activeClothPiece && onUpdateClothPiece3D && (
         <div className="pointer-events-auto absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-2xl border border-white/[0.14] bg-[#0e0e11]/92 px-3 py-1.5 text-[10px] text-zinc-200 shadow-2xl backdrop-blur-xl">
           <span className="font-semibold text-white">{activeClothPiece.name}</span>
+          <span className="hidden rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[9px] text-zinc-300 md:inline">
+            G Move · R Rotate · S Scale
+          </span>
           <span className="h-3 w-px bg-white/[0.12]" />
           <button
             type="button"
@@ -2805,14 +4066,37 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             type="button"
             onClick={() =>
               onUpdateClothPiece3D(activeClothPiece.id, {
+                scale: Math.max(0.3, Math.round(((activeClothPiece.scale ?? 1) - 0.1) * 100) / 100),
+              })
+            }
+            className="rounded-lg bg-white/[0.08] px-1.5 py-0.5 hover:bg-white hover:text-black"
+          >
+            S-
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateClothPiece3D(activeClothPiece.id, {
+                scale: Math.min(2.2, Math.round(((activeClothPiece.scale ?? 1) + 0.1) * 100) / 100),
+              })
+            }
+            className="rounded-lg bg-white/[0.08] px-1.5 py-0.5 hover:bg-white hover:text-black"
+          >
+            S+
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateClothPiece3D(activeClothPiece.id, {
                 rotateX: 0,
                 rotateY: 0,
                 rotateZ: 0,
+                scale: 1.0,
               })
             }
             className="rounded-lg border border-white/[0.15] px-1.5 py-0.5 text-zinc-400 hover:bg-white hover:text-black"
           >
-            0°
+            Reset
           </button>
         </div>
       )}

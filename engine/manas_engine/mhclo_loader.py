@@ -560,7 +560,7 @@ def fit_hair_loom_mesh(
     joints = np.zeros((len(pos), 4), dtype=np.uint8)
     weights = np.zeros((len(pos), 4), dtype=np.float32)
 
-    if mesh.category == "beard":
+    if mesh.category in ("beard", "eyebrows"):
         joints[:, 0] = head_b
         weights[:, 0] = 1.0
     else:
@@ -579,7 +579,7 @@ def fit_hair_loom_mesh(
         weights[:, 2] = w_spine / w_sum
 
     part_morphs: Dict[str, np.ndarray] = {}
-    if mesh.category == "beard" and morph_deltas_full:
+    if mesh.category in ("beard", "eyebrows") and morph_deltas_full:
         body_idx = assets.groups["body"]["verts"]
         body_pos = verts_m[body_idx].astype(np.float32)
         face_mask = body_pos[:, 1] > float(lm["head_base"][1]) - 0.05
@@ -591,7 +591,8 @@ def fit_hair_loom_mesh(
             inv_w = 1.0 / np.maximum(dists, 1e-4)
             inv_w /= inv_w.sum(axis=1, keepdims=True)
             proximity = np.clip(1.0 - (dists[:, 0] - 0.025) / 0.035, 0.0, 1.0)[:, None]
-            for m_key in ("Mouth_Open", "Mouth_Oh", "Smile", "Frown"):
+            m_keys = ("Mouth_Open", "Mouth_Oh", "Smile", "Frown") if mesh.category == "beard" else ("Angry_Brows", "Smile", "Frown", "Blink")
+            for m_key in m_keys:
                 if m_key in morph_deltas_full:
                     full_d = morph_deltas_full[m_key]
                     src_d = full_d[face_idx[nn]]

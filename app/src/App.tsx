@@ -65,16 +65,18 @@ import {
 import { AnimationTimeline } from './components/AnimationTimeline';
 import { AnimationStudioPanel } from './components/AnimationStudioPanel';
 import { WardrobeStudioPanel } from './components/WardrobeStudioPanel';
-import { ClothDesignerPanel } from './components/ClothDesignerPanel';
+import { ClothDesignerPanel, type ClothGizmoMode } from './components/ClothDesignerPanel';
 import { HairStudioPanel } from './components/HairStudioPanel';
 import { BodyProportionsPanel } from './components/BodyProportionsPanel';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import {
   createStarterPatternProject,
+  type ArrangementZone,
   type ClothPatternProject,
 } from './utils/patternMesher';
 import {
   createInitialHairLoomProject,
+  DEFAULT_EYEBROWS_MODIFIERS,
   type HairBrushTool,
   type HairLoomLayer,
   type HairLoomProject,
@@ -96,6 +98,8 @@ type WorkspaceMode = 'design' | 'wardrobe' | 'hair' | 'animation';
 type DesignTab = 'presets' | 'body' | 'face' | 'hair' | 'clothing' | 'export';
 type ClothSubTab = 'garments' | 'textures' | 'import';
 type GarmentCategoryTab = 'top' | 'bottom' | 'drape' | 'accessories';
+
+const HAIR_LOOM_STORAGE_KEY = 'manas_hair_loom_draft_v6';
 
 const ALL_ANIMATIONS: { id: AnimationClipName; label: string }[] = [
   { id: 'idle', label: 'Idle' },
@@ -138,8 +142,10 @@ const DEFAULT_RANDOMIZE_FILTERS: RandomizeFilters = {
   headwear_mode: 'exclude',
   glasses_mode: 'allow',
   randomize_clothing: true,
+  clothing_source: 'saved_only',
+  saved_wardrobe_names: [],
   wardrobe_theme: 'mixed',
-  randomize_footwear: true,
+  randomize_footwear: false,
 };
 
 const DEFAULT_SPEC: CharacterSpec = {
@@ -169,12 +175,14 @@ const DEFAULT_SPEC: CharacterSpec = {
     melanin: 0.48, undertone: 0.30, roughness: 0.62, eye_color: '#2a1a10',
     bindi: 'none', face_aging: 0.08, glasses: 'none', glasses_color: '#1c1c20',
     face_overlay: DEFAULT_FACE_OVERLAY,
+    body_decals: [],
   },
   hair: {
     render_mode: 'stylized_solid', style: 'side_part', length: 0.42, volume: 0.58,
     color: '#15110f', graying: 0, facial_hair: 'stubble', facial_hair_density: 0.55,
     facial_hair_3d_volume: false, headwear: 'none', headwear_color: '#d95b26', headwear_accent: '#1d2b44',
     beard_cheek_height: 0.5, beard_neck_trim: 0.5, beard_fade_softness: 0.45, beard_sideburn_length: 0.55,
+    eyebrows_custom_mhclo: null,
   },
   clothing: {
     top: 'none', top_neckline: 'mandarin_collar', top_neck_depth: 0.35,
@@ -229,11 +237,39 @@ export function App() {
   const [batchOpen, setBatchOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [selectedClothPieceId, setSelectedClothPieceId] = useState<string | null>(null);
-  const modalTriggerRef = useRef<((mode: 'grab' | 'rotate') => void) | null>(null);
+  const [pickBodyZone3D, setPickBodyZone3D] = useState(false);
+  const [lastPickedZone3D, setLastPickedZone3D] = useState<{ zone: ArrangementZone; nonce: number } | null>(null);
+  const [clothGizmoMode, setClothGizmoMode] = useState<ClothGizmoMode>('translate');
+  const [pinFeetRootIK, setPinFeetRootIK] = useState(true);
+  const modalTriggerRef = useRef<((mode: 'grab' | 'rotate' | 'scale') => void) | null>(null);
   const modalActiveRef = useRef<boolean>(false);
 
-  // Manas Hair Loom 3D Manual Hair & Beard Sculptor State
-  const [hairLoomProject, setHairLoomProject] = useState<HairLoomProject>(() => createInitialHairLoomProject());
+  // Sims 4-Style Direct 3D Body Sculpt + Body Decals Studio State
+  const [bodySculptActive, setBodySculptActive] = useState(true);
+  const [activeDecalId, setActiveDecalId] = useState<string | null>(null);
+  const [decalPlaceMode, setDecalPlaceMode] = useState(false);
+
+  // Manas Hair Loom 3D Manual Hair, Beard & Eyebrows Sculptor State (auto-persisted across tabs & reloads!)
+  const [hairLoomProject, setHairLoomProject] = useState<HairLoomProject>(() => {
+    try {
+      const raw = localStorage.getItem(HAIR_LOOM_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<HairLoomProject>;
+        if (parsed && Array.isArray(parsed.strands)) {
+          const base = createInitialHairLoomProject();
+          return {
+            ...base,
+            ...parsed,
+            eyebrowsModifiers: { ...DEFAULT_EYEBROWS_MODIFIERS, ...(parsed.eyebrowsModifiers || {}) },
+            maskPoints: Array.isArray(parsed.maskPoints) ? parsed.maskPoints : [],
+          };
+        }
+      }
+    } catch {
+      // ignore corrupted storage
+    }
+    return createInitialHairLoomProject();
+  });
   const [hairLoomActive, setHairLoomActive] = useState(false);
   const [hairBrushTool, setHairBrushTool] = useState<HairBrushTool>('orbit');
   const [hairBrushRadius, setHairBrushRadius] = useState(0.42);
@@ -242,8 +278,18 @@ export function App() {
   const [hairUndoStack, setHairUndoStack] = useState<HairLoomProject[]>([]);
   const [hairBaking, setHairBaking] = useState(false);
   const [exportingModular, setExportingModular] = useState(false);
-  const [hairLiveStats, setHairLiveStats] = useState({ hairTris: 0, beardTris: 0, hairStrands: 0, beardStrands: 0 });
+  const [hairLiveStats, setHairLiveStats] = useState({
+    hairTris: 0,
+    beardTris: 0,
+    eyebrowsTris: 0,
+    hairStrands: 0,
+    beardStrands: 0,
+    eyebrowsStrands: 0,
+    maskCount: 0,
+  });
   const hairBakeRef = useRef<((layer: HairLoomLayer) => HairBakePayload | null) | null>(null);
+  const hairGrowFromMaskRef = useRef<((opts: { layer: HairLoomLayer; length: number; density: number; width: number }) => void) | null>(null);
+  const hairSimulateFallRef = useRef<((layer: HairLoomLayer, gravity: number) => void) | null>(null);
 
   // Saved Libraries (Wardrobe & Hairstyles)
   const [savedWardrobe, setSavedWardrobe] = useState<SavedWardrobeItem[]>([]);
@@ -509,7 +555,7 @@ export function App() {
             setLoading(false);
           }
         });
-    }, 170);
+    }, 380);
     return () => clearTimeout(timer);
   }, [meshOnlyKey, isClothDesignerActive]);
 
@@ -582,6 +628,35 @@ export function App() {
         return;
       }
 
+      // Wardrobe Studio Blender 3D Cloth Controls (G = Move, R = Rotate, S = Scale + X/Y/Z Axis Lock!)
+      if (
+        workspaceMode === 'wardrobe' &&
+        wardrobeSubMode === 'designer' &&
+        !clothSimRunning &&
+        !mod &&
+        !e.altKey &&
+        !modalActiveRef.current
+      ) {
+        if (lower === 'g') {
+          e.preventDefault();
+          setClothGizmoMode('translate');
+          modalTriggerRef.current?.('grab');
+          return;
+        }
+        if (lower === 'r') {
+          e.preventDefault();
+          setClothGizmoMode('rotate');
+          modalTriggerRef.current?.('rotate');
+          return;
+        }
+        if (lower === 's') {
+          e.preventDefault();
+          setClothGizmoMode('scale');
+          modalTriggerRef.current?.('scale');
+          return;
+        }
+      }
+
       // Animation Studio Blender Shortcuts
       if (workspaceMode === 'animation') {
         if (mod && lower === 'c') {
@@ -637,7 +712,7 @@ export function App() {
           setPoseMode(true);
           setGizmoMode('translate');
           setAxisLock('XYZ');
-          if (!selectedIKHandle) setSelectedIKHandle('IK_Hand_R');
+          if (!selectedIKHandle) setSelectedIKHandle(selectedBone === 'Hips' ? 'CTRL_COG' : 'IK_Hand_R');
           modalTriggerRef.current?.('grab');
           return;
         }
@@ -681,8 +756,8 @@ export function App() {
         }
       }
 
-      // Wireframe toggle (Z outside Pose Mode)
-      if (!mod && !e.altKey && lower === 'z' && !(workspaceMode === 'animation' && poseMode)) {
+      // Wireframe toggle (Z outside Pose Mode & Modal Transforms)
+      if (!mod && !e.altKey && lower === 'z' && !modalActiveRef.current && !(workspaceMode === 'animation' && poseMode)) {
         e.preventDefault();
         cameraPresetRef.current?.('wireframe');
         return;
@@ -811,6 +886,18 @@ export function App() {
           bottom: 'sewn_trousers',
           bottom_custom_mhclo: res.asset_id,
           bottom_textile: { ...spec.clothing.bottom_textile, ...texPatch },
+        });
+      } else if (res.slot === 'footwear') {
+        updateSection('clothing', {
+          footwear: 'sneakers',
+          footwear_color: firstPieceColor,
+          footwear_custom_mhclo: res.asset_id,
+        });
+      } else if (res.slot === 'headgear') {
+        updateSection('hair', {
+          headwear: 'baseball_cap',
+          headwear_color: firstPieceColor,
+          headwear_custom_mhclo: res.asset_id,
         });
       } else {
         updateSection('clothing', {
@@ -946,13 +1033,27 @@ export function App() {
     handleEquipSavedHair(item);
   };
 
-  // Keep Hair Loom cleanly scoped to the Hair workspace so tools never fight each other!
+  // Auto-persist Hair Loom draft to localStorage so sculpted Hair/Beard/Eyebrows are NEVER lost!
   useEffect(() => {
-    if (workspaceMode !== 'hair' && hairLoomActive) {
-      setHairLoomActive(false);
+    try {
+      localStorage.setItem(HAIR_LOOM_STORAGE_KEY, JSON.stringify(hairLoomProject));
+    } catch {
+      // ignore quota errors
+    }
+  }, [hairLoomProject]);
+
+  // When leaving Hair Studio, pause active sculpting brush to Orbit (NEVER discard/hide Hair Loom draft!)
+  useEffect(() => {
+    if (workspaceMode !== 'hair' && hairBrushTool !== 'orbit') {
       setHairBrushTool('orbit');
     }
-  }, [workspaceMode, hairLoomActive]);
+    if (workspaceMode !== 'wardrobe' && pickBodyZone3D) {
+      setPickBodyZone3D(false);
+    }
+    if (workspaceMode !== 'design' && decalPlaceMode) {
+      setDecalPlaceMode(false);
+    }
+  }, [workspaceMode]);
 
   // Pressing Esc while grooming hair returns immediately to Orbit mode
   useEffect(() => {
@@ -982,10 +1083,25 @@ export function App() {
     });
   };
 
+  const handlePlaceBodyDecalUV = useCallback((decalId: string, u: number, v: number) => {
+    setSpec((prev) => ({
+      ...prev,
+      skin: {
+        ...prev.skin,
+        body_decals: (prev.skin.body_decals || []).map((d) =>
+          d.id === decalId
+            ? { ...d, u: Math.round(u * 1000) / 1000, v: Math.round(v * 1000) / 1000 }
+            : d
+        ),
+      },
+    }));
+    flashToast(`Moved body decal to UV (${u.toFixed(2)}, ${v.toFixed(2)})!`);
+  }, []);
+
   const handleBakeHairLoomLayer = async (layer: HairLoomLayer, name: string) => {
     const payload = hairBakeRef.current?.(layer);
     if (!payload) {
-      setError(`Draw or choose a starter ${layer} first before baking.`);
+      setError(`Draw, mask, or choose a starter ${layer} first before baking.`);
       return;
     }
     setHairBaking(true);
@@ -1008,12 +1124,20 @@ export function App() {
         ...spec.hair,
         ...(layer === 'beard'
           ? { beard_custom_mhclo: res.asset_id }
-          : { hair_custom_mhclo: res.asset_id, style: 'side_part' }),
+          : layer === 'eyebrows'
+            ? { eyebrows_custom_mhclo: res.asset_id }
+            : { hair_custom_mhclo: res.asset_id, style: 'side_part' }),
       };
 
       pushHistorySnapshot(true);
       setSpec((prev) => ({ ...prev, hair: nextHair }));
-      setHairLoomActive(false);
+      // Remove only the baked layer's draft strands/masks so the baked rigged mesh displays cleanly without losing other layers!
+      setHairLoomProject((prev) => ({
+        ...prev,
+        strands: prev.strands.filter((s) => s.layer !== layer),
+        maskPoints: (prev.maskPoints || []).filter((m) => m.layer !== layer),
+        pins: layer === 'hair' ? [] : prev.pins,
+      }));
       setHairBrushTool('orbit');
 
       const thumb = captureSnapshotRef.current?.() ?? null;
@@ -1037,7 +1161,7 @@ export function App() {
   };
 
   const handleExportModularGlb = async (
-    kind: 'hair' | 'beard' | 'hair_and_beard',
+    kind: 'hair' | 'beard' | 'eyebrows' | 'hair_and_beard',
     attachMode: 'head_attachment' | 'skinned',
     filename: string
   ) => {
@@ -1045,11 +1169,12 @@ export function App() {
     setError(null);
     try {
       let exportSpec = spec;
-      // If user is live-editing Hair Loom and hasn't baked the requested layer yet, auto-bake it seamlessly first!
-      if (hairLoomActive && hairBakeRef.current) {
+      // If user has live unbaked Hair Loom draft for the requested layer, auto-bake it seamlessly first!
+      if (hairBakeRef.current) {
         const layersToBake: HairLoomLayer[] =
           kind === 'hair_and_beard' ? ['hair', 'beard'] : [kind];
         const nextHair = { ...exportSpec.hair };
+        let bakedAny = false;
         for (const lyr of layersToBake) {
           const p = hairBakeRef.current(lyr);
           if (p) {
@@ -1066,11 +1191,15 @@ export function App() {
               head_radius: p.headRadius,
             });
             if (lyr === 'beard') nextHair.beard_custom_mhclo = baked.asset_id;
+            else if (lyr === 'eyebrows') nextHair.eyebrows_custom_mhclo = baked.asset_id;
             else nextHair.hair_custom_mhclo = baked.asset_id;
+            bakedAny = true;
           }
         }
-        exportSpec = { ...exportSpec, hair: nextHair };
-        setSpec(exportSpec);
+        if (bakedAny) {
+          exportSpec = { ...exportSpec, hair: nextHair };
+          setSpec(exportSpec);
+        }
       }
 
       const downloadedName = await downloadModularAssetGlb(exportSpec, kind, attachMode, filename);
@@ -1475,6 +1604,7 @@ export function App() {
         rotateX?: number;
         rotateY?: number;
         rotateZ?: number;
+        scale?: number;
         flipNormal?: boolean;
       }
     ) => {
@@ -1512,7 +1642,7 @@ export function App() {
             </div>
             <span className="text-[13px] font-semibold tracking-tight text-white">Manas</span>
             <span className="rounded-full border border-white/[0.14] bg-white/[0.06] px-2 py-0.5 font-mono text-[9.5px] font-semibold text-zinc-300">
-              v5.0
+              v6.0
             </span>
           </div>
 
@@ -1685,12 +1815,26 @@ export function App() {
                 ? spec.clothing.bottom_textile.primary_color
                 : clothPatternProject.slot === 'drape'
                   ? spec.clothing.drape_textile.primary_color
-                  : spec.clothing.top_textile.primary_color
+                  : clothPatternProject.slot === 'footwear'
+                    ? spec.clothing.footwear_color
+                    : clothPatternProject.slot === 'headgear'
+                      ? spec.hair.headwear_color
+                      : spec.clothing.top_textile.primary_color
             }
             clothResetToken={clothResetToken}
             clothBakeRef={clothBakeRef}
             selectedClothPieceId={selectedClothPieceId}
+            onSelectClothPiece={setSelectedClothPieceId}
+            clothGizmoMode={clothGizmoMode}
+            onClothGizmoModeChange={setClothGizmoMode}
+            pickBodyZone3D={pickBodyZone3D}
+            onPickedBodyZone3D={(zone) => {
+              setLastPickedZone3D({ zone, nonce: Date.now() });
+              setPickBodyZone3D(false);
+              flashToast(`Assigned 3D Body Zone: ${zone.replace(/_/g, ' ')}`);
+            }}
             onUpdateClothPiece3D={handleUpdateClothPiece3D}
+            pinFeetRootIK={pinFeetRootIK}
             modalTriggerRef={modalTriggerRef}
             modalActiveRef={modalActiveRef}
             hairLoomActive={workspaceMode === 'hair' && hairLoomActive}
@@ -1701,7 +1845,17 @@ export function App() {
             hairPinStyle={hairPinStyle}
             onUpdateHairLoomProject={handleChangeHairLoomProject}
             hairBakeRef={hairBakeRef}
+            hairGrowFromMaskRef={hairGrowFromMaskRef}
+            hairSimulateFallRef={hairSimulateFallRef}
             onHairLoomStats={setHairLiveStats}
+            bodySculptActive={bodySculptActive && activeTab === 'body'}
+            bodyParams={spec.body}
+            faceParams={spec.face}
+            onPatchBody={(patch) => updateSection('body', patch)}
+            onPatchFace={(patch) => updateSection('face', patch)}
+            decalPlaceMode={decalPlaceMode && activeTab === 'body'}
+            activeDecalId={activeDecalId}
+            onPlaceBodyDecalUV={handlePlaceBodyDecalUV}
           />
 
           {workspaceMode !== 'animation' ? (
@@ -1861,6 +2015,7 @@ export function App() {
                   <div className="space-y-3.5">
                     <SmartRandomizerPanel
                       filters={randFilters}
+                      savedWardrobe={savedWardrobe}
                       onChange={(patch) => setRandFilters((prev) => ({ ...prev, ...patch }))}
                       onRun={handleFilteredRandomize}
                       busy={randomizing}
@@ -1909,7 +2064,20 @@ export function App() {
                     spec={spec}
                     onPatchBody={(patch) => updateSection('body', patch)}
                     onPatchFace={(patch) => updateSection('face', patch)}
+                    onPatchSkin={(patch) => updateSection('skin', patch)}
                     onToggleModesty={(enabled) => updateSection('clothing', { modesty_underwear: enabled })}
+                    bodySculptActive={bodySculptActive}
+                    onToggleBodySculpt={(v) => {
+                      setBodySculptActive(v);
+                      if (v) setDecalPlaceMode(false);
+                    }}
+                    activeDecalId={activeDecalId}
+                    onSelectDecalId={setActiveDecalId}
+                    decalPlaceMode={decalPlaceMode}
+                    onToggleDecalPlaceMode={(v) => {
+                      setDecalPlaceMode(v);
+                      if (v) setBodySculptActive(false);
+                    }}
                   />
                 )}
 
@@ -2609,6 +2777,11 @@ export function App() {
                     onUndo={handleUndoPattern}
                     onRedo={handleRedoPattern}
                     onError={(m) => setError(m)}
+                    pickBodyZone3D={pickBodyZone3D}
+                    onTogglePickBodyZone3D={() => setPickBodyZone3D((v) => !v)}
+                    lastPickedZone3D={lastPickedZone3D}
+                    clothGizmoMode={clothGizmoMode}
+                    onChangeClothGizmoMode={setClothGizmoMode}
                   />
                 </div>
               ) : (
@@ -2674,6 +2847,16 @@ export function App() {
                 onChangeHairBrushStrength={setHairBrushStrength}
                 onChangeHairPinStyle={setHairPinStyle}
                 onHairUndo={handleHairUndo}
+                onGrowFromMask={(opts) => {
+                  setHairLoomActive(true);
+                  hairGrowFromMaskRef.current?.(opts);
+                  setHairBrushTool('comb');
+                  flashToast(`Grew ${opts.layer} strands & cleared root mask — click Simulate Fall for smooth natural drape!`);
+                }}
+                onSimulateHairFall={(layer, gravityStrength) => {
+                  hairSimulateFallRef.current?.(layer, gravityStrength);
+                  flashToast(`Running smooth GPU hair drop physics on ${layer}…`);
+                }}
                 onBakeHairLoomLayer={handleBakeHairLoomLayer}
                 onExportModularGlb={handleExportModularGlb}
                 onFocusHead={() => cameraPresetRef.current?.('face')}
@@ -2738,6 +2921,8 @@ export function App() {
                     setError(e.message);
                   }
                 }}
+                pinFeetRootIK={pinFeetRootIK}
+                onTogglePinFeetRootIK={() => setPinFeetRootIK((v) => !v)}
                 onError={(m) => setError(m)}
                 onToast={(m) => flashToast(m)}
               />

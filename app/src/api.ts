@@ -424,7 +424,7 @@ export async function deleteHairFromLibrary(name: string): Promise<SavedHairstyl
 
 export async function bakeCustomClothPattern(payload: {
   name: string;
-  slot: 'top' | 'bottom' | 'drape';
+  slot: 'top' | 'bottom' | 'drape' | 'footwear' | 'headgear';
   positions: number[];
   uvs: number[];
   indices: number[];
@@ -439,7 +439,7 @@ export async function bakeCustomClothPattern(payload: {
 }): Promise<{
   baked: boolean;
   asset_id: string;
-  slot: 'top' | 'bottom' | 'drape';
+  slot: 'top' | 'bottom' | 'drape' | 'footwear' | 'headgear';
   verts: number;
   tris: number;
   buttons?: number;
@@ -456,7 +456,7 @@ export async function bakeCustomClothPattern(payload: {
 
 export async function bakeHairLoomAsset(payload: {
   name: string;
-  category: 'hair' | 'beard';
+  category: 'hair' | 'beard' | 'eyebrows';
   geometry_mode: 'stylized_locks' | 'alpha_cards';
   positions: number[];
   uvs: number[];
@@ -468,7 +468,7 @@ export async function bakeHairLoomAsset(payload: {
 }): Promise<{
   kind: string;
   asset_id: string;
-  category: 'hair' | 'beard';
+  category: 'hair' | 'beard' | 'eyebrows';
   geometry_mode: 'stylized_locks' | 'alpha_cards';
   verts: number;
   tris: number;
@@ -488,7 +488,7 @@ export async function bakeHairLoomAsset(payload: {
 
 export async function downloadModularAssetGlb(
   spec: CharacterSpec,
-  assetKind: 'hair' | 'beard' | 'hair_and_beard',
+  assetKind: 'hair' | 'beard' | 'eyebrows' | 'hair_and_beard',
   attachMode: 'head_attachment' | 'skinned',
   customFilename?: string
 ): Promise<string> {

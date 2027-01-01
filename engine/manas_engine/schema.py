@@ -259,6 +259,21 @@ class FaceTextureOverlay(BaseModel):
     match_skin_tone: bool = True
 
 
+class BodyDecal(BaseModel):
+    """Custom PNG or preset decal (tattoos, body hair, scars, mehndi) placed anywhere on the 3D body UV."""
+
+    id: str = "bdecal_1"
+    name: str = "Body Decal"
+    preset: str = "custom"  # custom | chest_hair | arm_hair | scar_slash | tattoo_om | tattoo_mandala | tattoo_mehndi | tattoo_tribal
+    image_b64: Optional[str] = None
+    u: float = Field(0.50, ge=0.0, le=1.0)
+    v: float = Field(0.50, ge=0.0, le=1.0)
+    scale: float = Field(0.14, ge=0.02, le=0.85)
+    rotation_deg: float = Field(0.0, ge=-180.0, le=180.0)
+    opacity: float = Field(0.88, ge=0.05, le=1.0)
+    tint_color: str = "#1a1412"
+
+
 class SkinParams(BaseModel):
     melanin: float = Field(0.55, ge=0.0, le=1.0)
     undertone: float = Field(0.25, ge=-1.0, le=1.0)
@@ -273,6 +288,7 @@ class SkinParams(BaseModel):
     custom_skin_blend: float = Field(0.9, ge=0.0, le=1.0)
     custom_eye_texture_b64: Optional[str] = None
     face_overlay: FaceTextureOverlay = Field(default_factory=FaceTextureOverlay)
+    body_decals: List[BodyDecal] = Field(default_factory=list)
 
 
 class HairParams(BaseModel):
@@ -288,13 +304,14 @@ class HairParams(BaseModel):
     headwear: HeadwearStyle = "none"
     headwear_color: str = "#d95b26"
     headwear_accent: str = "#f2c14e"
-    # Universal texture slots & custom hair/headwear/beard mesh support
+    # Universal texture slots & custom hair/headwear/beard/eyebrows mesh support
     custom_hair_texture_b64: Optional[str] = None
     custom_hair_blend: float = Field(0.85, ge=0.0, le=1.0)
     custom_headwear_texture_b64: Optional[str] = None
     custom_headwear_blend: float = Field(0.9, ge=0.0, le=1.0)
     hair_custom_mhclo: Optional[str] = None
     beard_custom_mhclo: Optional[str] = None
+    eyebrows_custom_mhclo: Optional[str] = None
     headwear_custom_mhclo: Optional[str] = None
     # Hair Loom Barber Under-Shade Fade parameters
     beard_cheek_height: float = Field(0.5, ge=0.0, le=1.0)
@@ -437,7 +454,7 @@ class SavedHairstyleItem(BaseModel):
     """Reusable custom sculpted hairstyle or beard stored in the persistent Manas Hair Library."""
 
     name: str = "My_Hairstyle"
-    kind: Literal["hair", "beard", "hair_and_beard"] = "hair"
+    kind: Literal["hair", "beard", "eyebrows", "hair_and_beard"] = "hair"
     description: str = ""
     thumbnail_b64: Optional[str] = None
     hair: HairParams = Field(default_factory=HairParams)
@@ -516,8 +533,10 @@ class RandomizeFilters(BaseModel):
     headwear_mode: Literal["allow", "exclude", "keep"] = "exclude"
     glasses_mode: Literal["allow", "exclude", "keep"] = "allow"
     randomize_clothing: bool = True
+    clothing_source: Literal["saved_only", "keep", "procedural"] = "saved_only"
+    saved_wardrobe_names: List[str] = Field(default_factory=list)
     wardrobe_theme: Literal["mixed", "urban_modern", "traditional_everyday", "festive", "casual_rural"] = "mixed"
-    randomize_footwear: bool = True
+    randomize_footwear: bool = False
     current_spec: Optional[CharacterSpec] = None
 
 

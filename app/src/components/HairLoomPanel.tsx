@@ -7,7 +7,9 @@ import {
   FlipHorizontal2,
   Layers,
   Minimize2,
+  Paintbrush,
   Pin,
+  Play,
   Plus,
   Scissors,
   Sparkles,
@@ -20,6 +22,8 @@ import {
 import type { CharacterSpec, FacialHairStyle } from '../types';
 import {
   BEARD_LOOM_STARTERS,
+  DEFAULT_EYEBROWS_MODIFIERS,
+  EYEBROWS_LOOM_STARTERS,
   HAIR_LOOM_STARTERS,
   type HairBrushTool,
   type HairGeometryMode,
@@ -42,7 +46,14 @@ interface HairLoomPanelProps {
   canUndo: boolean;
   baking: boolean;
   exportingModular: boolean;
-  liveStats: { hairTris: number; beardTris: number; hairStrands: number; beardStrands: number };
+  liveStats: {
+    hairTris: number;
+    beardTris: number;
+    eyebrowsTris?: number;
+    hairStrands: number;
+    beardStrands: number;
+    eyebrowsStrands?: number;
+  };
   onToggleActive: (active: boolean) => void;
   onChangeProject: (next: HairLoomProject, pushHistory?: boolean) => void;
   onChangeBrushTool: (tool: HairBrushTool) => void;
@@ -50,9 +61,11 @@ interface HairLoomPanelProps {
   onChangeBrushStrength: (s: number) => void;
   onChangePinStyle: (style: HairPinStyle) => void;
   onUndo: () => void;
+  onGrowFromMask: (opts: { layer: HairLoomLayer; length: number; density: number; width: number }) => void;
+  onSimulateHairFall: (layer: HairLoomLayer, gravityStrength: number) => void;
   onBakeLayer: (layer: HairLoomLayer, name: string) => Promise<void>;
   onExportModularGlb: (
-    kind: 'hair' | 'beard' | 'hair_and_beard',
+    kind: 'hair' | 'beard' | 'eyebrows' | 'hair_and_beard',
     attachMode: 'head_attachment' | 'skinned',
     filename: string
   ) => Promise<void>;
@@ -66,14 +79,16 @@ const BRUSH_BUTTONS: {
   hint: string;
   icon: React.ReactNode;
 }[] = [
-  { id: 'orbit', label: 'Orbit', hint: 'Rotate & zoom camera safely', icon: <Compass className="h-3.5 w-3.5" /> },
-  { id: 'add', label: 'Add', hint: 'Draw new hair or beard locks directly on 3D head/jaw', icon: <Plus className="h-3.5 w-3.5" /> },
+  { id: 'mask', label: 'Mask', hint: 'Stamp/paint root zone where hair cards or locks grow from', icon: <Paintbrush className="h-3.5 w-3.5" /> },
+  { id: 'mask_erase', label: 'Unmask', hint: 'Erase painted root mask area', icon: <Eraser className="h-3.5 w-3.5" /> },
+  { id: 'add', label: 'Draw', hint: 'Draw individual locks directly on 3D head, jaw, or brow', icon: <Plus className="h-3.5 w-3.5" /> },
   { id: 'comb', label: 'Comb', hint: 'Sweep & direct strands cleanly', icon: <Wind className="h-3.5 w-3.5" /> },
   { id: 'cut', label: 'Cut', hint: 'Swipe across strands to trim or remove', icon: <Scissors className="h-3.5 w-3.5" /> },
   { id: 'puff', label: 'Puff', hint: 'Inflate roots & add bouncy volume', icon: <Waves className="h-3.5 w-3.5" /> },
   { id: 'pinch', label: 'Pinch', hint: 'Taper tips into sharp locks or mustache curls', icon: <Minimize2 className="h-3.5 w-3.5" /> },
   { id: 'smooth', label: 'Smooth', hint: 'Relax kinks & tidy overlapping locks', icon: <Wand2 className="h-3.5 w-3.5" /> },
   { id: 'tie_pin', label: 'Tie Pin', hint: 'Click head to gather into Ponytail, Bun or Braid', icon: <Pin className="h-3.5 w-3.5" /> },
+  { id: 'orbit', label: 'Orbit', hint: 'Pure camera orbit (Middle / Right / Shift+Drag always orbits with ANY brush!)', icon: <Compass className="h-3.5 w-3.5" /> },
 ];
 
 const SWATCHES = ['#110e0d', '#1f1611', '#38251a', '#593924', '#855834', '#5c606a', '#c9cdd4'];
@@ -107,6 +122,8 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
   onChangeBrushStrength,
   onChangePinStyle,
   onUndo,
+  onGrowFromMask,
+  onSimulateHairFall,
   onBakeLayer,
   onExportModularGlb,
   onChangeHairSpec,
@@ -115,14 +132,35 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
   const [bakeName, setBakeName] = useState(project.name || 'Custom_Hair');
   const [modularAttach, setModularAttach] = useState<'head_attachment' | 'skinned'>('head_attachment');
   const [modularName, setModularName] = useState('');
+  const [maskGrowLength, setMaskGrowLength] = useState(1.15);
+  const [maskGrowDensity, setMaskGrowDensity] = useState(2);
+  const [maskGrowWidth, setMaskGrowWidth] = useState(1.15);
+  const [simGravity, setSimGravity] = useState(1.0);
 
   const layer = project.activeLayer;
-  const mods: HairLoomModifiers = layer === 'beard' ? project.beardModifiers : project.modifiers;
-  const starters = layer === 'beard' ? BEARD_LOOM_STARTERS : HAIR_LOOM_STARTERS;
+  const mods: HairLoomModifiers =
+    layer === 'beard'
+      ? project.beardModifiers
+      : layer === 'eyebrows'
+        ? (project.eyebrowsModifiers || DEFAULT_EYEBROWS_MODIFIERS)
+        : project.modifiers;
+  const starters =
+    layer === 'beard'
+      ? BEARD_LOOM_STARTERS
+      : layer === 'eyebrows'
+        ? EYEBROWS_LOOM_STARTERS
+        : HAIR_LOOM_STARTERS;
+
+  const layerMaskCount = (project.maskPoints || []).filter((m) => m.layer === layer).length;
 
   const updateMods = (patch: Partial<HairLoomModifiers>) => {
     if (layer === 'beard') {
       onChangeProject({ ...project, beardModifiers: { ...project.beardModifiers, ...patch } }, false);
+    } else if (layer === 'eyebrows') {
+      onChangeProject(
+        { ...project, eyebrowsModifiers: { ...(project.eyebrowsModifiers || DEFAULT_EYEBROWS_MODIFIERS), ...patch } },
+        false
+      );
     } else {
       onChangeProject({ ...project, modifiers: { ...project.modifiers, ...patch } }, false);
     }
@@ -135,11 +173,9 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
     const otherLayerStrands = project.strands.filter((s) => s.layer !== layer);
     const nextStrands = [...otherLayerStrands, ...built.strands];
     const nextPins = layer === 'hair' ? built.pins : project.pins;
-    const nextMods =
-      layer === 'beard'
-        ? { ...project.beardModifiers, ...(built.modifiersPatch || {}) }
-        : { ...project.modifiers, ...(built.modifiersPatch || {}) };
+    const nextMods = { ...mods, ...(built.modifiersPatch || {}) };
 
+    const remainingMasks = (project.maskPoints || []).filter((m) => m.layer !== layer);
     if (!active) onToggleActive(true);
     setBakeName(found.label);
     onChangeProject(
@@ -147,8 +183,13 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
         ...project,
         name: found.label,
         strands: nextStrands,
+        maskPoints: remainingMasks,
         pins: nextPins,
-        ...(layer === 'beard' ? { beardModifiers: nextMods } : { modifiers: nextMods }),
+        ...(layer === 'beard'
+          ? { beardModifiers: nextMods }
+          : layer === 'eyebrows'
+            ? { eyebrowsModifiers: nextMods }
+            : { modifiers: nextMods }),
       },
       true
     );
@@ -156,17 +197,28 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
 
   const clearLayer = () => {
     const remaining = project.strands.filter((s) => s.layer !== layer);
+    const remainingMasks = (project.maskPoints || []).filter((m) => m.layer !== layer);
     onChangeProject(
       {
         ...project,
         strands: remaining,
+        maskPoints: remainingMasks,
         pins: layer === 'hair' ? [] : project.pins,
       },
       true
     );
   };
 
-  // Live lightweight 128px preview of the procedural Strand Atlas
+  const clearLayerMaskOnly = () => {
+    onChangeProject(
+      {
+        ...project,
+        maskPoints: (project.maskPoints || []).filter((m) => m.layer !== layer),
+      },
+      true
+    );
+  };
+
   const atlasPreviewUrl = useMemo(() => {
     const baked = bakeHairLoomAtlas(
       {
@@ -183,8 +235,14 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
   }, [mods.rootColor, mods.midColor, mods.tipColor, mods.graying, mods.oiledSheen, project.geometryMode]);
 
   const activePin = project.pins[0] ?? null;
-  const activeTris = layer === 'beard' ? liveStats.beardTris : liveStats.hairTris;
-  const activeStrands = layer === 'beard' ? liveStats.beardStrands : liveStats.hairStrands;
+  const activeTris =
+    layer === 'beard' ? liveStats.beardTris : layer === 'eyebrows' ? (liveStats.eyebrowsTris ?? 0) : liveStats.hairTris;
+  const activeStrands =
+    layer === 'beard'
+      ? liveStats.beardStrands
+      : layer === 'eyebrows'
+        ? (liveStats.eyebrowsStrands ?? 0)
+        : liveStats.hairStrands;
 
   return (
     <div className="space-y-3">
@@ -197,7 +255,7 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
               <span>Manas Hair Loom 3D</span>
             </div>
             <p className="mt-0.5 text-[10px] text-zinc-400">
-              Sculpt hair &amp; beards directly on the 3D head — zero nodes, 1-click game bake.
+              Paint root masks, simulate natural gravity drape, comb/cut &amp; bake — persists across tabs.
             </p>
           </div>
           <button
@@ -214,11 +272,11 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
                 : 'border-white/[0.15] bg-[#09090b] text-white hover:bg-white/[0.08]'
             }`}
           >
-            {active ? 'Live Editing' : 'Open Sculptor'}
+            {active ? 'Live Draft ON' : 'Open Sculptor'}
           </button>
         </div>
 
-        {/* Layer Switch (Hair vs Beard) + Geometry Mode (Stylized Locks vs Alpha Hair Cards) */}
+        {/* Layer Switch (Hair / Beard / Eyebrows) + Geometry Mode */}
         <div className="mt-3 space-y-2">
           <PillGroup<HairLoomLayer>
             label="Sculpt Layer"
@@ -229,7 +287,8 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
             }}
             options={[
               { value: 'hair', label: `Hair (${liveStats.hairStrands})` },
-              { value: 'beard', label: `Beard & Mustache (${liveStats.beardStrands})` },
+              { value: 'beard', label: `Beard (${liveStats.beardStrands})` },
+              { value: 'eyebrows', label: `Brows (${liveStats.eyebrowsStrands ?? 0})` },
             ]}
           />
           <PillGroup<HairGeometryMode>
@@ -256,30 +315,9 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
         </div>
       </div>
 
-      {/* 2. Editable Starter Guides (1-Click Jumpstart!) */}
-      <Section title={layer === 'beard' ? 'Editable Beard & Mustache Starters' : 'Editable Hair Starter Guides'} defaultOpen>
-        <div className="grid grid-cols-2 gap-1.5">
-          {starters.map((st) => (
-            <button
-              key={st.id}
-              type="button"
-              onClick={() => applyStarter(st.id)}
-              title={st.description}
-              className={`rounded-xl border px-2.5 py-2 text-left transition ${
-                project.name === st.label
-                  ? 'border-white bg-white text-black'
-                  : 'border-white/[0.08] bg-[#09090b] text-zinc-200 hover:border-white/25 hover:bg-white/[0.05]'
-              }`}
-            >
-              <div className="truncate text-[10.5px] font-semibold">{st.label}</div>
-            </button>
-          ))}
-        </div>
-      </Section>
-
-      {/* 3. Blender-Inspired 3D Groom Brushes */}
-      <Section title="3D Groom Brushes" defaultOpen>
-        <div className="grid grid-cols-4 gap-1.5">
+      {/* 2. 3D Groom Brushes + Root Mask & Natural Fall Physics */}
+      <Section title="3D Brushes, Root Mask & Natural Fall" defaultOpen>
+        <div className="grid grid-cols-5 gap-1">
           {BRUSH_BUTTONS.filter((b) => layer === 'hair' || b.id !== 'tie_pin').map((b) => (
             <button
               key={b.id}
@@ -290,7 +328,7 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
                 if (!active) onToggleActive(true);
                 onChangeBrushTool(b.id);
               }}
-              className={`flex flex-col items-center justify-center gap-1 rounded-xl border py-2 text-[10px] font-medium transition ${
+              className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border py-2 text-[9.5px] font-medium transition ${
                 brushTool === b.id
                   ? 'border-white bg-white text-black shadow-sm'
                   : 'border-white/[0.08] bg-[#09090b] text-zinc-300 hover:border-white/25 hover:text-white'
@@ -303,9 +341,8 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
         </div>
 
         <div className="rounded-xl border border-white/[0.07] bg-[#09090b] px-2.5 py-1.5 text-[10px] text-zinc-400">
-          {brushTool === 'orbit'
-            ? 'Orbit mode active: Left-Drag rotates camera. Pick Add, Comb, Cut, Puff, or Pinch to sculpt.'
-            : 'Left-Drag on 3D head to groom · Right-Drag or Alt+Drag orbits camera · Esc returns to Orbit.'}
+          <strong className="text-zinc-200">Always-On Orbit:</strong> Middle-Drag, Right-Drag, or{' '}
+          <kbd className="rounded bg-white/10 px-1 text-zinc-200">Shift</kbd>+Drag rotates camera with ANY brush active.
         </div>
 
         <div className="flex items-center justify-between gap-2">
@@ -332,21 +369,102 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
           <button
             type="button"
             onClick={clearLayer}
-            title={`Clear all ${layer} guides`}
+            title={`Clear all ${layer} guides & mask`}
             className="flex items-center gap-1 rounded-xl border border-white/[0.09] bg-[#09090b] px-2.5 py-1.5 text-[10.5px] font-medium text-zinc-400 transition hover:border-red-400/40 hover:text-red-300"
           >
-            <Eraser className="h-3.5 w-3.5" />
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
 
         {brushTool !== 'orbit' && (
           <div className="space-y-1 pt-0.5">
-            <SliderRow label="Brush Size" value={brushRadius} min={0.18} max={1.1} step={0.02} onChange={onChangeBrushRadius} />
+            <SliderRow label="Brush / Stamp Size" value={brushRadius} min={0.14} max={1.1} step={0.02} onChange={onChangeBrushRadius} />
             <SliderRow label="Brush Strength" value={brushStrength} min={0.15} max={1.0} step={0.05} onChange={onChangeBrushStrength} />
           </div>
         )}
 
-        {/* Tie Pin Options (when Tie Pin tool selected or Pin placed) */}
+        {/* Stamp/Mask Grow & Natural Gravity Fall Simulator Box */}
+        <div className="space-y-2 rounded-xl border border-white/[0.10] bg-[#09090b] p-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[10.5px] font-semibold text-white">
+              Root Mask Stamp ({layerMaskCount} pts) &amp; Drape Sim
+            </span>
+            {layerMaskCount > 0 && (
+              <button
+                type="button"
+                onClick={clearLayerMaskOnly}
+                className="text-[9.5px] text-zinc-400 hover:text-white"
+              >
+                Clear Mask
+              </button>
+            )}
+          </div>
+          <p className="text-[9.5px] text-zinc-400">
+            1. Pick <strong className="text-zinc-200">Mask</strong> &amp; stamp/paint root zones on head/face. 2. Click{' '}
+            <strong className="text-zinc-200">Grow</strong>. 3. Click <strong className="text-zinc-200">Simulate Fall</strong>, then Comb/Cut &amp; Bake!
+          </p>
+          <SliderRow
+            label="Grown Length"
+            value={maskGrowLength}
+            min={0.22}
+            max={3.4}
+            step={0.05}
+            onChange={setMaskGrowLength}
+          />
+          <SliderRow
+            label="Strands per Stamp"
+            value={maskGrowDensity}
+            min={1}
+            max={4}
+            step={1}
+            onChange={setMaskGrowDensity}
+          />
+          <SliderRow
+            label="Card / Lock Size"
+            value={maskGrowWidth}
+            min={0.45}
+            max={2.2}
+            step={0.05}
+            onChange={setMaskGrowWidth}
+          />
+          <SliderRow
+            label="Fall Gravity"
+            value={simGravity}
+            min={0.25}
+            max={2.0}
+            step={0.05}
+            onChange={setSimGravity}
+          />
+          <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+            <button
+              type="button"
+              disabled={layerMaskCount === 0}
+              data-testid="hair-grow-from-mask-btn"
+              onClick={() =>
+                onGrowFromMask({
+                  layer,
+                  length: layer === 'eyebrows' ? Math.min(0.45, maskGrowLength * 0.35) : maskGrowLength,
+                  density: maskGrowDensity,
+                  width: maskGrowWidth,
+                })
+              }
+              className="flex items-center justify-center gap-1 rounded-xl bg-white px-2.5 py-2 text-[10.5px] font-semibold text-black transition hover:bg-zinc-200 disabled:opacity-35"
+            >
+              <Sparkles className="h-3.5 w-3.5" /> Grow from Mask
+            </button>
+            <button
+              type="button"
+              disabled={activeStrands === 0}
+              data-testid="hair-simulate-fall-btn"
+              onClick={() => onSimulateHairFall(layer, simGravity)}
+              className="flex items-center justify-center gap-1 rounded-xl border border-white/[0.18] bg-white/[0.06] px-2.5 py-2 text-[10.5px] font-semibold text-white transition hover:bg-white hover:text-black disabled:opacity-35"
+            >
+              <Play className="h-3.5 w-3.5" /> Simulate Fall
+            </button>
+          </div>
+        </div>
+
+        {/* Tie Pin Options */}
         {layer === 'hair' && (brushTool === 'tie_pin' || activePin) && (
           <div className="space-y-2 rounded-xl border border-white/[0.10] bg-[#09090b] p-2.5">
             <div className="flex items-center justify-between">
@@ -367,13 +485,7 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
               onChange={(st) => {
                 onChangePinStyle(st);
                 if (activePin) {
-                  onChangeProject(
-                    {
-                      ...project,
-                      pins: [{ ...activePin, style: st }],
-                    },
-                    true
-                  );
+                  onChangeProject({ ...project, pins: [{ ...activePin, style: st }] }, true);
                 }
               }}
               options={[
@@ -414,130 +526,149 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
         )}
       </Section>
 
-      {/* 4. Non-Destructive Hair Modifiers (Replaces Complex Node Graphs!) */}
-      <Section title="Strand Modifiers (Auto-Fill & Style)" defaultOpen>
-        <SliderRow
-          label="Auto-Fill Children"
-          value={mods.childDensity}
-          min={0}
-          max={4}
-          step={1}
-          onChange={(v) => updateMods({ childDensity: Math.round(v) })}
-        />
-        <SliderRow label="Clump Tightness" value={mods.clumpStrength} min={0} max={1} onChange={(v) => updateMods({ clumpStrength: v })} />
-        <SliderRow label="Curl / Wave" value={mods.curlAmp} min={0} max={1} onChange={(v) => updateMods({ curlAmp: v })} />
-        <SliderRow label="Wave Frequency" value={mods.curlFreq} min={0.5} max={5} step={0.1} onChange={(v) => updateMods({ curlFreq: v })} />
-        <SliderRow label="Frizz / Flyaways" value={mods.frizz} min={0} max={1} onChange={(v) => updateMods({ frizz: v })} />
-        <SliderRow label="Lock Width" value={mods.widthScale} min={0.4} max={2.0} step={0.05} onChange={(v) => updateMods({ widthScale: v })} />
-        <SliderRow label="Tip Taper" value={mods.tipTaper} min={0.1} max={1.0} step={0.05} onChange={(v) => updateMods({ tipTaper: v })} />
-        <SliderRow label="Gravity Drape" value={mods.gravity} min={0} max={1} onChange={(v) => updateMods({ gravity: v })} />
+      {/* 3. Editable Starter Guides */}
+      <Section
+        title={
+          layer === 'beard'
+            ? 'Editable Beard & Mustache Starters'
+            : layer === 'eyebrows'
+              ? 'Editable 3D Eyebrow Starters'
+              : 'Editable Hair Starter Guides'
+        }
+        defaultOpen
+      >
+        <div className="grid grid-cols-2 gap-1.5">
+          {starters.map((st) => (
+            <button
+              key={st.id}
+              type="button"
+              onClick={() => applyStarter(st.id)}
+              title={st.description}
+              className={`rounded-xl border px-2.5 py-2 text-left transition ${
+                project.name === st.label
+                  ? 'border-white bg-white text-black'
+                  : 'border-white/[0.08] bg-[#09090b] text-zinc-200 hover:border-white/25 hover:bg-white/[0.05]'
+              }`}
+            >
+              <div className="truncate text-[10.5px] font-semibold">{st.label}</div>
+            </button>
+          ))}
+        </div>
+      </Section>
+
+      {/* 4. Non-Destructive Hair Modifiers */}
+      <Section title="Strand Modifiers (Auto-Fill & Style)" defaultOpen={false}>
+        <SliderRow label="Auto-Fill Children" value={mods.childDensity} min={0} max={4} step={1} onChange={(v) => updateMods({ childDensity: v })} />
+        <SliderRow label="Clump Tightness" value={mods.clumpStrength} min={0} max={1} step={0.02} onChange={(v) => updateMods({ clumpStrength: v })} />
+        <SliderRow label="Curl / Wave" value={mods.curlAmp} min={0} max={1} step={0.02} onChange={(v) => updateMods({ curlAmp: v })} />
+        <SliderRow label="Wave Frequency" value={mods.curlFreq} min={0.6} max={5.0} step={0.1} onChange={(v) => updateMods({ curlFreq: v })} />
+        <SliderRow label="Frizz / Flyaways" value={mods.frizz} min={0} max={0.85} step={0.02} onChange={(v) => updateMods({ frizz: v })} />
+        <SliderRow label="Lock / Card Width" value={mods.widthScale} min={0.35} max={2.0} step={0.05} onChange={(v) => updateMods({ widthScale: v })} />
+        <SliderRow label="Tip Taper" value={mods.tipTaper} min={0.1} max={0.98} step={0.02} onChange={(v) => updateMods({ tipTaper: v })} />
+        <SliderRow label="Gravity Drape" value={mods.gravity} min={0} max={1} step={0.02} onChange={(v) => updateMods({ gravity: v })} />
         {layer === 'hair' && (
           <ToggleRow
-            label="Scalp Under-Cap"
-            hint="Prevents any bald skin gaps between layered cards"
+            label="Tight Scalp Under-Cap (No Bald Gaps)"
             checked={mods.includeScalpCap}
             onChange={(v) => updateMods({ includeScalpCap: v })}
           />
         )}
       </Section>
 
-      {/* 5. Barber Skin Under-Shade (Hybrid Layer for Natural Beard Fades!) */}
+      {/* 5. Hybrid Beard Barber Under-Shade */}
       {layer === 'beard' && (
         <Section title="Barber Skin Under-Shade (Fade Layer)" defaultOpen>
           <SelectRow
             label="Under-Shade Base"
             value={spec.hair.facial_hair}
             options={FACIAL_FADE_STYLES}
-            onChange={(v) => onChangeHairSpec({ facial_hair: v })}
+            onChange={(v) => onChangeHairSpec({ facial_hair: v as FacialHairStyle })}
           />
-          {spec.hair.facial_hair !== 'none' && (
-            <>
-              <SliderRow
-                label="Stubble Density"
-                value={spec.hair.facial_hair_density}
-                min={0.1}
-                max={1}
-                onChange={(v) => onChangeHairSpec({ facial_hair_density: v })}
-              />
-              <SliderRow
-                label="Cheek Line Height"
-                value={spec.hair.beard_cheek_height ?? 0.5}
-                min={0}
-                max={1}
-                onChange={(v) => onChangeHairSpec({ beard_cheek_height: v })}
-              />
-              <SliderRow
-                label="Neckline Trim"
-                value={spec.hair.beard_neck_trim ?? 0.5}
-                min={0}
-                max={1}
-                onChange={(v) => onChangeHairSpec({ beard_neck_trim: v })}
-              />
-              <SliderRow
-                label="Fade Softness"
-                value={spec.hair.beard_fade_softness ?? 0.45}
-                min={0.05}
-                max={1}
-                onChange={(v) => onChangeHairSpec({ beard_fade_softness: v })}
-              />
-              <SliderRow
-                label="Sideburn Length"
-                value={spec.hair.beard_sideburn_length ?? 0.55}
-                min={0}
-                max={1}
-                onChange={(v) => onChangeHairSpec({ beard_sideburn_length: v })}
-              />
-            </>
-          )}
+          <SliderRow
+            label="Stubble Density"
+            value={spec.hair.facial_hair_density}
+            min={0}
+            max={1}
+            step={0.02}
+            onChange={(v) => onChangeHairSpec({ facial_hair_density: v })}
+          />
+          <SliderRow
+            label="Cheek Line Height"
+            value={spec.hair.beard_cheek_height ?? 0.5}
+            min={0}
+            max={1}
+            step={0.02}
+            onChange={(v) => onChangeHairSpec({ beard_cheek_height: v })}
+          />
+          <SliderRow
+            label="Neckline Trim"
+            value={spec.hair.beard_neck_trim ?? 0.5}
+            min={0}
+            max={1}
+            step={0.02}
+            onChange={(v) => onChangeHairSpec({ beard_neck_trim: v })}
+          />
+          <SliderRow
+            label="Fade Softness"
+            value={spec.hair.beard_fade_softness ?? 0.45}
+            min={0.05}
+            max={1}
+            step={0.02}
+            onChange={(v) => onChangeHairSpec({ beard_fade_softness: v })}
+          />
+          <SliderRow
+            label="Sideburn Length"
+            value={spec.hair.beard_sideburn_length ?? 0.55}
+            min={0}
+            max={1}
+            step={0.02}
+            onChange={(v) => onChangeHairSpec({ beard_sideburn_length: v })}
+          />
         </Section>
       )}
 
-      {/* 6. Color, Root-to-Tip Gradient & Live Strand Atlas Preview */}
+      {/* 6. Color, Sheen & Live Strand Atlas Preview */}
       <Section title="Color, Sheen & Strand Atlas" defaultOpen={false}>
-        <ColorRow
-          label="Root Color"
-          value={mods.rootColor}
-          swatches={SWATCHES}
-          onChange={(c) => {
-            updateMods({ rootColor: c });
-            onChangeHairSpec({ color: c });
-          }}
-        />
-        <ColorRow label="Mid Color" value={mods.midColor} swatches={SWATCHES} onChange={(c) => updateMods({ midColor: c })} />
-        <ColorRow label="Tip Color" value={mods.tipColor} swatches={SWATCHES} onChange={(c) => updateMods({ tipColor: c })} />
-        <SliderRow label="Salt & Pepper Gray" value={mods.graying} min={0} max={1} onChange={(v) => updateMods({ graying: v })} />
-        <SliderRow label="Oiled Sheen / Gloss" value={mods.oiledSheen} min={0} max={1} onChange={(v) => updateMods({ oiledSheen: v })} />
-
-        <div className="flex items-center gap-3 rounded-xl border border-white/[0.08] bg-[#09090b] p-2">
+        <ColorRow label="Root Color" value={mods.rootColor} onChange={(c) => updateMods({ rootColor: c })} swatches={SWATCHES} />
+        <ColorRow label="Mid Color" value={mods.midColor} onChange={(c) => updateMods({ midColor: c })} swatches={SWATCHES} />
+        <ColorRow label="Tip Color" value={mods.tipColor} onChange={(c) => updateMods({ tipColor: c })} swatches={SWATCHES} />
+        <SliderRow label="Salt & Pepper Graying" value={mods.graying} min={0} max={1} step={0.02} onChange={(v) => updateMods({ graying: v })} />
+        <SliderRow label="Oiled Sheen / Gloss" value={mods.oiledSheen} min={0} max={1} step={0.02} onChange={(v) => updateMods({ oiledSheen: v })} />
+        <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#09090b] p-2">
           <img
             src={atlasPreviewUrl}
-            alt="Live procedural hair strand atlas"
-            className="h-14 w-14 shrink-0 rounded-lg border border-white/[0.12] bg-zinc-900 object-cover"
+            alt="Generated Hair Strand Atlas"
+            className="h-14 w-14 shrink-0 rounded-lg border border-white/15 bg-black object-cover"
           />
           <div className="text-[10px] leading-relaxed text-zinc-400">
-            <div className="font-semibold text-white">
-              {project.geometryMode === 'alpha_cards' ? '4-Lane Alpha Card Atlas' : 'Sculpted Lock Shader Atlas'}
+            <div className="font-semibold text-zinc-200">
+              {project.geometryMode === 'alpha_cards' ? '4-Lane Alpha Card Atlas' : 'Stylized Strand Shader'}
             </div>
-            Auto-baked with Albedo + Alpha + Anisotropic Normal Map on Bake.
+            Auto-baked with alpha feathering &amp; anisotropic normals for Godot 4.
           </div>
         </div>
       </Section>
 
-      {/* 7. 1-Click Game-Ready Bake & Modular Standalone .GLB Export */}
+      {/* 7. 1-Click Bake to Character & Standalone Modular Asset Export */}
       <Section title="Bake & Modular Godot .GLB Export" defaultOpen>
         <div className="space-y-2">
           <input
             type="text"
             value={bakeName}
             onChange={(e) => setBakeName(e.target.value)}
-            placeholder={layer === 'beard' ? 'e.g. Royal_Handlebar_Beard' : 'e.g. Hero_SidePart_Hair'}
-            className="w-full rounded-xl border border-white/[0.10] bg-[#09090b] px-3 py-2 text-[11px] text-white outline-none placeholder:text-zinc-500 focus:border-white/40"
+            placeholder={layer === 'beard' ? 'Beard asset name...' : layer === 'eyebrows' ? 'Eyebrows asset name...' : 'Hairstyle asset name...'}
+            className="w-full rounded-xl border border-white/[0.10] bg-[#09090b] px-3 py-1.5 text-[11px] text-white outline-none focus:border-white/40"
           />
           <button
             type="button"
-            disabled={baking || activeStrands === 0}
+            disabled={baking || activeTris === 0}
             data-testid="hair-loom-bake-btn"
-            onClick={() => onBakeLayer(layer, bakeName.trim() || (layer === 'beard' ? 'Custom_Beard' : 'Custom_Hair'))}
+            onClick={() =>
+              onBakeLayer(
+                layer,
+                bakeName.trim() || (layer === 'beard' ? 'Custom_Beard' : layer === 'eyebrows' ? 'Custom_Eyebrows' : 'Custom_Hair')
+              )
+            }
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-white px-3 py-2.5 text-[11px] font-semibold text-black transition hover:bg-zinc-200 disabled:opacity-40"
           >
             <Check className="h-4 w-4" />
@@ -545,33 +676,33 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
               ? 'Baking UV Atlas & Rigging...'
               : layer === 'beard'
                 ? 'Bake 3D Beard to Character (Jaw-Synced)'
-                : 'Bake 3D Hair to Character & Library'}
+                : layer === 'eyebrows'
+                  ? 'Bake 3D Eyebrows to Character (Brow-Synced)'
+                  : 'Bake 3D Hair to Character & Library'}
           </button>
 
-          {(spec.hair.hair_custom_mhclo || spec.hair.beard_custom_mhclo) && (
+          {(spec.hair.hair_custom_mhclo || spec.hair.beard_custom_mhclo || spec.hair.eyebrows_custom_mhclo) && (
             <div className="flex flex-wrap gap-1.5 text-[10px]">
               {spec.hair.hair_custom_mhclo && (
                 <span className="inline-flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#09090b] px-2 py-1 text-zinc-200">
-                  <Layers className="h-3 w-3" /> Baked Hair Active
-                  <button
-                    type="button"
-                    onClick={() => onChangeHairSpec({ hair_custom_mhclo: null })}
-                    className="ml-1 text-zinc-400 hover:text-white"
-                    title="Clear baked hair"
-                  >
+                  <Layers className="h-3 w-3" /> Baked Hair
+                  <button type="button" onClick={() => onChangeHairSpec({ hair_custom_mhclo: null })} className="ml-1 text-zinc-400 hover:text-white">
                     ×
                   </button>
                 </span>
               )}
               {spec.hair.beard_custom_mhclo && (
                 <span className="inline-flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#09090b] px-2 py-1 text-zinc-200">
-                  <Layers className="h-3 w-3" /> Baked Beard Active
-                  <button
-                    type="button"
-                    onClick={() => onChangeHairSpec({ beard_custom_mhclo: null })}
-                    className="ml-1 text-zinc-400 hover:text-white"
-                    title="Clear baked beard"
-                  >
+                  <Layers className="h-3 w-3" /> Baked Beard
+                  <button type="button" onClick={() => onChangeHairSpec({ beard_custom_mhclo: null })} className="ml-1 text-zinc-400 hover:text-white">
+                    ×
+                  </button>
+                </span>
+              )}
+              {spec.hair.eyebrows_custom_mhclo && (
+                <span className="inline-flex items-center gap-1 rounded-lg border border-white/[0.12] bg-[#09090b] px-2 py-1 text-zinc-200">
+                  <Layers className="h-3 w-3" /> Baked Brows
+                  <button type="button" onClick={() => onChangeHairSpec({ eyebrows_custom_mhclo: null })} className="ml-1 text-zinc-400 hover:text-white">
                     ×
                   </button>
                 </span>
@@ -580,11 +711,11 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
           )}
         </div>
 
-        {/* Standalone Modular Hair / Beard .GLB Exporter */}
+        {/* Standalone Modular Hair / Beard / Eyebrows .GLB Exporter */}
         <div className="mt-2 space-y-2 rounded-xl border border-white/[0.08] bg-[#09090b] p-2.5">
           <div className="text-[10.5px] font-semibold text-white">Standalone Modular Asset Export (Godot 4)</div>
           <p className="text-[9.5px] text-zinc-400">
-            Export Hair or Beard as its own separate <code className="text-zinc-200">.glb</code> to swap across any NPC in Godot.
+            Export Hair, Beard, or Eyebrows as separate <code className="text-zinc-200">.glb</code> assets to swap on any NPC.
           </p>
           <PillGroup<'head_attachment' | 'skinned'>
             label="Godot Attach Mode"
@@ -602,7 +733,7 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
             placeholder="Optional .glb filename (auto-named if blank)"
             className="w-full rounded-lg border border-white/[0.09] bg-[#111114] px-2.5 py-1.5 text-[10.5px] text-white outline-none placeholder:text-zinc-500 focus:border-white/35"
           />
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               disabled={exportingModular}
@@ -624,10 +755,19 @@ export const HairLoomPanel: React.FC<HairLoomPanelProps> = ({
             <button
               type="button"
               disabled={exportingModular}
-              onClick={() => onExportModularGlb('hair_and_beard', modularAttach, modularName.trim() || `${bakeName || 'Manas'}_HairBeard`)}
+              data-testid="export-modular-eyebrows-btn"
+              onClick={() => onExportModularGlb('eyebrows', modularAttach, modularName.trim() || `${bakeName || 'Manas'}_Eyebrows`)}
               className="flex items-center justify-center gap-1 rounded-xl border border-white/[0.14] bg-white/[0.05] px-2 py-2 text-[10px] font-semibold text-white transition hover:bg-white hover:text-black disabled:opacity-40"
             >
-              <Download className="h-3 w-3" /> Both .GLB
+              <Download className="h-3 w-3" /> Brows .GLB
+            </button>
+            <button
+              type="button"
+              disabled={exportingModular}
+              onClick={() => onExportModularGlb('hair_and_beard', modularAttach, modularName.trim() || `${bakeName || 'Manas'}_AllHair`)}
+              className="flex items-center justify-center gap-1 rounded-xl border border-white/[0.14] bg-white/[0.05] px-2 py-2 text-[10px] font-semibold text-white transition hover:bg-white hover:text-black disabled:opacity-40"
+            >
+              <Download className="h-3 w-3" /> All .GLB
             </button>
           </div>
         </div>

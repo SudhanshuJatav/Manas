@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { RotateCcw, Sparkles } from 'lucide-react';
-import type { CharacterSpec } from '../types';
-import { Section, SliderRow, ToggleRow } from './Controls';
+import { Copy, Crosshair, Hand, Plus, RotateCcw, Sparkles, Trash2, Upload } from 'lucide-react';
+import type { BodyDecal, CharacterSpec } from '../types';
+import { ColorRow, Section, SliderRow, ToggleRow } from './Controls';
 
 type BodyRegion = 'overview' | 'head_neck' | 'shoulders_chest' | 'arms_hands' | 'torso_belly' | 'hips_glutes' | 'legs_feet';
 
@@ -9,8 +9,25 @@ interface BodyProportionsPanelProps {
   spec: CharacterSpec;
   onPatchBody: (patch: Partial<CharacterSpec['body']>) => void;
   onPatchFace: (patch: Partial<CharacterSpec['face']>) => void;
+  onPatchSkin: (patch: Partial<CharacterSpec['skin']>) => void;
   onToggleModesty: (enabled: boolean) => void;
+  bodySculptActive: boolean;
+  onToggleBodySculpt: (active: boolean) => void;
+  activeDecalId: string | null;
+  onSelectDecalId: (id: string | null) => void;
+  decalPlaceMode: boolean;
+  onToggleDecalPlaceMode: (active: boolean) => void;
 }
+
+const DECAL_PRESETS: { id: BodyDecal['preset']; label: string; defaultU: number; defaultV: number; defaultScale: number; color: string }[] = [
+  { id: 'chest_hair', label: 'Chest Hair', defaultU: 0.38, defaultV: 0.34, defaultScale: 0.16, color: '#1a1310' },
+  { id: 'arm_hair', label: 'Arm Hair', defaultU: 0.24, defaultV: 0.56, defaultScale: 0.14, color: '#1a1310' },
+  { id: 'scar_slash', label: 'Body Scar', defaultU: 0.40, defaultV: 0.32, defaultScale: 0.09, color: '#9c4c44' },
+  { id: 'tattoo_mandala', label: 'Mandala Tattoo', defaultU: 0.38, defaultV: 0.35, defaultScale: 0.13, color: '#161b22' },
+  { id: 'tattoo_mehndi', label: 'Mehndi Art', defaultU: 0.22, defaultV: 0.48, defaultScale: 0.12, color: '#5c1f14' },
+  { id: 'tattoo_om', label: 'Sunburst / Om', defaultU: 0.38, defaultV: 0.30, defaultScale: 0.11, color: '#161b22' },
+  { id: 'tattoo_tribal', label: 'Tribal Band', defaultU: 0.28, defaultV: 0.42, defaultScale: 0.13, color: '#14171c' },
+];
 
 const REGION_TABS: { id: BodyRegion; label: string }[] = [
   { id: 'overview', label: 'Overview' },
@@ -106,11 +123,74 @@ export const BodyProportionsPanel: React.FC<BodyProportionsPanelProps> = ({
   spec,
   onPatchBody,
   onPatchFace,
+  onPatchSkin,
   onToggleModesty,
+  bodySculptActive,
+  onToggleBodySculpt,
+  activeDecalId,
+  onSelectDecalId,
+  decalPlaceMode,
+  onToggleDecalPlaceMode,
 }) => {
   const [region, setRegion] = useState<BodyRegion>('overview');
   const b = spec.body;
   const f = spec.face;
+  const decals = spec.skin.body_decals || [];
+  const activeDecal = decals.find((d) => d.id === activeDecalId) || decals[0] || null;
+
+  const updateDecals = (next: BodyDecal[]) => onPatchSkin({ body_decals: next });
+
+  const patchActiveDecal = (patch: Partial<BodyDecal>) => {
+    if (!activeDecal) return;
+    updateDecals(decals.map((d) => (d.id === activeDecal.id ? { ...d, ...patch } : d)));
+  };
+
+  const addPresetDecal = (p: (typeof DECAL_PRESETS)[number]) => {
+    const id = `bdecal_${Date.now()}`;
+    const item: BodyDecal = {
+      id,
+      name: p.label,
+      preset: p.id,
+      image_b64: null,
+      u: p.defaultU,
+      v: p.defaultV,
+      scale: p.defaultScale,
+      rotation_deg: 0,
+      opacity: p.id.includes('hair') ? 0.72 : 0.88,
+      tint_color: p.color,
+    };
+    updateDecals([...decals, item]);
+    onSelectDecalId(id);
+    onToggleBodySculpt(false);
+    onToggleDecalPlaceMode(true);
+  };
+
+  const handleUploadDecalPng = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const id = `bdecal_${Date.now()}`;
+      const item: BodyDecal = {
+        id,
+        name: file.name.replace(/\.[^.]+$/, '') || 'Custom PNG',
+        preset: 'custom',
+        image_b64: String(reader.result || ''),
+        u: 0.45,
+        v: 0.62,
+        scale: 0.14,
+        rotation_deg: 0,
+        opacity: 0.92,
+        tint_color: '#1a1412',
+      };
+      updateDecals([...decals, item]);
+      onSelectDecalId(id);
+      onToggleBodySculpt(false);
+      onToggleDecalPlaceMode(true);
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
 
   const activeFill = (r: BodyRegion) =>
     region === r ? '#ffffff' : 'rgba(255,255,255,0.14)';
@@ -124,6 +204,37 @@ export const BodyProportionsPanel: React.FC<BodyProportionsPanelProps> = ({
 
   return (
     <div className="space-y-3">
+      {/* 0. Sims 4-Style Direct 3D Body Sculpting Toggle */}
+      <div className="rounded-2xl border border-white/[0.10] bg-[#111114] p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-white">
+              <Hand className="h-3.5 w-3.5 text-white" />
+              <span>Direct 3D Body Sculpt</span>
+            </div>
+            <p className="mt-0.5 text-[10px] text-zinc-400">
+              Click &amp; drag directly on shoulders, chest, belly, hips, arms, or legs to reshape (Middle / Right / Shift+Drag orbits).
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="direct-body-sculpt-toggle"
+            onClick={() => {
+              const next = !bodySculptActive;
+              onToggleBodySculpt(next);
+              if (next) onToggleDecalPlaceMode(false);
+            }}
+            className={`shrink-0 rounded-xl border px-3 py-1.5 text-[10.5px] font-semibold transition ${
+              bodySculptActive
+                ? 'border-white bg-white text-black shadow-sm'
+                : 'border-white/[0.15] bg-[#09090b] text-white hover:bg-white/[0.08]'
+            }`}
+          >
+            {bodySculptActive ? 'Sculpt ON' : 'Sculpt OFF'}
+          </button>
+        </div>
+      </div>
+
       {/* 1. Interactive Blender-Inspired Anatomical Region Map */}
       <div className="rounded-2xl border border-white/[0.08] bg-[#111114] p-3">
         <div className="mb-2 flex items-center justify-between">
@@ -320,6 +431,128 @@ export const BodyProportionsPanel: React.FC<BodyProportionsPanelProps> = ({
           <SliderRow label="Foot Size" value={b.foot_size ?? 0} min={-1} max={1} onChange={(v) => onPatchBody({ foot_size: v })} />
         </Section>
       )}
+
+      {/* Body Decals Studio: PNG Tattoos, Body Hair, Scars & Mehndi Anywhere on Body */}
+      <Section title={`Body Decals: Tattoos, Hair & Scars (${decals.length})`} defaultOpen>
+        <div className="space-y-2">
+          <div className="flex items-center gap-1.5">
+            <label className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white px-2.5 py-2 text-[10.5px] font-semibold text-black transition hover:bg-zinc-200">
+              <Upload className="h-3.5 w-3.5" />
+              <span>Upload PNG Decal</span>
+              <input type="file" accept="image/png,image/webp,image/jpeg" onChange={handleUploadDecalPng} className="hidden" />
+            </label>
+            <button
+              type="button"
+              disabled={!activeDecal}
+              data-testid="decal-place-3d-btn"
+              onClick={() => {
+                const next = !decalPlaceMode;
+                onToggleDecalPlaceMode(next);
+                if (next) onToggleBodySculpt(false);
+              }}
+              className={`flex items-center gap-1 rounded-xl border px-2.5 py-2 text-[10.5px] font-semibold transition disabled:opacity-35 ${
+                decalPlaceMode
+                  ? 'border-white bg-white text-black'
+                  : 'border-white/[0.14] bg-[#09090b] text-zinc-200 hover:bg-white/[0.08]'
+              }`}
+              title="Click anywhere on the 3D body to stamp or move the selected decal"
+            >
+              <Crosshair className="h-3.5 w-3.5" />
+              {decalPlaceMode ? 'Click Body...' : 'Place on 3D'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1">
+            {DECAL_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => addPresetDecal(p)}
+                className="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-[#09090b] px-2 py-1.5 text-left text-[10px] font-medium text-zinc-200 transition hover:border-white/30 hover:bg-white/[0.06]"
+              >
+                <Plus className="h-3 w-3 shrink-0 text-zinc-400" />
+                <span className="truncate">{p.label}</span>
+              </button>
+            ))}
+          </div>
+
+          {decals.length > 0 && (
+            <div className="space-y-1.5 pt-1">
+              <div className="flex flex-wrap gap-1">
+                {decals.map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => onSelectDecalId(d.id)}
+                    className={`rounded-lg border px-2 py-1 text-[10px] font-medium transition ${
+                      activeDecal?.id === d.id
+                        ? 'border-white bg-white text-black'
+                        : 'border-white/[0.10] bg-[#09090b] text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    {d.name}
+                  </button>
+                ))}
+              </div>
+
+              {activeDecal && (
+                <div className="space-y-1.5 rounded-xl border border-white/[0.10] bg-[#09090b] p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-[10.5px] font-semibold text-white">{activeDecal.name}</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const dup: BodyDecal = {
+                            ...activeDecal,
+                            id: `bdecal_${Date.now()}`,
+                            name: `${activeDecal.name} Copy`,
+                            u: Math.min(0.95, activeDecal.u + 0.04),
+                          };
+                          updateDecals([...decals, dup]);
+                          onSelectDecalId(dup.id);
+                        }}
+                        title="Duplicate decal"
+                        className="rounded-lg border border-white/[0.10] p-1 text-zinc-400 hover:text-white"
+                      >
+                        <Copy className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = decals.filter((d) => d.id !== activeDecal.id);
+                          updateDecals(next);
+                          onSelectDecalId(next[0]?.id ?? null);
+                        }}
+                        title="Delete decal"
+                        className="rounded-lg border border-white/[0.10] p-1 text-zinc-400 hover:border-red-400/40 hover:text-red-300"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[9.5px] text-zinc-400">
+                    Click <strong className="text-zinc-200">Place on 3D</strong> then click anywhere on the character to move this decal, or fine-tune below:
+                  </p>
+                  <SliderRow label="Size" value={activeDecal.scale} min={0.02} max={0.60} step={0.005} onChange={(v) => patchActiveDecal({ scale: v })} />
+                  <SliderRow label="Rotate (°)" value={activeDecal.rotation_deg} min={-180} max={180} step={1} onChange={(v) => patchActiveDecal({ rotation_deg: v })} />
+                  <SliderRow label="Opacity" value={activeDecal.opacity} min={0.05} max={1.0} step={0.02} onChange={(v) => patchActiveDecal({ opacity: v })} />
+                  <SliderRow label="Move U (Horizontal)" value={activeDecal.u} min={0.02} max={0.98} step={0.005} onChange={(v) => patchActiveDecal({ u: v })} />
+                  <SliderRow label="Move V (Vertical)" value={activeDecal.v} min={0.02} max={0.98} step={0.005} onChange={(v) => patchActiveDecal({ v: v })} />
+                  {!activeDecal.image_b64 && (
+                    <ColorRow
+                      label="Tint Color"
+                      value={activeDecal.tint_color}
+                      onChange={(c) => patchActiveDecal({ tint_color: c })}
+                      swatches={['#121216', '#1e1410', '#4a1c14', '#9c4c44', '#2c3d4f', '#1c4030']}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </Section>
     </div>
   );
 };

@@ -419,35 +419,84 @@ export function bakePatternTextures(
       const trim = piece.edgeTrims?.[eIdx];
       const isSewn = sewnEdgeSet.has(`${piece.id}:${eIdx}`);
 
-      // Subtle seam puckering shadow & raised wave along sewn edges
+      // Crisp tailored seam rendering — Inside (flat clean pressed seam) vs Outside (delicate micro-topstitch)
       if (isSewn) {
-        const { pts, nrms } = sampleEdgePx(piece, eIdx, cwInward, toPx);
-        if (pts.length >= 2) {
-          hCtx.save();
-          hCtx.strokeStyle = 'rgba(182,182,182,0.55)';
-          hCtx.lineWidth = Math.max(2.0, cmToPx(0.8));
-          hCtx.beginPath();
-          for (let i = 0; i < pts.length; i++) {
-            const wave = Math.sin(i * 1.45) * cmToPx(0.32);
-            const wx = pts[i][0] + nrms[i][0] * (cmToPx(0.35) + wave);
-            const wy = pts[i][1] + nrms[i][1] * (cmToPx(0.35) + wave);
-            if (i === 0) hCtx.moveTo(wx, wy);
-            else hCtx.lineTo(wx, wy);
-          }
-          hCtx.stroke();
-          hCtx.restore();
+        const seamFinish = project.seamFinish ?? 'inside';
+        const seamStrength = Math.max(0, Math.min(1, project.seamStrength ?? 0.30));
+        if (seamStrength > 0.02) {
+          const { pts, nrms } = sampleEdgePx(piece, eIdx, cwInward, toPx);
+          if (pts.length >= 2) {
+            if (seamFinish === 'inside') {
+              // Clean Inside Seam: hair-thin pressed seam crease (indented slightly, NEVER thick embossed bumps!)
+              const insetPx = Math.max(0.8, cmToPx(0.14));
+              hCtx.save();
+              hCtx.strokeStyle = `rgba(104,104,104,${(0.32 * seamStrength).toFixed(2)})`;
+              hCtx.lineWidth = Math.max(0.9, cmToPx(0.12));
+              hCtx.beginPath();
+              for (let i = 0; i < pts.length; i++) {
+                const wx = pts[i][0] + nrms[i][0] * insetPx;
+                const wy = pts[i][1] + nrms[i][1] * insetPx;
+                if (i === 0) hCtx.moveTo(wx, wy);
+                else hCtx.lineTo(wx, wy);
+              }
+              hCtx.stroke();
+              hCtx.restore();
 
-          // Soft seam shading line on albedo & trim
-          const drawSeamShadow = (c: CanvasRenderingContext2D) => {
-            c.save();
-            traceEdgePathPx(c, piece, eIdx, toPx);
-            c.strokeStyle = 'rgba(0,0,0,0.22)';
-            c.lineWidth = Math.max(1.2, cmToPx(0.45));
-            c.stroke();
-            c.restore();
-          };
-          drawSeamShadow(albCtx);
-          drawSeamShadow(trimCtx);
+              const drawCleanCrease = (c: CanvasRenderingContext2D) => {
+                c.save();
+                traceEdgePathPx(c, piece, eIdx, toPx);
+                c.strokeStyle = `rgba(0,0,0,${(0.14 * seamStrength).toFixed(2)})`;
+                c.lineWidth = Math.max(0.8, cmToPx(0.11));
+                c.stroke();
+                c.restore();
+              };
+              drawCleanCrease(albCtx);
+              drawCleanCrease(trimCtx);
+            } else {
+              // Crisp Outside Seam: delicate tailored micro-stitch + razor-thin seam line (zero chunky scallops!)
+              const insetPx = Math.max(1.2, cmToPx(0.22));
+              const dashPx = Math.max(2.2, cmToPx(0.24));
+              const gapPx = Math.max(1.6, cmToPx(0.18));
+              const lineW = Math.max(0.9, cmToPx(0.09));
+
+              hCtx.save();
+              hCtx.strokeStyle = `rgba(164,164,164,${(0.45 * seamStrength).toFixed(2)})`;
+              hCtx.lineWidth = Math.max(1.0, cmToPx(0.13));
+              hCtx.setLineDash([dashPx, gapPx]);
+              hCtx.beginPath();
+              for (let i = 0; i < pts.length; i++) {
+                const wx = pts[i][0] + nrms[i][0] * insetPx;
+                const wy = pts[i][1] + nrms[i][1] * insetPx;
+                if (i === 0) hCtx.moveTo(wx, wy);
+                else hCtx.lineTo(wx, wy);
+              }
+              hCtx.stroke();
+              hCtx.restore();
+
+              const drawOutsideStitch = (c: CanvasRenderingContext2D) => {
+                c.save();
+                c.strokeStyle = `rgba(0,0,0,${(0.24 * seamStrength).toFixed(2)})`;
+                c.lineWidth = lineW;
+                c.setLineDash([dashPx, gapPx]);
+                c.beginPath();
+                for (let i = 0; i < pts.length; i++) {
+                  const wx = pts[i][0] + nrms[i][0] * insetPx;
+                  const wy = pts[i][1] + nrms[i][1] * insetPx;
+                  if (i === 0) c.moveTo(wx, wy);
+                  else c.lineTo(wx, wy);
+                }
+                c.stroke();
+                c.setLineDash([]);
+                traceEdgePathPx(c, piece, eIdx, toPx);
+                c.strokeStyle = `rgba(0,0,0,${(0.16 * seamStrength).toFixed(2)})`;
+                c.lineWidth = Math.max(0.8, cmToPx(0.10));
+                c.stroke();
+                c.restore();
+              };
+              drawOutsideStitch(albCtx);
+              drawOutsideStitch(trimCtx);
+            }
+          }
         }
       }
 

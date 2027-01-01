@@ -79,7 +79,7 @@ async def _lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Manas Character Studio Engine", version="5.0.0", lifespan=_lifespan)
+app = FastAPI(title="Manas Character Studio Engine", version="6.0.0", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -98,7 +98,7 @@ def health():
     return {
         "status": "ok",
         "app": "Manas",
-        "version": "5.0.0",
+        "version": "6.0.0",
         "targets_loaded": len(assets.targets),
         "bones": len(assets.rig_bones),
         "mhclo_assets": len(mh_lib),
@@ -282,8 +282,7 @@ def wardrobe_uv_guides(slot: str = "top", style: str = "sewn_kurta"):
     }
 
 
-@app.get("/api/wardrobe/library")
-def list_saved_wardrobe():
+def load_saved_wardrobe_items() -> list:
     lib_dir = _resolve_wardrobe_library_dir()
     items = []
     for p in sorted(lib_dir.glob("*.json")):
@@ -291,7 +290,12 @@ def list_saved_wardrobe():
             items.append(json.loads(p.read_text(encoding="utf-8")))
         except Exception:
             continue
-    return {"items": items}
+    return items
+
+
+@app.get("/api/wardrobe/library")
+def list_saved_wardrobe():
+    return {"items": load_saved_wardrobe_items()}
 
 
 @app.post("/api/wardrobe/library")
@@ -316,7 +320,7 @@ def delete_wardrobe_item(item_name: str):
 
 class BakeClothPatternRequest(BaseModel):
     name: str = "Custom_Sewn_Garment"
-    slot: str = "top"  # "top" | "bottom" | "drape"
+    slot: str = "top"  # "top" | "bottom" | "drape" | "footwear" | "headgear"
     positions: List[float]
     uvs: List[float]
     indices: List[int]
@@ -326,11 +330,11 @@ class BakeClothPatternRequest(BaseModel):
 
 @app.post("/api/wardrobe/bake-pattern")
 def bake_custom_cloth_pattern(req: BakeClothPatternRequest):
-    """Register & persist a live-simulated 2D cloth pattern mesh with per-vertex thickness, 3D buttons & k-NN rigging."""
+    """Register & persist a live-simulated 2D cloth/shoe/headgear pattern mesh with per-vertex thickness, 3D buttons & k-NN rigging."""
     import numpy as np
     from .mhclo_loader import register_baked_pattern_mesh
 
-    slot = req.slot if req.slot in ("top", "bottom", "drape") else "top"
+    slot = req.slot if req.slot in ("top", "bottom", "drape", "footwear", "headgear") else "top"
     slug = _safe_slug(req.name)
     aid = f"pattern_{slot}_{slug}"
     vt = np.asarray(req.vert_thickness_m, dtype=np.float32) if req.vert_thickness_m else None
@@ -454,7 +458,7 @@ def export_download(spec: CharacterSpec, filename: Optional[str] = None):
 
 class HairLoomBakeRequest(BaseModel):
     name: str = "Custom_Hair_Loom"
-    category: str = "hair"  # "hair" | "beard"
+    category: str = "hair"  # "hair" | "beard" | "eyebrows"
     geometry_mode: str = "stylized_locks"  # "stylized_locks" | "alpha_cards"
     positions: List[float]
     uvs: List[float]
@@ -467,10 +471,10 @@ class HairLoomBakeRequest(BaseModel):
 
 @app.post("/api/hair-loom/bake")
 def bake_hair_loom_asset(req: HairLoomBakeRequest):
-    """Register and persist a sculpted 3D Hair Loom or Beard Loom mesh with its UV strand atlas."""
+    """Register and persist a sculpted 3D Hair Loom, Beard Loom, or Eyebrows mesh with its UV strand atlas."""
     import numpy as np
 
-    cat = "beard" if req.category == "beard" else "hair"
+    cat = req.category if req.category in ("hair", "beard", "eyebrows") else "hair"
     aid = f"hairloom_{cat}_" + _safe_slug(req.name)
     try:
         pos = np.asarray(req.positions, dtype=np.float32).reshape(-1, 3)

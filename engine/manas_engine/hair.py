@@ -1152,6 +1152,16 @@ def build_hair_and_accessories(
         if len(bp.positions) > 0:
             parts.append(bp)
 
+    # Sculpted 3D Eyebrows (Hair Loom Eyebrows Layer with automatic brow/expression morph sync!)
+    if spec.hair.eyebrows_custom_mhclo and spec.hair.eyebrows_custom_mhclo in free_lib:
+        e_asset = free_lib[spec.hair.eyebrows_custom_mhclo]
+        if e_asset.is_hair_loom:
+            ep = fit_hair_loom_mesh(e_asset, assets, verts, lm, "Eyebrows", "Eyebrows", morph_deltas_full=morph_deltas_full)
+        else:
+            ep = fit_custom_free_mesh(e_asset, assets, verts, "Eyebrows", "Eyebrows", auto_conform=False)
+        if len(ep.positions) > 0:
+            parts.append(ep)
+
     # Headwear (custom uploaded headwear OR layered Pagdi / Safa / Topi / Cap)
     if spec.hair.headwear_custom_mhclo:
         mh_lib = load_mhclo_library()
