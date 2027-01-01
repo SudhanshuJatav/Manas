@@ -278,13 +278,15 @@ def _apply_custom_texture_and_decals(
 @dataclass
 class PBRMaterialTextures:
     name: str
-    albedo: Image.Image  # RGB
+    albedo: Image.Image  # RGB or RGBA (when alpha_mode != "OPAQUE")
     orm: Image.Image  # RGB: R=AO, G=Roughness, B=Metallic (Godot 4 & glTF 2.0 native!)
     normal: Optional[Image.Image] = None  # Tangent-space RGB normal map
     base_color_factor: Tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
     roughness_factor: float = 1.0
     metallic_factor: float = 1.0
     double_sided: bool = False
+    alpha_mode: str = "OPAQUE"  # "OPAQUE" | "MASK" | "BLEND"
+    alpha_cutoff: float = 0.42
 
 
 def hex_to_rgb(hex_color: str) -> Tuple[int, int, int]:
@@ -428,21 +430,24 @@ def _paint_shaded_facial_hair(
             "full_beard": 238,
             "sikh_beard": 250,
         }[fh]
-        cheek_high = 0.880 if fh in ("full_beard", "sikh_beard") else 0.894
+        cheek_shift = (0.5 - float(spec.hair.beard_cheek_height)) * 0.022
+        neck_shift = (float(spec.hair.beard_neck_trim) - 0.5) * 0.018
+        sideburn_top = 0.850 + (1.0 - float(spec.hair.beard_sideburn_length)) * 0.028
+        cheek_high = (0.880 if fh in ("full_beard", "sikh_beard") else 0.894) + cheek_shift
         side_v_out = 0.095 if fh == "sikh_beard" else 0.088
-        u_neck = 0.972 if fh in ("full_beard", "sikh_beard") else 0.962
+        u_neck = (0.972 if fh in ("full_beard", "sikh_beard") else 0.962) - neck_shift
 
         for sign in (-1.0, 1.0):
             jaw_pts = [
-                (0.850, vc + sign * 0.082),             # top of sideburn near ear
-                (0.854, vc + sign * (side_v_out)),      # outer sideburn
-                (0.916, vc + sign * 0.080),             # outer jaw angle
-                (u_neck, vc + sign * 0.048),            # under-jaw toward neck
-                (u_neck, vc),                           # under chin center
-                (0.912, vc),                            # below lower lip
-                (0.908, vc + sign * 0.026),             # beside mouth
-                (cheek_high, vc + sign * 0.056),        # cheek line
-                (0.870, vc + sign * 0.072),             # front sideburn
+                (sideburn_top, vc + sign * 0.082),             # top of sideburn near ear
+                (sideburn_top + 0.004, vc + sign * (side_v_out)),  # outer sideburn
+                (0.916, vc + sign * 0.080),                    # outer jaw angle
+                (u_neck, vc + sign * 0.048),                   # under-jaw toward neck
+                (u_neck, vc),                                  # under chin center
+                (0.912, vc),                                   # below lower lip
+                (0.908, vc + sign * 0.026),                    # beside mouth
+                (cheek_high, vc + sign * 0.056),               # adjustable barber cheek line
+                (sideburn_top + 0.020, vc + sign * 0.072),     # front sideburn
             ]
             poly(jaw_pts, j_val)
 
@@ -451,8 +456,10 @@ def _paint_shaded_facial_hair(
     lrx, lry = int(0.0095 * size), int(0.021 * size)
     md.ellipse([lx - lrx, ly - lry, lx + lrx, ly + lry], fill=0)
 
-    # Soft feathered edge + fine natural hair-follicle grain so it looks like real facial hair shade!
-    blur_r = max(1.4, size / 240.0) if fh != "mustache_neat" else max(0.8, size / 420.0)
+    # Soft feathered edge (adjustable barber fade softness!) + fine natural hair-follicle grain
+    fade_s = float(np.clip(spec.hair.beard_fade_softness, 0.05, 1.0))
+    base_blur = max(1.4, size / 240.0) if fh != "mustache_neat" else max(0.8, size / 420.0)
+    blur_r = max(0.5, base_blur * (0.35 + 1.45 * fade_s))
     mask_img = mask_img.filter(ImageFilter.GaussianBlur(radius=blur_r))
     mask_arr = np.asarray(mask_img, dtype=np.float32) / 255.0
 
@@ -732,6 +739,54 @@ def generate_hair_textures(spec: CharacterSpec, size: int = 256) -> PBRMaterialT
     orm_arr[:, :, 1] = np.clip(base_rough - sheen_band * 1.1, 45, 215).astype(np.uint8)
     orm_arr[:, :, 2] = 0
     return PBRMaterialTextures(name="Hair", albedo=albedo, orm=Image.fromarray(orm_arr, mode="RGB"), double_sided=True)
+
+
+def generate_hair_loom_textures(
+    mat_name: str,
+    spec: CharacterSpec,
+    geometry_mode: str = "stylized_locks",
+    albedo_b64: Optional[str] = None,
+    normal_b64: Optional[str] = None,
+    size: int = 512,
+) -> PBRMaterialTextures:
+    """Build crisp PBR textures for baked Hair Loom & Beard Loom assets (Stylized Locks OR Alpha Hair Cards)."""
+    is_alpha = geometry_mode == "alpha_cards"
+    alb_img = _decode_b64_image(albedo_b64) if albedo_b64 else None
+    nrm_img = _decode_b64_image(normal_b64) if normal_b64 else None
+
+    if alb_img is not None:
+        if alb_img.size[0] > size or alb_img.size[1] > size:
+            alb_img = alb_img.resize((size, size), Image.Resampling.LANCZOS)
+        albedo = alb_img.convert("RGBA" if is_alpha else "RGB")
+    else:
+        base_mat = generate_hair_textures(spec, size=min(size, 512))
+        albedo = base_mat.albedo.convert("RGBA" if is_alpha else "RGB")
+
+    normal: Optional[Image.Image] = None
+    if nrm_img is not None:
+        if nrm_img.size[0] > size or nrm_img.size[1] > size:
+            nrm_img = nrm_img.resize((size, size), Image.Resampling.BILINEAR)
+        normal = nrm_img.convert("RGB")
+
+    w, h_px = albedo.size
+    v = np.linspace(0, 1, h_px, dtype=np.float32)[:, None]
+    root_ao = 0.70 + 0.30 * np.clip(v * 1.4, 0.0, 1.0)
+    sheen_band = np.exp(-(((v - 0.34) / 0.18) ** 2)) * 22.0
+    base_rough = 158.0 - float(np.clip(spec.hair.oiled_sheen, 0.0, 1.0)) * 82.0
+    orm_arr = np.zeros((h_px, w, 3), dtype=np.uint8)
+    orm_arr[:, :, 0] = np.clip(np.broadcast_to(root_ao * 245, (h_px, w)), 120, 255).astype(np.uint8)
+    orm_arr[:, :, 1] = np.clip(np.broadcast_to(base_rough - sheen_band, (h_px, w)), 52, 220).astype(np.uint8)
+    orm_arr[:, :, 2] = 0
+
+    return PBRMaterialTextures(
+        name=mat_name,
+        albedo=albedo,
+        orm=Image.fromarray(orm_arr, mode="RGB"),
+        normal=normal,
+        double_sided=True,
+        alpha_mode="MASK" if is_alpha else "OPAQUE",
+        alpha_cutoff=0.42,
+    )
 
 
 def generate_textile_textures(

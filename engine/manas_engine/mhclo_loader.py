@@ -322,17 +322,24 @@ def register_user_mhclo(
 
 @dataclass
 class CustomFreeMeshAsset:
-    """Any user-imported .obj/.glb OR live-simulated 2D-pattern baked garment auto-rigged to Manas."""
+    """Any user-imported .obj/.glb, live-simulated 2D cloth pattern, or Hair Loom baked hair/beard auto-rigged to Manas."""
 
     asset_id: str
-    category: str  # "top", "bottom", "drape", "footwear", "headwear", "hair"
+    category: str  # "top", "bottom", "drape", "footwear", "headwear", "hair", "beard"
     label: str
     positions: np.ndarray  # (N, 3) float32
     uvs: np.ndarray  # (N, 2) float32
     indices: np.ndarray  # (M, 3) uint32
-    world_fitted: bool = False  # True for live-simulated 2D cloth patterns already draped in avatar world meters!
+    world_fitted: bool = False  # True for live-simulated 2D cloth patterns or Hair Loom meshes in meters
     vert_thickness: Optional[np.ndarray] = None  # (N,) float32 in meters
     buttons: List[dict] = field(default_factory=list)
+    # Hair Loom / Beard Loom baked metadata (auto-fits onto ANY morphed head!)
+    is_hair_loom: bool = False
+    geometry_mode: str = "stylized_locks"  # "stylized_locks" | "alpha_cards"
+    albedo_b64: Optional[str] = None
+    normal_b64: Optional[str] = None
+    head_anchor: Optional[np.ndarray] = None  # (3,) float32 skull center at bake time
+    head_radius: float = 0.088
 
 
 _RUNTIME_FREE_MESHES: Dict[str, CustomFreeMeshAsset] = {}
@@ -364,6 +371,12 @@ def load_free_mesh_library() -> Dict[str, CustomFreeMeshAsset]:
                 d = np.load(npz_path, allow_pickle=False)
                 vt = np.asarray(d["vert_thickness"], dtype=np.float32) if "vert_thickness" in d else None
                 btns = json.loads(str(d["buttons_json"].item())) if "buttons_json" in d else []
+                is_hl = bool(d["is_hair_loom"].item()) if "is_hair_loom" in d else False
+                gmode = str(d["geometry_mode"].item()) if "geometry_mode" in d else "stylized_locks"
+                alb = str(d["albedo_b64"].item()) if "albedo_b64" in d and str(d["albedo_b64"].item()) else None
+                nrm = str(d["normal_b64"].item()) if "normal_b64" in d and str(d["normal_b64"].item()) else None
+                h_anc = np.asarray(d["head_anchor"], dtype=np.float32) if "head_anchor" in d else None
+                h_rad = float(d["head_radius"].item()) if "head_radius" in d else 0.088
                 _RUNTIME_FREE_MESHES[aid] = CustomFreeMeshAsset(
                     asset_id=aid,
                     category=str(d["category"].item()),
@@ -374,6 +387,12 @@ def load_free_mesh_library() -> Dict[str, CustomFreeMeshAsset]:
                     world_fitted=bool(d["world_fitted"].item()) if "world_fitted" in d else True,
                     vert_thickness=vt,
                     buttons=btns if isinstance(btns, list) else [],
+                    is_hair_loom=is_hl,
+                    geometry_mode=gmode,
+                    albedo_b64=alb,
+                    normal_b64=nrm,
+                    head_anchor=h_anc,
+                    head_radius=h_rad,
                 )
             except Exception:
                 continue
@@ -439,6 +458,159 @@ def register_baked_pattern_mesh(
         "tris": len(idx),
         "buttons": len(btns),
     }
+
+
+def register_baked_hair_loom_mesh(
+    asset_id: str,
+    category: str,
+    label: str,
+    positions: np.ndarray,
+    uvs: np.ndarray,
+    indices: np.ndarray,
+    geometry_mode: str = "stylized_locks",
+    albedo_b64: Optional[str] = None,
+    normal_b64: Optional[str] = None,
+    head_anchor: Optional[List[float]] = None,
+    head_radius: float = 0.088,
+) -> dict:
+    """Persist and register a baked Hair Loom or Beard Loom mesh with its UV strand atlas & head anchor."""
+    pos = np.asarray(positions, dtype=np.float32).reshape(-1, 3)
+    uv = np.asarray(uvs, dtype=np.float32).reshape(-1, 2)
+    idx = np.asarray(indices, dtype=np.uint32).reshape(-1, 3)
+    if len(pos) < 3 or len(idx) < 1:
+        raise ValueError("Baked Hair Loom mesh has empty geometry")
+
+    h_anc = np.asarray(head_anchor, dtype=np.float32).reshape(3) if head_anchor and len(head_anchor) == 3 else None
+    h_rad = float(np.clip(head_radius, 0.055, 0.16))
+
+    asset = CustomFreeMeshAsset(
+        asset_id=asset_id,
+        category=category,
+        label=label,
+        positions=pos,
+        uvs=uv,
+        indices=idx,
+        world_fitted=True,
+        is_hair_loom=True,
+        geometry_mode=geometry_mode,
+        albedo_b64=albedo_b64,
+        normal_b64=normal_b64,
+        head_anchor=h_anc,
+        head_radius=h_rad,
+    )
+    _RUNTIME_FREE_MESHES[asset_id] = asset
+    try:
+        out_path = _resolve_baked_mesh_dir() / f"{asset_id}.npz"
+        save_kwargs = dict(
+            category=np.array(category),
+            label=np.array(label),
+            positions=pos,
+            uvs=uv,
+            indices=idx,
+            world_fitted=np.array(True),
+            is_hair_loom=np.array(True),
+            geometry_mode=np.array(geometry_mode),
+            albedo_b64=np.array(albedo_b64 or ""),
+            normal_b64=np.array(normal_b64 or ""),
+            head_radius=np.array(h_rad, dtype=np.float32),
+        )
+        if h_anc is not None:
+            save_kwargs["head_anchor"] = h_anc
+        np.savez_compressed(out_path, **save_kwargs)
+    except Exception:
+        pass
+    return {
+        "kind": "hair_loom",
+        "asset_id": asset_id,
+        "category": category,
+        "geometry_mode": geometry_mode,
+        "verts": int(len(pos)),
+        "tris": int(len(idx)),
+    }
+
+
+def fit_hair_loom_mesh(
+    mesh: CustomFreeMeshAsset,
+    assets: ManasAssets,
+    verts_m: np.ndarray,
+    lm: dict,
+    name: str,
+    material_name: str,
+    morph_deltas_full: Optional[Dict[str, np.ndarray]] = None,
+) -> MeshPart:
+    """
+    Auto-fit a baked Hair Loom or Beard Loom mesh onto ANY morphed character head using its saved
+    head_anchor/head_radius, assign smooth Head->Neck->Spine skin weights, and for Beards automatically
+    transfer facial talking/smile morph targets (`Mouth_Open`, `Mouth_Oh`, `Smile`, `Frown`) from face skin!
+    """
+    from scipy.spatial import cKDTree
+
+    pos = mesh.positions.copy().astype(np.float32)
+    cur_anchor = np.asarray(lm["head_base"], dtype=np.float32)
+    cur_rx = float(lm["skull_rx"])
+
+    if mesh.head_anchor is not None and len(mesh.head_anchor) == 3:
+        scale_ratio = float(np.clip(cur_rx / max(float(mesh.head_radius), 0.055), 0.78, 1.28))
+        pos = (pos - mesh.head_anchor[None, :]) * scale_ratio + cur_anchor[None, :]
+
+    head_b = int(lm["head_bone_idx"])
+    neck_b = int(lm["neck_bone_idx"])
+    spine3_b = int(lm["spine3_bone_idx"])
+
+    joints = np.zeros((len(pos), 4), dtype=np.uint8)
+    weights = np.zeros((len(pos), 4), dtype=np.float32)
+
+    if mesh.category == "beard":
+        joints[:, 0] = head_b
+        weights[:, 0] = 1.0
+    else:
+        nape_y = float(lm["head_base"][1])
+        low_t = np.clip((nape_y - pos[:, 1]) / 0.16, 0.0, 0.72)
+        deep_t = np.clip((nape_y - 0.10 - pos[:, 1]) / 0.18, 0.0, 0.45)
+        w_spine = deep_t
+        w_neck = np.maximum(0.0, low_t - w_spine)
+        w_head = np.clip(1.0 - w_neck - w_spine, 0.0, 1.0)
+        w_sum = np.maximum(w_head + w_neck + w_spine, 1e-5)
+        joints[:, 0] = head_b
+        joints[:, 1] = neck_b
+        joints[:, 2] = spine3_b
+        weights[:, 0] = w_head / w_sum
+        weights[:, 1] = w_neck / w_sum
+        weights[:, 2] = w_spine / w_sum
+
+    part_morphs: Dict[str, np.ndarray] = {}
+    if mesh.category == "beard" and morph_deltas_full:
+        body_idx = assets.groups["body"]["verts"]
+        body_pos = verts_m[body_idx].astype(np.float32)
+        face_mask = body_pos[:, 1] > float(lm["head_base"][1]) - 0.05
+        face_idx = body_idx[face_mask]
+        face_pos = body_pos[face_mask]
+        if len(face_pos) > 10:
+            tree = cKDTree(face_pos)
+            dists, nn = tree.query(pos, k=3)
+            inv_w = 1.0 / np.maximum(dists, 1e-4)
+            inv_w /= inv_w.sum(axis=1, keepdims=True)
+            proximity = np.clip(1.0 - (dists[:, 0] - 0.025) / 0.035, 0.0, 1.0)[:, None]
+            for m_key in ("Mouth_Open", "Mouth_Oh", "Smile", "Frown"):
+                if m_key in morph_deltas_full:
+                    full_d = morph_deltas_full[m_key]
+                    src_d = full_d[face_idx[nn]]
+                    blended = np.sum(src_d * inv_w[:, :, None], axis=1) * proximity
+                    if float(np.abs(blended).max()) > 1e-5:
+                        part_morphs[m_key] = blended.astype(np.float32)
+
+    return MeshPart(
+        name=name,
+        material_name=material_name,
+        positions=pos.astype(np.float32),
+        normals=compute_smooth_normals(pos, mesh.indices),
+        uvs=mesh.uvs.copy(),
+        indices=mesh.indices.copy(),
+        joints=joints,
+        weights=weights,
+        morph_deltas=part_morphs,
+        double_sided=True,
+    )
 
 
 def register_custom_mesh_file(

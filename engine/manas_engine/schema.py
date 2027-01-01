@@ -184,6 +184,26 @@ class BodyParams(BaseModel):
     arm_thickness: float = Field(0.0, ge=-1.0, le=1.0)
     leg_thickness: float = Field(0.0, ge=-1.0, le=1.0)
     stylized_head_scale: float = Field(0.0, ge=-0.25, le=0.45)
+    # v5.0 Granular Anatomical Region & Proportion Blendshapes
+    stylized_proportions: float = Field(0.0, ge=-0.5, le=1.0)
+    posture_slouch: float = Field(0.0, ge=-1.0, le=1.0)
+    neck_length: float = Field(0.0, ge=-1.0, le=1.0)
+    neck_thickness: float = Field(0.0, ge=-1.0, le=1.0)
+    shoulder_slope: float = Field(0.0, ge=-1.0, le=1.0)
+    chest_depth: float = Field(0.0, ge=-1.0, le=1.0)
+    upper_back_width: float = Field(0.0, ge=-1.0, le=1.0)
+    arm_length: float = Field(0.0, ge=-1.0, le=1.0)
+    forearm_thickness: float = Field(0.0, ge=-1.0, le=1.0)
+    hand_size: float = Field(0.0, ge=-1.0, le=1.0)
+    torso_length: float = Field(0.0, ge=-1.0, le=1.0)
+    waist_depth: float = Field(0.0, ge=-1.0, le=1.0)
+    belly_sag: float = Field(0.0, ge=0.0, le=1.0)
+    glutes: float = Field(0.0, ge=-1.0, le=1.0)
+    pelvis_width: float = Field(0.0, ge=-1.0, le=1.0)
+    leg_length: float = Field(0.0, ge=-1.0, le=1.0)
+    thigh_thickness: float = Field(0.0, ge=-1.0, le=1.0)
+    calf_thickness: float = Field(0.0, ge=-1.0, le=1.0)
+    foot_size: float = Field(0.0, ge=-1.0, le=1.0)
 
 
 class StructureParams(BaseModel):
@@ -219,6 +239,10 @@ class FaceParams(BaseModel):
     mouth_width: float = Field(0.0, ge=-1.0, le=1.0)
     lip_fullness: float = Field(0.0, ge=-1.0, le=1.0)
     smile: float = Field(0.15, ge=-1.0, le=1.0)
+    # v5.0 Cranial detail controls
+    jaw_width: float = Field(0.0, ge=-1.0, le=1.0)
+    ear_size: float = Field(0.0, ge=-1.0, le=1.0)
+    brow_prominence: float = Field(0.0, ge=-1.0, le=1.0)
 
 
 class FaceTextureOverlay(BaseModel):
@@ -264,13 +288,19 @@ class HairParams(BaseModel):
     headwear: HeadwearStyle = "none"
     headwear_color: str = "#d95b26"
     headwear_accent: str = "#f2c14e"
-    # Universal texture slots & custom hair/headwear mesh support
+    # Universal texture slots & custom hair/headwear/beard mesh support
     custom_hair_texture_b64: Optional[str] = None
     custom_hair_blend: float = Field(0.85, ge=0.0, le=1.0)
     custom_headwear_texture_b64: Optional[str] = None
     custom_headwear_blend: float = Field(0.9, ge=0.0, le=1.0)
     hair_custom_mhclo: Optional[str] = None
+    beard_custom_mhclo: Optional[str] = None
     headwear_custom_mhclo: Optional[str] = None
+    # Hair Loom Barber Under-Shade Fade parameters
+    beard_cheek_height: float = Field(0.5, ge=0.0, le=1.0)
+    beard_neck_trim: float = Field(0.5, ge=0.0, le=1.0)
+    beard_fade_softness: float = Field(0.45, ge=0.05, le=1.0)
+    beard_sideburn_length: float = Field(0.55, ge=0.0, le=1.0)
     # Modular Hair Studio sculpting & color grading
     bangs_style: HairBangsStyle = "none"
     back_style: HairBackStyle = "none"
@@ -335,7 +365,7 @@ class CustomMeshAdjust(BaseModel):
 
 
 class ClothingParams(BaseModel):
-    top: TopStyle = "kurta_long"
+    top: TopStyle = "none"
     top_neckline: NecklineStyle = "mandarin_collar"
     top_neck_depth: float = Field(0.35, ge=0.0, le=1.0)
     top_hem_length: float = Field(0.68, ge=0.0, le=1.0)
@@ -352,7 +382,7 @@ class ClothingParams(BaseModel):
             primary_color="#d97724", accent_color="#f2c94c", pattern="zari_border"
         )
     )
-    bottom: BottomStyle = "pajama"
+    bottom: BottomStyle = "none"
     bottom_waist_rise: float = Field(0.55, ge=0.0, le=1.0)
     bottom_length: float = Field(0.95, ge=0.15, le=1.0)
     bottom_ease: float = Field(0.45, ge=0.0, le=1.0)
@@ -375,7 +405,7 @@ class ClothingParams(BaseModel):
             primary_color="#9e1b32", accent_color="#f2c94c", pattern="zari_border"
         )
     )
-    footwear: FootwearStyle = "sneakers"
+    footwear: FootwearStyle = "barefoot"
     footwear_color: str = "#383430"
     footwear_accent: str = "#e8e4dc"
     footwear_custom_mhclo: Optional[str] = None
@@ -383,6 +413,8 @@ class ClothingParams(BaseModel):
     footwear_custom_texture_b64: Optional[str] = None
     footwear_custom_texture_scale: float = Field(1.0, ge=0.25, le=6.0)
     footwear_custom_texture_blend: float = Field(0.92, ge=0.0, le=1.0)
+    # Automatic fitted modesty undergarment when no outerwear bottom/top is equipped
+    modesty_underwear: bool = True
     # Physics-Based Cloth Sewing & Draping parameters
     cloth_gravity: float = Field(1.0, ge=0.2, le=2.0)
     cloth_stiffness: float = Field(0.78, ge=0.2, le=1.0)
@@ -402,12 +434,15 @@ class SavedWardrobeItem(BaseModel):
 
 
 class SavedHairstyleItem(BaseModel):
-    """Reusable custom sculpted hairstyle stored in the persistent Manas Hair Library."""
+    """Reusable custom sculpted hairstyle or beard stored in the persistent Manas Hair Library."""
 
     name: str = "My_Hairstyle"
+    kind: Literal["hair", "beard", "hair_and_beard"] = "hair"
     description: str = ""
     thumbnail_b64: Optional[str] = None
     hair: HairParams = Field(default_factory=HairParams)
+    loom_project: Optional[dict] = None
+    baked_asset_id: Optional[str] = None
 
 
 class BoneKeyframe(BaseModel):

@@ -163,6 +163,11 @@ def compute_morphed_vertices(assets: ManasAssets, spec: CharacterSpec) -> Tuple[
         _apply_bilateral(verts, assets, "legs__l-upperleg-muscle-incr", "legs__r-upperleg-muscle-incr", body.leg_thickness * 0.7)
         _apply_bilateral(verts, assets, "legs__l-upperleg-fat-incr", "legs__r-upperleg-fat-incr", body.leg_thickness * 0.5)
 
+    # Bundled MakeHuman glutes/buttocks target (previously unused!)
+    _apply_pair(verts, assets, "buttocks__buttocks-volume-incr", "buttocks__buttocks-volume-decr", body.glutes, 1.15)
+    if body.waist_depth < -1e-4:
+        _apply_target(verts, assets, "stomach__stomach-tone-incr", -body.waist_depth * 0.75)
+
     # 7. Amplified, visibly distinct facial anatomy morphs!
     _apply_pair(verts, assets, "head__head-scale-horiz-incr", "head__head-scale-horiz-decr", face.face_width, 1.35)
     _apply_pair(verts, assets, "head__head-scale-vert-incr", "head__head-scale-vert-decr", face.face_height, 1.25)
@@ -226,8 +231,233 @@ def compute_morphed_vertices(assets: ManasAssets, spec: CharacterSpec) -> Tuple[
     # 8. Decimeters -> meters
     verts_m = verts * 0.1
 
-    # 9. Stylized head scale boost
-    head_boost = float(body.stylized_head_scale)
+    # 8.5. v5.0 Bone-Weighted Smooth Regional Proportion & Anatomical Deformers
+    # All deformations are smooth, symmetrical, and automatically refit all 53 Mixamo bones cleanly!
+    bmap = assets.bone_name_to_idx
+    joints = assets.joints
+    weights = assets.weights
+
+    def bone_mask(names: list[str]) -> np.ndarray:
+        ids = [bmap[n] for n in names if n in bmap]
+        if not ids:
+            return np.zeros(len(verts_m), dtype=np.float32)
+        m = np.zeros(len(verts_m), dtype=np.float32)
+        for bi in ids:
+            m += np.where(joints == bi, weights, 0.0).sum(axis=1)
+        return np.clip(m, 0.0, 1.0)
+
+    def bpos(name: str, which: str = "head") -> np.ndarray:
+        b = assets.rig_bones[bmap[name]]
+        return verts_m[b["head_verts" if which == "head" else "tail_verts"]].mean(axis=0).astype(np.float32)
+
+    def radial_scale_segment(mask: np.ndarray, p0: np.ndarray, p1: np.ndarray, factor: float) -> None:
+        if abs(factor) < 1e-4:
+            return
+        axis = p1 - p0
+        alen = float(np.linalg.norm(axis))
+        if alen < 1e-5:
+            return
+        u = axis / alen
+        rel = verts_m - p0
+        proj = np.sum(rel * u[None, :], axis=1, keepdims=True)
+        rad = rel - proj * u[None, :]
+        verts_m[:] += rad * (mask[:, None] * float(factor))
+
+    styl = float(body.stylized_proportions)
+    # Effective stylized blend contributions (Blender Stylized vs Realistic silhouette feel)
+    eff_leg_len = float(body.leg_length) + styl * 0.18
+    eff_torso_len = float(body.torso_length) - styl * 0.06
+    eff_neck_len = float(body.neck_length) + styl * 0.12
+    eff_neck_thick = float(body.neck_thickness) - styl * 0.08
+    eff_arm_len = float(body.arm_length) + styl * 0.06
+    eff_forearm_thick = float(body.forearm_thickness) + (float(body.arm_thickness) * 0.35 if body.arm_thickness < 0 else 0.0) - styl * 0.12
+    eff_hand_size = float(body.hand_size) + styl * 0.14
+    eff_foot_size = float(body.foot_size) + styl * 0.08
+    eff_upper_back = float(body.upper_back_width) + styl * (0.28 * w_male - 0.05 * w_female)
+    eff_pelvis_w = float(body.pelvis_width) + styl * (0.22 * w_female - 0.10 * w_male)
+    eff_calf_thick = float(body.calf_thickness) - styl * 0.08
+    eff_thigh_thick = float(body.thigh_thickness) + (float(body.leg_thickness) * 0.45 if body.leg_thickness < 0 else 0.0)
+
+    # A. Negative arm thickness slimming (positive handled by MakeHuman targets above)
+    if body.arm_thickness < -1e-4:
+        for side in ("l", "r"):
+            radial_scale_segment(
+                bone_mask([f"upperarm_{side}"]),
+                bpos(f"upperarm_{side}", "head"),
+                bpos(f"lowerarm_{side}", "head"),
+                float(body.arm_thickness) * 0.24,
+            )
+
+    # B. Forearm thickness (both slim & muscular/thick)
+    if abs(eff_forearm_thick) > 1e-4:
+        for side in ("l", "r"):
+            radial_scale_segment(
+                bone_mask([f"lowerarm_{side}"]),
+                bpos(f"lowerarm_{side}", "head"),
+                bpos(f"hand_{side}", "head"),
+                eff_forearm_thick * 0.24,
+            )
+
+    # C. Hand size (scales cleanly from wrist)
+    if abs(eff_hand_size) > 1e-4:
+        for side in ("l", "r"):
+            hand_names = [n for n in bmap if n.endswith(f"_{side}") and any(k in n for k in ("hand", "thumb", "index", "middle", "ring", "pinky"))]
+            hm = bone_mask(hand_names)
+            wrist = bpos(f"hand_{side}", "head")
+            verts_m[:] += (verts_m - wrist) * (hm[:, None] * (eff_hand_size * 0.22))
+
+    # D. Arm length (elongates/shortens upperarm + lowerarm smoothly along arm span)
+    if abs(eff_arm_len) > 1e-4:
+        for side in ("l", "r"):
+            sgn = 1.0 if side == "l" else -1.0
+            sh = bpos(f"upperarm_{side}", "head")
+            wr = bpos(f"hand_{side}", "head")
+            arm_dir = wr - sh
+            arm_len_m = max(float(np.linalg.norm(arm_dir)), 0.20)
+            arm_u = arm_dir / arm_len_m
+            arm_names = [n for n in bmap if n.endswith(f"_{side}") and any(k in n for k in ("upperarm", "lowerarm", "hand", "thumb", "index", "middle", "ring", "pinky"))]
+            am = bone_mask(arm_names)
+            proj = np.clip(np.sum((verts_m - sh) * arm_u[None, :], axis=1) / arm_len_m, 0.0, 1.0)
+            # Ramp smoothly from 0 at shoulder to full shift at wrist & fingers
+            hand_names = [n for n in bmap if n.endswith(f"_{side}") and any(k in n for k in ("hand", "thumb", "index", "middle", "ring", "pinky"))]
+            hm = bone_mask(hand_names)
+            shift_t = np.maximum(proj * am, hm)
+            verts_m[:] += arm_u[None, :] * (shift_t[:, None] * (eff_arm_len * 0.095))
+
+    # E. Shoulder slope (squared broad vs relaxed sloped)
+    if abs(body.shoulder_slope) > 1e-4:
+        for side in ("l", "r"):
+            sh_names = [n for n in bmap if n.endswith(f"_{side}") and any(k in n for k in ("clavicle", "upperarm", "lowerarm", "hand", "thumb", "index", "middle", "ring", "pinky"))]
+            sm = bone_mask(sh_names)
+            cl_p = bpos(f"clavicle_{side}", "head")
+            sh_p = bpos(f"upperarm_{side}", "head")
+            span = max(abs(float(sh_p[0] - cl_p[0])), 0.08)
+            ramp = np.clip((np.abs(verts_m[:, 0]) - abs(float(cl_p[0]))) / span, 0.0, 1.0)
+            verts_m[:, 1] += sm * ramp * (-float(body.shoulder_slope) * 0.032)
+
+    # F. Chest depth & Upper Back V-Taper width
+    if abs(body.chest_depth) > 1e-4 or abs(eff_upper_back) > 1e-4:
+        sp2 = bpos("spine_02", "head")
+        sp3 = bpos("spine_03", "head")
+        chest_m = np.clip(bone_mask(["spine_03"]) + bone_mask(["spine_02"]) * 0.65 + bone_mask(["clavicle_l", "clavicle_r"]) * 0.45, 0.0, 1.0)
+        cz = 0.5 * (float(sp2[2]) + float(sp3[2]))
+        if abs(body.chest_depth) > 1e-4:
+            verts_m[:, 2] += (verts_m[:, 2] - cz) * chest_m * (float(body.chest_depth) * 0.24)
+        if abs(eff_upper_back) > 1e-4:
+            verts_m[:, 0] += verts_m[:, 0] * chest_m * (eff_upper_back * 0.16)
+
+    # G. Waist depth & Belly sag
+    if abs(body.waist_depth) > 1e-4 or body.belly_sag > 1e-4:
+        sp1 = bpos("spine_01", "head")
+        pel = bpos("pelvis", "head")
+        wm = np.clip(bone_mask(["spine_01"]) + bone_mask(["spine_02"]) * 0.35 + bone_mask(["pelvis"]) * 0.30, 0.0, 1.0)
+        if abs(body.waist_depth) > 1e-4:
+            verts_m[:, 2] += (verts_m[:, 2] - float(sp1[2])) * wm * (float(body.waist_depth) * 0.22)
+        if body.belly_sag > 1e-4:
+            front_w = np.clip((verts_m[:, 2] - float(pel[2]) - 0.02) / 0.10, 0.0, 1.0)
+            y_bell = np.exp(-(((verts_m[:, 1] - (float(pel[1]) + 0.055)) / 0.105) ** 2))
+            x_bell = np.exp(-((verts_m[:, 0] / 0.17) ** 2))
+            b_mask = wm * front_w * y_bell * x_bell
+            verts_m[:, 2] += b_mask * (float(body.belly_sag) * 0.068)
+            verts_m[:, 1] -= b_mask * (float(body.belly_sag) * 0.028)
+
+    # H. Pelvis width & extra Glute sculpting
+    if abs(eff_pelvis_w) > 1e-4 or abs(body.glutes) > 1e-4:
+        pel = bpos("pelvis", "head")
+        pm = np.clip(bone_mask(["pelvis"]) + bone_mask(["thigh_l", "thigh_r"]) * 0.35, 0.0, 1.0)
+        if abs(eff_pelvis_w) > 1e-4:
+            verts_m[:, 0] += verts_m[:, 0] * pm * (eff_pelvis_w * 0.16)
+        if abs(body.glutes) > 1e-4:
+            back_w = np.clip((float(pel[2]) - 0.02 - verts_m[:, 2]) / 0.09, 0.0, 1.0)
+            y_gl = np.exp(-(((verts_m[:, 1] - (float(pel[1]) - 0.035)) / 0.095) ** 2))
+            g_mask = pm * back_w * y_gl
+            verts_m[:, 2] -= g_mask * (float(body.glutes) * 0.036)
+            verts_m[:, 1] += g_mask * (max(0.0, float(body.glutes)) * 0.010)
+
+    # I. Thigh & Calf thickness + Foot size
+    if abs(eff_thigh_thick) > 1e-4:
+        for side in ("l", "r"):
+            radial_scale_segment(
+                bone_mask([f"thigh_{side}"]),
+                bpos(f"thigh_{side}", "head"),
+                bpos(f"calf_{side}", "head"),
+                eff_thigh_thick * 0.24,
+            )
+    if abs(eff_calf_thick) > 1e-4:
+        for side in ("l", "r"):
+            radial_scale_segment(
+                bone_mask([f"calf_{side}"]),
+                bpos(f"calf_{side}", "head"),
+                bpos(f"foot_{side}", "head"),
+                eff_calf_thick * 0.26,
+            )
+    if abs(eff_foot_size) > 1e-4:
+        for side in ("l", "r"):
+            fm = bone_mask([f"foot_{side}", f"ball_{side}"])
+            ankle = bpos(f"foot_{side}", "head")
+            rel = verts_m - ankle
+            scale_xz = eff_foot_size * 0.20
+            verts_m[:, 0] += rel[:, 0] * fm * scale_xz
+            verts_m[:, 2] += rel[:, 2] * fm * scale_xz
+            verts_m[:, 1] += np.maximum(0.0, rel[:, 1]) * fm * (scale_xz * 0.45)
+
+    # J. Torso length, Leg length, Neck length & thickness
+    if abs(eff_torso_len) > 1e-4:
+        pel_y = float(bpos("pelvis", "head")[1])
+        nk_y = float(bpos("neck_01", "head")[1])
+        t_ramp = np.clip((verts_m[:, 1] - pel_y) / max(nk_y - pel_y, 0.25), 0.0, 1.0)
+        verts_m[:, 1] += t_ramp * (eff_torso_len * 0.085)
+
+    if abs(eff_leg_len) > 1e-4:
+        foot_y = float(bpos("foot_l", "head")[1])
+        hip_y = float(bpos("thigh_l", "head")[1])
+        l_ramp = np.clip((verts_m[:, 1] - foot_y) / max(hip_y - foot_y, 0.35), 0.0, 1.0)
+        verts_m[:, 1] += l_ramp * (eff_leg_len * 0.13)
+
+    if abs(eff_neck_len) > 1e-4 or abs(eff_neck_thick) > 1e-4:
+        nk_h = bpos("neck_01", "head")
+        hd_h = bpos("head", "head")
+        if abs(eff_neck_thick) > 1e-4:
+            nm = bone_mask(["neck_01"])
+            radial_scale_segment(nm, nk_h, hd_h, eff_neck_thick * 0.24)
+        if abs(eff_neck_len) > 1e-4:
+            n_ramp = np.clip((verts_m[:, 1] - float(nk_h[1])) / max(float(hd_h[1] - nk_h[1]), 0.045), 0.0, 1.0)
+            # Only move vertices above neck base (never hands raised near shoulder)
+            near_center = np.exp(-((verts_m[:, 0] / 0.26) ** 2))
+            hm = np.clip(bone_mask(["head", "neck_01"]) + near_center * (verts_m[:, 1] > float(hd_h[1])), 0.0, 1.0)
+            verts_m[:, 1] += n_ramp * hm * (eff_neck_len * 0.042)
+
+    # K. Posture (Upright Chest-Out <-> Slouch / Elder Hunch)
+    if abs(body.posture_slouch) > 1e-4:
+        sl = float(body.posture_slouch)
+        sp1_y = float(bpos("spine_01", "head")[1])
+        hd_y = float(bpos("head", "head")[1])
+        u_ramp = np.clip((verts_m[:, 1] - sp1_y) / max(hd_y - sp1_y, 0.30), 0.0, 1.0)
+        # Quadratic forward lean for upper spine/neck/head + slight chest drop
+        verts_m[:, 2] += (u_ramp ** 1.6) * (sl * 0.055)
+        verts_m[:, 1] -= (u_ramp ** 2.0) * (max(0.0, sl) * 0.018)
+
+    # L. Cranial detail controls (Jaw width, Ear size, Brow prominence)
+    if abs(face.jaw_width) > 1e-4 or abs(face.ear_size) > 1e-4 or abs(face.brow_prominence) > 1e-4:
+        eye_l = verts_m[assets.groups["helper_l_eye"]["verts"]].mean(axis=0)
+        eye_r = verts_m[assets.groups["helper_r_eye"]["verts"]].mean(axis=0)
+        eye_mid = 0.5 * (eye_l + eye_r)
+        hm = bone_mask(["head"])
+        if abs(face.jaw_width) > 1e-4:
+            jaw_y = float(eye_mid[1]) - 0.088
+            jw = hm * np.exp(-(((verts_m[:, 1] - jaw_y) / 0.036) ** 2)) * np.clip((verts_m[:, 2] - (float(eye_mid[2]) - 0.095)) / 0.06, 0.0, 1.0)
+            verts_m[:, 0] += verts_m[:, 0] * jw * (float(face.jaw_width) * 0.16)
+        if abs(face.ear_size) > 1e-4:
+            ew = hm * np.clip((np.abs(verts_m[:, 0]) - 0.072) / 0.018, 0.0, 1.0) * np.exp(-(((verts_m[:, 1] - (float(eye_mid[1]) - 0.012)) / 0.042) ** 2)) * np.exp(-(((verts_m[:, 2] - (float(eye_mid[2]) - 0.078)) / 0.036) ** 2))
+            ear_c_x = np.sign(verts_m[:, 0]) * 0.074
+            verts_m[:, 0] += (verts_m[:, 0] - ear_c_x) * ew * (float(face.ear_size) * 0.35)
+            verts_m[:, 1] += (verts_m[:, 1] - (float(eye_mid[1]) - 0.012)) * ew * (float(face.ear_size) * 0.25)
+        if abs(face.brow_prominence) > 1e-4:
+            bw = hm * np.exp(-(((verts_m[:, 1] - (float(eye_mid[1]) + 0.020)) / 0.018) ** 2)) * np.exp(-((verts_m[:, 0] / 0.058) ** 2)) * np.clip((verts_m[:, 2] - float(eye_mid[2]) + 0.008) / 0.02, 0.0, 1.0)
+            verts_m[:, 2] += bw * (float(face.brow_prominence) * 0.012)
+
+    # 9. Stylized head scale boost (combines explicit slider + stylized_proportions)
+    head_boost = float(body.stylized_head_scale) + max(0.0, styl) * 0.10
     if spec.style_mode == "stylized_lowpoly" and abs(head_boost) < 1e-4:
         head_boost = 0.06
 
@@ -254,7 +484,7 @@ def compute_runtime_morph_deltas(
     base_verts_m: np.ndarray,
     face_only: bool = False,
 ) -> Dict[str, np.ndarray]:
-    """Generate expressive facial & body runtime BlendShapes for Godot 4 (talking, yelling, blink, smile, body)."""
+    """Generate expressive facial & modular body runtime BlendShapes for Godot 4 (talking, yelling, blink, smile, body)."""
     deltas_out: Dict[str, np.ndarray] = {}
 
     def make_delta(targets_weights: list[tuple[str, float]]) -> np.ndarray:
@@ -271,13 +501,11 @@ def compute_runtime_morph_deltas(
     eye_l = base_verts_m[assets.groups["helper_l_eye"]["verts"]].mean(axis=0)
     eye_r = base_verts_m[assets.groups["helper_r_eye"]["verts"]].mean(axis=0)
     eye_mid = 0.5 * (eye_l + eye_r)
-    head_v = base_verts_m[assets.rig_bones[assets.bone_name_to_idx["head"]]["head_verts"]].mean(axis=0)
     body_idx = assets.groups["body"]["verts"]
     bv = base_verts_m[body_idx]
 
-    # Mouth center sits ~0.062m below eye midpoint, front of face (+Z > eye_mid.z - 0.015)
+    # Mouth center sits ~0.063m below eye midpoint, front of face (+Z > eye_mid.z - 0.025)
     mouth_y = float(eye_mid[1]) - 0.063
-    mouth_z = float(eye_mid[2]) + 0.018
     front_face = bv[:, 2] > float(eye_mid[2]) - 0.025
 
     # 1. Smile & Frown (MakeHuman morph targets)
@@ -335,6 +563,7 @@ def compute_runtime_morph_deltas(
     if face_only:
         return deltas_out
 
+    # 6. Modular Godot 4 Runtime Body BlendShapes (one NPC mesh -> dozens of town silhouettes in Godot!)
     deltas_out["Heavier"] = make_delta(
         [
             ("torso__measure-waist-circ-incr", 0.85),
@@ -362,6 +591,33 @@ def compute_runtime_morph_deltas(
             ("eyes__l-eye-bag-incr", 0.75),
             ("eyes__r-eye-bag-incr", 0.75),
             ("neck__neck-double-incr", 0.5),
+        ]
+    )
+    deltas_out["Body_Belly"] = make_delta(
+        [
+            ("stomach__stomach-pregnant-incr", 0.85),
+            ("stomach__stomach-tone-decr", 0.75),
+            ("torso__measure-waist-circ-incr", 0.55),
+        ]
+    )
+    deltas_out["Body_Shoulders"] = make_delta(
+        [
+            ("torso__measure-shoulder-dist-incr", 0.95),
+            ("torso__torso-muscle-pectoral-incr", 0.45),
+        ]
+    )
+    deltas_out["Body_Glutes"] = make_delta(
+        [
+            ("buttocks__buttocks-volume-incr", 0.95),
+            ("hip__hip-scale-horiz-incr", 0.45),
+        ]
+    )
+    deltas_out["Body_Slim"] = make_delta(
+        [
+            ("torso__measure-waist-circ-decr", 0.85),
+            ("torso__measure-hips-circ-decr", 0.65),
+            ("head__head-fat-decr", 0.65),
+            ("stomach__stomach-tone-incr", 0.75),
         ]
     )
     return deltas_out

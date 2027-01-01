@@ -289,6 +289,25 @@ export interface CharacterSpec {
     arm_thickness: number;
     leg_thickness: number;
     stylized_head_scale: number;
+    stylized_proportions?: number;
+    posture_slouch?: number;
+    neck_length?: number;
+    neck_thickness?: number;
+    shoulder_slope?: number;
+    chest_depth?: number;
+    upper_back_width?: number;
+    arm_length?: number;
+    forearm_thickness?: number;
+    hand_size?: number;
+    torso_length?: number;
+    waist_depth?: number;
+    belly_sag?: number;
+    glutes?: number;
+    pelvis_width?: number;
+    leg_length?: number;
+    thigh_thickness?: number;
+    calf_thickness?: number;
+    foot_size?: number;
   };
   structure: {
     basis_a: number;
@@ -320,6 +339,9 @@ export interface CharacterSpec {
     mouth_width: number;
     lip_fullness: number;
     smile: number;
+    jaw_width?: number;
+    ear_size?: number;
+    brow_prominence?: number;
   };
   skin: {
     melanin: number;
@@ -353,7 +375,12 @@ export interface CharacterSpec {
     custom_headwear_texture_b64?: string | null;
     custom_headwear_blend?: number;
     hair_custom_mhclo?: string | null;
+    beard_custom_mhclo?: string | null;
     headwear_custom_mhclo?: string | null;
+    beard_cheek_height?: number;
+    beard_neck_trim?: number;
+    beard_fade_softness?: number;
+    beard_sideburn_length?: number;
     bangs_style?: HairBangsStyle;
     back_style?: HairBackStyle;
     accessory?: HairAccessoryStyle;
@@ -408,6 +435,7 @@ export interface CharacterSpec {
     footwear_custom_texture_b64?: string | null;
     footwear_custom_texture_scale?: number;
     footwear_custom_texture_blend?: number;
+    modesty_underwear?: boolean;
     cloth_gravity?: number;
     cloth_stiffness?: number;
     cloth_sim_steps?: number;
@@ -440,9 +468,12 @@ export interface SavedWardrobeItem {
 
 export interface SavedHairstyleItem {
   name: string;
+  kind?: 'hair' | 'beard' | 'hair_and_beard';
   description?: string;
   thumbnail_b64?: string | null;
   hair: CharacterSpec['hair'];
+  loom_project?: any | null;
+  baked_asset_id?: string | null;
 }
 
 export interface CharacterStats {

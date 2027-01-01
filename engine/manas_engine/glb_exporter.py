@@ -38,6 +38,7 @@ from .skin_textiles import (
     PBRMaterialTextures,
     generate_eye_textures,
     generate_footwear_textures,
+    generate_hair_loom_textures,
     generate_hair_textures,
     generate_hardware_palette_material,
     generate_skin_textures,
@@ -103,8 +104,10 @@ def assemble_character(
     sb_count = sum(len(v) for v in cloth_res.spring_chains.values())
     next_sb += sb_count
 
-    # 2. Build Hair, Facial Hair, Headwear & Glasses
-    hair_res = build_hair_and_accessories(assets, verts_m, spec, next_spring_bone_idx=next_sb)
+    # 2. Build Hair, Facial Hair, Headwear & Glasses (passing morph deltas so 3D beards sync with mouth/jaw!)
+    hair_res = build_hair_and_accessories(
+        assets, verts_m, spec, next_spring_bone_idx=next_sb, morph_deltas_full=morph_deltas_full
+    )
     all_spring_chains = {**cloth_res.spring_chains, **hair_res.spring_chains}
 
     # 3. Extract Body (with hidden-body faces culled!) and Eyeballs
@@ -186,12 +189,37 @@ def assemble_character(
     used_mats = {p.material_name for p in raw_parts}
     materials: Dict[str, PBRMaterialTextures] = {}
 
+    from .mhclo_loader import load_free_mesh_library
+    free_lib = load_free_mesh_library()
+
     if "Skin" in used_mats:
         materials["Skin"] = generate_skin_textures(spec, size=tex_size)
     if "Eyes" in used_mats:
         materials["Eyes"] = generate_eye_textures(spec, size=128)
+    if "Modesty" in used_mats:
+        mod_mat = generate_solid_material("Modesty", "#23252a", roughness=0.88, metallic=0.0)
+        mod_mat.double_sided = True
+        materials["Modesty"] = mod_mat
     if "Hair" in used_mats:
-        materials["Hair"] = generate_hair_textures(spec, size=256)
+        h_id = spec.hair.hair_custom_mhclo
+        if h_id and h_id in free_lib and free_lib[h_id].is_hair_loom:
+            hl = free_lib[h_id]
+            materials["Hair"] = generate_hair_loom_textures(
+                "Hair", spec, geometry_mode=hl.geometry_mode, albedo_b64=hl.albedo_b64, normal_b64=hl.normal_b64, size=tex_size
+            )
+        else:
+            materials["Hair"] = generate_hair_textures(spec, size=256)
+    if "Beard" in used_mats:
+        b_id = spec.hair.beard_custom_mhclo
+        if b_id and b_id in free_lib and free_lib[b_id].is_hair_loom:
+            bl = free_lib[b_id]
+            materials["Beard"] = generate_hair_loom_textures(
+                "Beard", spec, geometry_mode=bl.geometry_mode, albedo_b64=bl.albedo_b64, normal_b64=bl.normal_b64, size=tex_size
+            )
+        else:
+            bm = generate_hair_textures(spec, size=256)
+            bm.name = "Beard"
+            materials["Beard"] = bm
     if "Gajra" in used_mats:
         materials["Gajra"] = generate_solid_material("Gajra", "#f7f4e8", roughness=0.72)
     if "HairAccessory" in used_mats:
@@ -244,24 +272,27 @@ def assemble_character(
         ("Drape_Hardware", spec.clothing.drape_custom_mhclo),
     )
     if any(m in used_mats for m, _ in hw_slots):
-        from .mhclo_loader import load_free_mesh_library
-        free_lib = load_free_mesh_library()
         for mat_name, aid in hw_slots:
             if mat_name in used_mats and aid and aid in free_lib:
                 materials[mat_name] = generate_hardware_palette_material(mat_name, free_lib[aid].buttons)
 
-    # 7. Material Packing & Mesh Merging
+    # 7. Material Packing & Mesh Merging (keep Alpha-Card Hair/Beard separate from opaque ORM atlas so transparency never breaks!)
     final_parts = raw_parts
     final_materials = materials
 
     if spec.export.material_mode == "orm_atlas" and not for_preview:
-        atlas_mat, uv_rects = pack_orm_atlas(materials, atlas_size=spec.export.texture_size)
-        remapped = [_remap_part_uvs_to_atlas(p, uv_rects) for p in raw_parts]
-        final_materials = {"Manas_Atlas": atlas_mat}
-        if spec.export.export_mode == "baked_single":
-            final_parts = [merge_mesh_parts(remapped, name=spec.name, material_name="Manas_Atlas")]
-        else:
-            final_parts = remapped
+        opaque_mats = {k: v for k, v in materials.items() if v.alpha_mode == "OPAQUE"}
+        alpha_mats = {k: v for k, v in materials.items() if v.alpha_mode != "OPAQUE"}
+        if opaque_mats:
+            atlas_mat, uv_rects = pack_orm_atlas(opaque_mats, atlas_size=spec.export.texture_size)
+            opaque_parts = [_remap_part_uvs_to_atlas(p, uv_rects) for p in raw_parts if p.material_name in opaque_mats]
+            alpha_parts = [p for p in raw_parts if p.material_name in alpha_mats]
+            final_materials = {"Manas_Atlas": atlas_mat, **alpha_mats}
+            if spec.export.export_mode == "baked_single":
+                merged_opaque = [merge_mesh_parts(opaque_parts, name=spec.name, material_name="Manas_Atlas")] if opaque_parts else []
+                final_parts = merged_opaque + alpha_parts
+            else:
+                final_parts = opaque_parts + alpha_parts
     else:
         if spec.export.export_mode == "baked_single" and not for_preview:
             by_mat: Dict[str, List[MeshPart]] = {}
@@ -415,21 +446,24 @@ def export_glb_bytes(
 
             mat_idx = len(materials_gltf)
             mat_name_to_idx[mname] = mat_idx
-            materials_gltf.append(
-                gltf.Material(
-                    name=mname,
-                    pbrMetallicRoughness=gltf.PbrMetallicRoughness(
-                        baseColorFactor=list(mat.base_color_factor),
-                        baseColorTexture=gltf.TextureInfo(index=alb_tex_idx),
-                        metallicFactor=mat.metallic_factor,
-                        roughnessFactor=mat.roughness_factor,
-                        metallicRoughnessTexture=gltf.TextureInfo(index=orm_tex_idx),
-                    ),
-                    normalTexture=normal_tex_info,
-                    occlusionTexture=gltf.OcclusionTextureInfo(index=orm_tex_idx, strength=0.85),
-                    doubleSided=mat.double_sided,
-                )
+            mat_kwargs = dict(
+                name=mname,
+                pbrMetallicRoughness=gltf.PbrMetallicRoughness(
+                    baseColorFactor=list(mat.base_color_factor),
+                    baseColorTexture=gltf.TextureInfo(index=alb_tex_idx),
+                    metallicFactor=mat.metallic_factor,
+                    roughnessFactor=mat.roughness_factor,
+                    metallicRoughnessTexture=gltf.TextureInfo(index=orm_tex_idx),
+                ),
+                normalTexture=normal_tex_info,
+                occlusionTexture=gltf.OcclusionTextureInfo(index=orm_tex_idx, strength=0.85),
+                doubleSided=mat.double_sided,
             )
+            if mat.alpha_mode != "OPAQUE":
+                mat_kwargs["alphaMode"] = mat.alpha_mode
+                if mat.alpha_mode == "MASK":
+                    mat_kwargs["alphaCutoff"] = float(mat.alpha_cutoff)
+            materials_gltf.append(gltf.Material(**mat_kwargs))
 
     # Build Nodes: Node 0 = Armature Root wrapper, followed by all Bone Nodes
     nodes: List[gltf.Node] = []
@@ -680,3 +714,178 @@ def export_character_package(
     exported_files.append(str(meta_path))
 
     return {"files": exported_files, "stats": last_stats, "output_dir": str(output_dir)}
+
+
+def export_modular_asset_glb(
+    spec: CharacterSpec,
+    asset_kind: str = "hair",  # "hair" | "beard" | "hair_and_beard"
+    attach_mode: str = "head_attachment",  # "head_attachment" | "skinned"
+    assets: Optional[ManasAssets] = None,
+) -> Tuple[bytes, dict]:
+    """
+    Export a standalone modular Hair-only, Beard-only, or Hair+Beard .glb for dynamic NPC swapping in Godot 4!
+    - `head_attachment`: Centered cleanly at the character's Head bone origin (0 bones; drop straight into a
+      Godot `BoneAttachment3D` attached to `Head` on any Manas character!).
+    - `skinned`: Includes the full 53-bone Manas skeleton + weights + talking morph targets for beards.
+    """
+    if assets is None:
+        assets = load_assets()
+
+    sub_spec = spec.model_copy(deep=True)
+    sub_spec.export.export_mode = "modular_parts"
+    sub_spec.export.material_mode = "multi_material"
+    assembled = assemble_character(sub_spec, assets=assets, lod_scale=1.0, for_preview=False)
+
+    hair_mats = {"Hair", "Gajra", "HairAccessory", "Headwear", "HeadwearAccent"}
+    beard_mats = {"Beard"}
+    if asset_kind == "hair":
+        keep_mats = hair_mats
+    elif asset_kind == "beard":
+        keep_mats = beard_mats
+    else:
+        keep_mats = hair_mats | beard_mats
+
+    selected_parts = [p for p in assembled.parts if p.material_name in keep_mats and len(p.positions) > 0]
+    if not selected_parts:
+        raise ValueError(f"No 3D {asset_kind.replace('_', ' ')} mesh is currently active on this character.")
+
+    selected_mats = {p.material_name: assembled.materials[p.material_name] for p in selected_parts if p.material_name in assembled.materials}
+
+    if attach_mode == "skinned":
+        mod_char = AssembledCharacter(
+            spec=sub_spec,
+            parts=selected_parts,
+            materials=selected_mats,
+            bones=assembled.bones,
+            animations=[],
+            stats={
+                "asset_kind": asset_kind,
+                "attach_mode": "skinned",
+                "triangles": int(sum(len(p.indices) for p in selected_parts)),
+                "vertices": int(sum(len(p.positions) for p in selected_parts)),
+                "bones": len(assembled.bones),
+            },
+        )
+        return export_glb_bytes(mod_char, include_meshes=True, include_animations=False), mod_char.stats
+
+    # Lightweight Head-Origin BoneAttachment3D standalone .glb (zero skeleton bloat!)
+    head_bone = next((b for b in assembled.bones if b.internal_name == "head"), None)
+    head_origin = np.asarray(head_bone.world_pos, dtype=np.float32) if head_bone is not None else np.zeros(3, dtype=np.float32)
+
+    bb = _BinBuilder()
+    images: List[gltf.Image] = []
+    textures: List[gltf.Texture] = []
+    samplers: List[gltf.Sampler] = [
+        gltf.Sampler(magFilter=gltf.LINEAR, minFilter=gltf.LINEAR_MIPMAP_LINEAR, wrapS=gltf.REPEAT, wrapT=gltf.REPEAT)
+    ]
+    materials_gltf: List[gltf.Material] = []
+    mat_name_to_idx: Dict[str, int] = {}
+
+    for mname, mat in selected_mats.items():
+        alb_bv = bb.add_bytes(_pil_to_png_bytes(mat.albedo))
+        alb_img_idx = len(images)
+        images.append(gltf.Image(bufferView=alb_bv, mimeType="image/png", name=f"{mname}_Albedo"))
+        alb_tex_idx = len(textures)
+        textures.append(gltf.Texture(sampler=0, source=alb_img_idx))
+
+        orm_bv = bb.add_bytes(_pil_to_png_bytes(mat.orm))
+        orm_img_idx = len(images)
+        images.append(gltf.Image(bufferView=orm_bv, mimeType="image/png", name=f"{mname}_ORM"))
+        orm_tex_idx = len(textures)
+        textures.append(gltf.Texture(sampler=0, source=orm_img_idx))
+
+        normal_tex_info = None
+        if mat.normal is not None:
+            nrm_bv = bb.add_bytes(_pil_to_png_bytes(mat.normal))
+            nrm_img_idx = len(images)
+            images.append(gltf.Image(bufferView=nrm_bv, mimeType="image/png", name=f"{mname}_Normal"))
+            nrm_tex_idx = len(textures)
+            textures.append(gltf.Texture(sampler=0, source=nrm_img_idx))
+            normal_tex_info = gltf.NormalMaterialTexture(index=nrm_tex_idx, scale=1.0)
+
+        mat_kwargs = dict(
+            name=mname,
+            pbrMetallicRoughness=gltf.PbrMetallicRoughness(
+                baseColorFactor=list(mat.base_color_factor),
+                baseColorTexture=gltf.TextureInfo(index=alb_tex_idx),
+                metallicFactor=mat.metallic_factor,
+                roughnessFactor=mat.roughness_factor,
+                metallicRoughnessTexture=gltf.TextureInfo(index=orm_tex_idx),
+            ),
+            normalTexture=normal_tex_info,
+            occlusionTexture=gltf.OcclusionTextureInfo(index=orm_tex_idx, strength=0.85),
+            doubleSided=mat.double_sided,
+        )
+        if mat.alpha_mode != "OPAQUE":
+            mat_kwargs["alphaMode"] = mat.alpha_mode
+            if mat.alpha_mode == "MASK":
+                mat_kwargs["alphaCutoff"] = float(mat.alpha_cutoff)
+        mat_name_to_idx[mname] = len(materials_gltf)
+        materials_gltf.append(gltf.Material(**mat_kwargs))
+
+    nodes: List[gltf.Node] = []
+    meshes_gltf: List[gltf.Mesh] = []
+    root_children: List[int] = []
+    nodes.append(gltf.Node(name=f"Manas_{asset_kind}_HeadMount", children=root_children))
+
+    for part in selected_parts:
+        local_pos = (part.positions - head_origin[None, :]).astype(np.float32)
+        pos_acc = bb.add_array(local_pos, gltf.VEC3, gltf.FLOAT, gltf.ARRAY_BUFFER, include_minmax=True)
+        nrm_acc = bb.add_array(part.normals.astype(np.float32), gltf.VEC3, gltf.FLOAT, gltf.ARRAY_BUFFER)
+        uv_acc = bb.add_array(part.uvs.astype(np.float32), gltf.VEC2, gltf.FLOAT, gltf.ARRAY_BUFFER)
+        idx_acc = bb.add_array(part.indices.reshape(-1).astype(np.uint32), gltf.SCALAR, gltf.UNSIGNED_INT, gltf.ELEMENT_ARRAY_BUFFER)
+
+        targets_gltf = []
+        target_names = []
+        for mname_key, delta_arr in part.morph_deltas.items():
+            if len(delta_arr) == len(local_pos):
+                d_acc = bb.add_array(delta_arr.astype(np.float32), gltf.VEC3, gltf.FLOAT, gltf.ARRAY_BUFFER, include_minmax=True)
+                targets_gltf.append(gltf.Attributes(POSITION=d_acc))
+                target_names.append(mname_key)
+
+        prim = gltf.Primitive(
+            attributes=gltf.Attributes(POSITION=pos_acc, NORMAL=nrm_acc, TEXCOORD_0=uv_acc),
+            indices=idx_acc,
+            material=mat_name_to_idx.get(part.material_name, 0),
+            targets=targets_gltf if targets_gltf else None,
+        )
+        mesh_idx = len(meshes_gltf)
+        meshes_gltf.append(
+            gltf.Mesh(
+                name=part.name,
+                primitives=[prim],
+                weights=[0.0] * len(targets_gltf) if targets_gltf else None,
+                extras={"targetNames": target_names} if target_names else None,
+            )
+        )
+        node_idx = len(nodes)
+        nodes.append(gltf.Node(name=part.name, mesh=mesh_idx))
+        root_children.append(node_idx)
+
+    stats = {
+        "asset_kind": asset_kind,
+        "attach_mode": "head_attachment",
+        "triangles": int(sum(len(p.indices) for p in selected_parts)),
+        "vertices": int(sum(len(p.positions) for p in selected_parts)),
+        "bones": 0,
+    }
+    doc = gltf.GLTF2(
+        asset=gltf.Asset(
+            version="2.0",
+            generator="Manas 5.0 (Modular Hair & Beard Exporter for Godot 4)",
+            extras={"manas_modular_asset": stats},
+        ),
+        scene=0,
+        scenes=[gltf.Scene(name=f"Manas_{asset_kind}", nodes=[0])],
+        nodes=nodes,
+        meshes=meshes_gltf,
+        materials=materials_gltf,
+        textures=textures,
+        images=images,
+        samplers=samplers,
+        accessors=bb.accessors,
+        bufferViews=bb.buffer_views,
+        buffers=[gltf.Buffer(byteLength=len(bb.buf))],
+    )
+    doc.set_binary_blob(bytes(bb.buf))
+    return b"".join(doc.save_to_bytes()), stats

@@ -21,6 +21,13 @@ import type {
 } from '../types';
 import { ColorRow, PillGroup, Section, SelectRow, SliderRow } from './Controls';
 import { SimpleTextureSlot } from './DesignStudioPanels';
+import { HairLoomPanel } from './HairLoomPanel';
+import type {
+  HairBrushTool,
+  HairLoomLayer,
+  HairLoomProject,
+  HairPinStyle,
+} from '../utils/hairLoomEngine';
 
 interface HairStudioPanelProps {
   spec: CharacterSpec;
@@ -31,6 +38,31 @@ interface HairStudioPanelProps {
   onDeleteSavedHair: (name: string) => void;
   onImportSavedHairJson: (item: SavedHairstyleItem) => void;
   onError?: (msg: string) => void;
+  // Hair Loom 3D Manual Sculptor Props
+  hairLoomProject: HairLoomProject;
+  hairLoomActive: boolean;
+  hairBrushTool: HairBrushTool;
+  hairBrushRadius: number;
+  hairBrushStrength: number;
+  hairPinStyle: HairPinStyle;
+  hairCanUndo: boolean;
+  hairBaking: boolean;
+  exportingModular: boolean;
+  hairLiveStats: { hairTris: number; beardTris: number; hairStrands: number; beardStrands: number };
+  onToggleHairLoom: (active: boolean) => void;
+  onChangeHairLoomProject: (next: HairLoomProject, pushHistory?: boolean) => void;
+  onChangeHairBrushTool: (tool: HairBrushTool) => void;
+  onChangeHairBrushRadius: (r: number) => void;
+  onChangeHairBrushStrength: (s: number) => void;
+  onChangeHairPinStyle: (style: HairPinStyle) => void;
+  onHairUndo: () => void;
+  onBakeHairLoomLayer: (layer: HairLoomLayer, name: string) => Promise<void>;
+  onExportModularGlb: (
+    kind: 'hair' | 'beard' | 'hair_and_beard',
+    attachMode: 'head_attachment' | 'skinned',
+    filename: string
+  ) => Promise<void>;
+  onFocusHead?: () => void;
 }
 
 const BASE_HAIR_STYLES: { value: HairStyle; label: string }[] = [
@@ -107,8 +139,28 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
   onDeleteSavedHair,
   onImportSavedHairJson,
   onError,
+  hairLoomProject,
+  hairLoomActive,
+  hairBrushTool,
+  hairBrushRadius,
+  hairBrushStrength,
+  hairPinStyle,
+  hairCanUndo,
+  hairBaking,
+  exportingModular,
+  hairLiveStats,
+  onToggleHairLoom,
+  onChangeHairLoomProject,
+  onChangeHairBrushTool,
+  onChangeHairBrushRadius,
+  onChangeHairBrushStrength,
+  onChangeHairPinStyle,
+  onHairUndo,
+  onBakeHairLoomLayer,
+  onExportModularGlb,
+  onFocusHead,
 }) => {
-  const [subTab, setSubTab] = useState<'designer' | 'color' | 'library'>('designer');
+  const [subTab, setSubTab] = useState<'loom' | 'designer' | 'color' | 'library'>('loom');
   const [saveName, setSaveName] = useState('');
 
   const h = spec.hair;
@@ -162,23 +214,29 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
 
   return (
     <div className="space-y-3.5 p-3.5">
-      {/* Sub-Tabs */}
-      <div className="grid grid-cols-3 gap-1 rounded border border-white/[0.10] bg-[#111114] p-1 text-[10px]">
+      {/* Clean 4-Pill Sub-Tabs (Nothing fights each other!) */}
+      <div className="grid grid-cols-4 gap-1 rounded-2xl border border-white/[0.10] bg-[#111114] p-1 text-[10px]">
         {(
           [
-            { id: 'designer', label: '3D Modular Sculpt' },
-            { id: 'color', label: 'Color & Extras' },
-            { id: 'library', label: `Hair Library (${savedHairstyles.length})` },
+            { id: 'loom', label: 'Hair Loom 3D' },
+            { id: 'designer', label: 'Presets' },
+            { id: 'color', label: 'Color & Hats' },
+            { id: 'library', label: `Library (${savedHairstyles.length})` },
           ] as const
         ).map((tab) => (
           <button
             key={tab.id}
             type="button"
-            onClick={() => setSubTab(tab.id)}
-            className={`rounded py-1.5 font-medium transition ${
+            onClick={() => {
+              setSubTab(tab.id);
+              if (tab.id !== 'loom' && hairLoomActive) {
+                onToggleHairLoom(false);
+              }
+            }}
+            className={`rounded-xl py-1.5 font-medium transition ${
               subTab === tab.id
                 ? 'bg-white font-semibold text-black'
-                : 'text-[#bfc6d4] hover:bg-[#18181b] hover:text-white'
+                : 'text-zinc-400 hover:bg-white/[0.05] hover:text-white'
             }`}
           >
             {tab.label}
@@ -186,10 +244,38 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
         ))}
       </div>
 
-      {/* DESIGNER TAB */}
+      {/* HAIR LOOM 3D TAB */}
+      {subTab === 'loom' && (
+        <HairLoomPanel
+          spec={spec}
+          project={hairLoomProject}
+          active={hairLoomActive}
+          brushTool={hairBrushTool}
+          brushRadius={hairBrushRadius}
+          brushStrength={hairBrushStrength}
+          pinStyle={hairPinStyle}
+          canUndo={hairCanUndo}
+          baking={hairBaking}
+          exportingModular={exportingModular}
+          liveStats={hairLiveStats}
+          onToggleActive={onToggleHairLoom}
+          onChangeProject={onChangeHairLoomProject}
+          onChangeBrushTool={onChangeHairBrushTool}
+          onChangeBrushRadius={onChangeHairBrushRadius}
+          onChangeBrushStrength={onChangeHairBrushStrength}
+          onChangePinStyle={onChangeHairPinStyle}
+          onUndo={onHairUndo}
+          onBakeLayer={onBakeHairLoomLayer}
+          onExportModularGlb={onExportModularGlb}
+          onChangeHairSpec={onChangeHair}
+          onFocusHead={onFocusHead}
+        />
+      )}
+
+      {/* PRESETS DESIGNER TAB */}
       {subTab === 'designer' && (
         <>
-          <Section title="3-Part Modular Hair Assembly" badge="Mix & Match" defaultOpen>
+          <Section title="Quick CC0 Hair Presets" badge="1-Click" defaultOpen>
             <SelectRow
               label="Base Cap"
               value={h.style}
@@ -211,9 +297,9 @@ export const HairStudioPanel: React.FC<HairStudioPanelProps> = ({
             <button
               type="button"
               onClick={() => setSubTab('library')}
-              className="flex w-full items-center justify-center gap-1 rounded border border-emerald-500/50 bg-emerald-950/40 py-1 text-[10px] font-medium text-emerald-200 hover:bg-emerald-900/50"
+              className="flex w-full items-center justify-center gap-1 rounded-xl border border-white/[0.14] bg-[#09090b] py-1.5 text-[10.5px] font-medium text-zinc-200 transition hover:bg-white/[0.08] hover:text-white"
             >
-              <BookmarkPlus className="h-3 w-3" /> Save Hairstyle to Library ({savedHairstyles.length})
+              <BookmarkPlus className="h-3.5 w-3.5" /> Save Hairstyle to Library ({savedHairstyles.length})
             </button>
           </Section>
 

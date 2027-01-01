@@ -1011,13 +1011,19 @@ def build_hair_and_accessories(
     verts: np.ndarray,
     spec: CharacterSpec,
     next_spring_bone_idx: int = 53,
+    morph_deltas_full: Optional[Dict[str, np.ndarray]] = None,
 ) -> HairBuildResult:
     """
-    Build real artist-modeled MakeHuman CC0 sculpted 3D hairstyles + Modular Hair Designer
-    (3D region sculpt deformer, modular bangs/fringe, modular back bun/ponytail/braids, hair accessories),
-    plus layered turbans/headwear and eyewear.
+    Build real artist-modeled MakeHuman CC0 sculpted 3D hairstyles, Hair Loom & Beard Loom baked
+    3D strand/card meshes, Modular Hair Designer regions, plus layered turbans/headwear and eyewear.
     """
-    from .mhclo_loader import fit_custom_free_mesh, fit_mhclo_to_body, load_free_mesh_library, load_mhclo_library
+    from .mhclo_loader import (
+        fit_custom_free_mesh,
+        fit_hair_loom_mesh,
+        fit_mhclo_to_body,
+        load_free_mesh_library,
+        load_mhclo_library,
+    )
 
     lm = _head_landmarks(assets, verts)
     parts: List[MeshPart] = []
@@ -1044,14 +1050,19 @@ def build_hair_and_accessories(
         "juda_gajra": "mh_hair_bun",
     }
 
+    mh_lib = load_mhclo_library()
+    free_lib = load_free_mesh_library()
+
     main_hair_pos: Optional[np.ndarray] = None
-    if style != "bald" and not under_turban:
-        mh_lib = load_mhclo_library()
-        free_lib = load_free_mesh_library()
+    if (style != "bald" or bool(spec.hair.hair_custom_mhclo)) and not under_turban:
         chosen_mh = spec.hair.hair_custom_mhclo or mh_hair_map.get(style)
 
         if chosen_mh and chosen_mh in free_lib:
-            hp = fit_custom_free_mesh(free_lib[chosen_mh], assets, verts, "Hair", "Hair", auto_conform=False)
+            f_asset = free_lib[chosen_mh]
+            if f_asset.is_hair_loom:
+                hp = fit_hair_loom_mesh(f_asset, assets, verts, lm, "Hair", "Hair", morph_deltas_full=morph_deltas_full)
+            else:
+                hp = fit_custom_free_mesh(f_asset, assets, verts, "Hair", "Hair", auto_conform=False)
             if len(hp.positions) > 0:
                 main_hair_pos = hp.positions
                 parts.append(hp)
@@ -1130,6 +1141,16 @@ def build_hair_and_accessories(
         acc_p = _build_hair_accessory(lm, spec, main_hair_pos)
         if acc_p is not None and len(acc_p.positions) > 0:
             parts.append(acc_p)
+
+    # Sculpted 3D Beard / Mustache (Hair Loom Beard Layer with automatic jaw/mouth talk morph sync!)
+    if spec.hair.beard_custom_mhclo and spec.hair.beard_custom_mhclo in free_lib:
+        b_asset = free_lib[spec.hair.beard_custom_mhclo]
+        if b_asset.is_hair_loom:
+            bp = fit_hair_loom_mesh(b_asset, assets, verts, lm, "Beard", "Beard", morph_deltas_full=morph_deltas_full)
+        else:
+            bp = fit_custom_free_mesh(b_asset, assets, verts, "Beard", "Beard", auto_conform=False)
+        if len(bp.positions) > 0:
+            parts.append(bp)
 
     # Headwear (custom uploaded headwear OR layered Pagdi / Safa / Topi / Cap)
     if spec.hair.headwear_custom_mhclo:

@@ -33,6 +33,36 @@ import {
   type AvatarCollisionMesh,
 } from '../utils/clothSimulator3D';
 import { bakePatternTextures, canvasToPngBase64 } from '../utils/patternTextureBaker';
+import {
+  applyGroomBrush,
+  buildHairLoomMesh,
+  DEFAULT_HEAD_FRAME,
+  enforceHeadCollisionLocal,
+  headLocalToWorld,
+  mirrorStrandX,
+  resamplePolyline,
+  worldToHeadLocal,
+  type HairBrushTool,
+  type HairGuideStrand,
+  type HairLoomLayer,
+  type HairLoomProject,
+  type HairPinStyle,
+  type HeadFrame,
+  type Vec3,
+} from '../utils/hairLoomEngine';
+import { bakeHairLoomAtlas } from '../utils/hairAtlasBaker';
+
+export interface HairBakePayload {
+  layer: HairLoomLayer;
+  geometryMode: 'stylized_locks' | 'alpha_cards';
+  positions: number[];
+  uvs: number[];
+  indices: number[];
+  albedoB64: string;
+  normalB64: string;
+  headAnchor: [number, number, number];
+  headRadius: number;
+}
 
 export interface ClothBakePayload {
   positions: number[];
@@ -241,6 +271,16 @@ interface Viewport3DProps {
   // Blender-style modal mouse Grab (G) & Rotate (R) trigger ref
   modalTriggerRef?: React.MutableRefObject<((mode: 'grab' | 'rotate') => void) | null>;
   modalActiveRef?: React.MutableRefObject<boolean>;
+  // Manas Hair Loom 3D Manual Hair & Beard Sculpting Overlay
+  hairLoomActive?: boolean;
+  hairLoomProject?: HairLoomProject | null;
+  hairBrushTool?: HairBrushTool;
+  hairBrushRadius?: number;
+  hairBrushStrength?: number;
+  hairPinStyle?: HairPinStyle;
+  onUpdateHairLoomProject?: (next: HairLoomProject, pushHistory?: boolean) => void;
+  hairBakeRef?: React.MutableRefObject<((layer: HairLoomLayer) => HairBakePayload | null) | null>;
+  onHairLoomStats?: (stats: { hairTris: number; beardTris: number; hairStrands: number; beardStrands: number }) => void;
 }
 
 interface ModalTransformHudState {
@@ -294,6 +334,15 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   onUpdateClothPiece3D,
   modalTriggerRef,
   modalActiveRef,
+  hairLoomActive = false,
+  hairLoomProject = null,
+  hairBrushTool = 'orbit',
+  hairBrushRadius = 0.42,
+  hairBrushStrength = 0.65,
+  hairPinStyle = 'ponytail',
+  onUpdateHairLoomProject,
+  hairBakeRef,
+  onHairLoomStats,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -313,6 +362,24 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const restPosMapRef = useRef<Record<string, THREE.Vector3>>({});
   const customClockRef = useRef<number>(0);
   const isDraggingGizmoRef = useRef<boolean>(false);
+  // Hair Loom 3D Sculptor Refs
+  const hairLoomGroupRef = useRef<THREE.Group | null>(null);
+  const hairCursorRingRef = useRef<THREE.Mesh | null>(null);
+  const hairStrokeLineRef = useRef<THREE.Line | null>(null);
+  const headFrameRef = useRef<HeadFrame>(DEFAULT_HEAD_FRAME);
+  const hairGroomStateRef = useRef<{
+    active: boolean;
+    tool: HairBrushTool;
+    lastLocal: Vec3 | null;
+    draftPoints: Vec3[];
+    dragPlane: THREE.Plane;
+  }>({
+    active: false,
+    tool: 'orbit',
+    lastLocal: null,
+    draftPoints: [],
+    dragPlane: new THREE.Plane(),
+  });
   // Zero-latency mutable drag buffer so React NEVER stalls 60 FPS gizmo dragging!
   const pendingDragPatchRef = useRef<Record<string, BonePose>>({});
 
@@ -373,6 +440,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     clothSimRunning,
     clothShowThreads,
     clothPatternProject,
+    hairLoomActive,
+    hairLoomProject,
+    hairBrushTool,
+    hairBrushRadius,
+    hairBrushStrength,
+    hairPinStyle,
+    onUpdateHairLoomProject,
     onBatchBonePoseChange,
     onSelectBone,
     onSelectIKHandle,
@@ -399,6 +473,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     clothSimRunning,
     clothShowThreads,
     clothPatternProject,
+    hairLoomActive,
+    hairLoomProject,
+    hairBrushTool,
+    hairBrushRadius,
+    hairBrushStrength,
+    hairPinStyle,
+    onUpdateHairLoomProject,
     onBatchBonePoseChange,
     onSelectBone,
     onSelectIKHandle,
@@ -836,8 +917,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   useEffect(() => {
     if (!cameraPresetRef) return;
     cameraPresetRef.current = (preset) => {
-      if (preset === 'face') setCameraPreset([0, 1.50, 0.85], [0, 1.47, 0]);
-      else if (preset === 'hands') focusHandsCamera();
+      if (preset === 'face') {
+        const f = headFrameRef.current;
+        setCameraPreset(
+          [f.skullCenter[0] + 0.06, f.skullCenter[1] - 0.01, f.skullCenter[2] + 0.68],
+          [f.skullCenter[0], f.skullCenter[1] - 0.03, f.skullCenter[2]]
+        );
+      } else if (preset === 'hands') focusHandsCamera();
       else if (preset === 'shoes') setCameraPreset([0.32, 0.24, 0.98], [0, 0.14, 0.04]);
       else if (preset === 'side') setCameraPreset([2.6, 1.0, 0.15], [0, 0.9, 0]);
       else if (preset === 'back') setCameraPreset([0, 1.05, -3.2], [0, 0.9, 0]);
@@ -1179,12 +1265,108 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       );
     };
 
+    const findHeadRayHit = (e: PointerEvent): { point: THREE.Vector3; normal: THREE.Vector3; onBody: boolean } | null => {
+      raycaster.setFromCamera(getNdc(e), camera);
+      const bodyTargets: THREE.Object3D[] = [];
+      if (modelGroupRef.current) {
+        modelGroupRef.current.traverse((obj: any) => {
+          if (obj.isMesh && obj.visible && (obj.name === 'Body' || obj.name.includes('Body') || obj.material?.name === 'Skin')) {
+            bodyTargets.push(obj);
+          }
+        });
+      }
+      if (bodyTargets.length > 0) {
+        const hits = raycaster.intersectObjects(bodyTargets, false);
+        if (hits.length > 0) {
+          const h = hits[0];
+          const n = h.face ? h.face.normal.clone().transformDirection(h.object.matrixWorld).normalize() : new THREE.Vector3(0, 1, 0);
+          return { point: h.point.clone(), normal: n, onBody: true };
+        }
+      }
+      if (hairLoomGroupRef.current) {
+        const hHits = raycaster.intersectObjects(hairLoomGroupRef.current.children, true);
+        if (hHits.length > 0) {
+          return { point: hHits[0].point.clone(), normal: new THREE.Vector3(0, 0, 1), onBody: false };
+        }
+      }
+      return null;
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       pointerDownPos.x = e.clientX;
       pointerDownPos.y = e.clientY;
 
-      // Marvelous Designer-style live 3D Cloth Grab & Tug while simulating!
       const st = stateRef.current;
+
+      // Manas Hair Loom 3D Grooming & Drawing (Left-Click without Alt; Right-Drag/Alt+Drag always orbits!)
+      if (
+        st.hairLoomActive &&
+        st.hairLoomProject &&
+        st.hairBrushTool !== 'orbit' &&
+        e.button === 0 &&
+        !e.altKey
+      ) {
+        const frame = headFrameRef.current;
+        const hit = findHeadRayHit(e);
+        const camDir = new THREE.Vector3();
+        camera.getWorldDirection(camDir);
+
+        const anchorPt = hit
+          ? hit.point
+          : new THREE.Vector3(frame.skullCenter[0], frame.skullCenter[1], frame.skullCenter[2]);
+
+        hairGroomStateRef.current.dragPlane.setFromNormalAndCoplanarPoint(camDir.clone().negate(), anchorPt);
+
+        let startPt = hit ? hit.point : null;
+        if (!startPt) {
+          const planeHit = new THREE.Vector3();
+          if (raycaster.ray.intersectPlane(hairGroomStateRef.current.dragPlane, planeHit)) {
+            startPt = planeHit;
+          }
+        }
+        if (startPt) {
+          const loc = worldToHeadLocal([startPt.x, startPt.y, startPt.z], frame);
+
+          if (st.hairBrushTool === 'tie_pin') {
+            const clamped = enforceHeadCollisionLocal(loc, frame, 'hair', 0.14);
+            const nextPin = {
+              id: `pin_${Date.now()}`,
+              style: st.hairPinStyle,
+              position: clamped,
+              radius: 2.2,
+              length: st.hairPinStyle === 'braid' ? 3.5 : st.hairPinStyle === 'bun' ? 1.5 : 2.7,
+              volume: 1.05,
+              twist: 1.25,
+            };
+            st.onUpdateHairLoomProject?.({ ...st.hairLoomProject, pins: [nextPin] }, true);
+            return;
+          }
+
+          hairGroomStateRef.current.active = true;
+          hairGroomStateRef.current.tool = st.hairBrushTool;
+          hairGroomStateRef.current.lastLocal = loc;
+          hairGroomStateRef.current.draftPoints = st.hairBrushTool === 'add' ? [loc] : [];
+          controls.enabled = false;
+
+          if (st.hairBrushTool === 'cut' || st.hairBrushTool === 'puff' || st.hairBrushTool === 'pinch') {
+            const updated = applyGroomBrush(
+              st.hairLoomProject.strands,
+              st.hairLoomProject.activeLayer,
+              st.hairBrushTool,
+              loc,
+              [0, 0, 0],
+              st.hairBrushRadius,
+              st.hairBrushStrength,
+              frame,
+              st.hairLoomProject.mirrorX
+            );
+            st.onUpdateHairLoomProject?.({ ...st.hairLoomProject, strands: updated }, true);
+          }
+          return;
+        }
+      }
+
+      // Marvelous Designer-style live 3D Cloth Grab & Tug while simulating!
       if (st.clothSimActive && st.clothSimRunning && clothMeshRef.current && clothSimRef.current && e.button === 0) {
         raycaster.setFromCamera(getNdc(e), camera);
         const hits = raycaster.intersectObject(clothMeshRef.current, false);
@@ -1217,6 +1399,80 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      const st = stateRef.current;
+
+      // Update floating 3D Hair Loom Brush Cursor Ring on hover
+      if (st.hairLoomActive && st.hairBrushTool !== 'orbit' && hairCursorRingRef.current) {
+        const hoverHit = findHeadRayHit(e);
+        if (hoverHit) {
+          hairCursorRingRef.current.visible = true;
+          hairCursorRingRef.current.position.copy(hoverHit.point).addScaledVector(hoverHit.normal, 0.004);
+          hairCursorRingRef.current.lookAt(hoverHit.point.clone().add(hoverHit.normal));
+          const rMeters = st.hairBrushRadius * headFrameRef.current.rx * 0.55;
+          hairCursorRingRef.current.scale.set(rMeters, rMeters, rMeters);
+          const mat = hairCursorRingRef.current.material as THREE.MeshBasicMaterial;
+          mat.color.set(st.hairBrushTool === 'cut' ? '#f87171' : st.hairBrushTool === 'add' ? '#ffffff' : '#d4d4d8');
+        } else {
+          hairCursorRingRef.current.visible = false;
+        }
+      } else if (hairCursorRingRef.current) {
+        hairCursorRingRef.current.visible = false;
+      }
+
+      // Active Hair Loom Grooming / Drawing Stroke
+      if (hairGroomStateRef.current.active && st.hairLoomActive && st.hairLoomProject) {
+        const frame = headFrameRef.current;
+        const hit = findHeadRayHit(e);
+        let curPt = hit ? hit.point : null;
+        if (!curPt) {
+          raycaster.setFromCamera(getNdc(e), camera);
+          const planeHit = new THREE.Vector3();
+          if (raycaster.ray.intersectPlane(hairGroomStateRef.current.dragPlane, planeHit)) {
+            curPt = planeHit;
+          }
+        }
+        if (!curPt) return;
+
+        const locRaw = worldToHeadLocal([curPt.x, curPt.y, curPt.z], frame);
+        const loc = enforceHeadCollisionLocal(
+          locRaw,
+          frame,
+          st.hairLoomProject.activeLayer,
+          st.hairLoomProject.activeLayer === 'beard' ? 0.035 : 0.06
+        );
+        const prevLoc = hairGroomStateRef.current.lastLocal || loc;
+        const delta: Vec3 = [loc[0] - prevLoc[0], loc[1] - prevLoc[1], loc[2] - prevLoc[2]];
+        const stepDist = Math.hypot(delta[0], delta[1], delta[2]);
+        if (stepDist < 0.025) return;
+        hairGroomStateRef.current.lastLocal = loc;
+
+        if (hairGroomStateRef.current.tool === 'add') {
+          hairGroomStateRef.current.draftPoints.push(loc);
+          if (hairStrokeLineRef.current && hairGroomStateRef.current.draftPoints.length >= 2) {
+            const worldPts = hairGroomStateRef.current.draftPoints.map((pt) => {
+              const w = headLocalToWorld(pt, frame);
+              return new THREE.Vector3(w[0], w[1], w[2]);
+            });
+            hairStrokeLineRef.current.geometry.setFromPoints(worldPts);
+            hairStrokeLineRef.current.visible = true;
+          }
+        } else {
+          const updated = applyGroomBrush(
+            st.hairLoomProject.strands,
+            st.hairLoomProject.activeLayer,
+            hairGroomStateRef.current.tool,
+            loc,
+            delta,
+            st.hairBrushRadius,
+            st.hairBrushStrength,
+            frame,
+            st.hairLoomProject.mirrorX
+          );
+          st.onUpdateHairLoomProject?.({ ...st.hairLoomProject, strands: updated }, false);
+        }
+        return;
+      }
+
       if (!isGrabbingClothRef.current || !clothSimRef.current) return;
       raycaster.setFromCamera(getNdc(e), camera);
       if (raycaster.ray.intersectPlane(clothGrabPlaneRef.current, grabHitVec)) {
@@ -1225,6 +1481,47 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (hairGroomStateRef.current.active) {
+        const gs = hairGroomStateRef.current;
+        gs.active = false;
+        controls.enabled = true;
+        if (hairStrokeLineRef.current) hairStrokeLineRef.current.visible = false;
+
+        const st = stateRef.current;
+        if (gs.tool === 'add' && st.hairLoomProject && gs.draftPoints.length >= 2) {
+          const frame = headFrameRef.current;
+          const layer = st.hairLoomProject.activeLayer;
+          const resampled = resamplePolyline(gs.draftPoints, 7).map((pt) =>
+            enforceHeadCollisionLocal(pt, frame, layer, layer === 'beard' ? 0.035 : 0.058)
+          );
+          const id = `strand_${Date.now()}_${Math.floor(Math.random() * 999)}`;
+          const newStrand: HairGuideStrand = {
+            id,
+            layer,
+            points: resampled,
+            width: layer === 'beard' ? 0.88 : 1.12,
+            thickness: layer === 'beard' ? 0.78 : 1.0,
+            taper: 0.8,
+            lane: st.hairLoomProject.strands.length % 4,
+            seed: Math.floor(Math.random() * 90000),
+          };
+          const added: HairGuideStrand[] = [newStrand];
+          if (st.hairLoomProject.mirrorX && Math.abs(resampled[0][0]) > 0.08) {
+            added.push(mirrorStrandX(newStrand, `${id}_m`));
+          }
+          st.onUpdateHairLoomProject?.(
+            { ...st.hairLoomProject, strands: [...st.hairLoomProject.strands, ...added] },
+            true
+          );
+        } else if (gs.tool !== 'add' && st.hairLoomProject) {
+          // Commit undo snapshot at end of comb/puff/pinch/smooth drag
+          st.onUpdateHairLoomProject?.({ ...st.hairLoomProject }, true);
+        }
+        gs.draftPoints = [];
+        gs.lastLocal = null;
+        return;
+      }
+
       if (isGrabbingClothRef.current) {
         isGrabbingClothRef.current = false;
         if (clothSimRef.current) clothSimRef.current.grabVertIdx = -1;
@@ -1909,11 +2206,323 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     };
   }, [clothBakeRef]);
 
+  // Extract live morphed HeadFrame from loaded avatar mesh so Hair Loom & Beard Loom hug ANY morphed head accurately!
+  useEffect(() => {
+    const root = modelGroupRef.current;
+    if (!root) return;
+    root.updateMatrixWorld(true);
+    const headBone = bonesMapRef.current['Head'];
+    const neckBone = bonesMapRef.current['Neck'];
+    const headPos = new THREE.Vector3();
+    const neckPos = new THREE.Vector3();
+    if (headBone) headBone.getWorldPosition(headPos);
+    if (neckBone) neckBone.getWorldPosition(neckPos);
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    const vTmp = new THREE.Vector3();
+    const nTmp = new THREE.Vector3();
+    const nMat = new THREE.Matrix3();
+    const cutY = headBone ? headPos.y + 0.075 : 1.60;
+    const faceFloorY = neckBone ? neckPos.y - 0.02 : cutY - 0.16;
+    let count = 0;
+
+    const rawSurfPts: number[] = [];
+    const rawSurfNrms: number[] = [];
+
+    root.traverse((obj: any) => {
+      if (!obj.isMesh || !(obj.name === 'Body' || obj.name.includes('Body') || obj.material?.name === 'Skin')) return;
+      const posAttr = obj.geometry?.getAttribute('position');
+      const nrmAttr = obj.geometry?.getAttribute('normal');
+      if (!posAttr) return;
+      nMat.getNormalMatrix(obj.matrixWorld);
+      for (let i = 0; i < posAttr.count; i++) {
+        vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(obj.matrixWorld);
+        if (vTmp.y > faceFloorY && Math.abs(vTmp.x) < 0.13) {
+          if (nrmAttr) {
+            nTmp.fromBufferAttribute(nrmAttr, i).applyMatrix3(nMat).normalize();
+          } else {
+            nTmp.set(vTmp.x, 0.2, vTmp.z).normalize();
+          }
+          rawSurfPts.push(vTmp.x, vTmp.y, vTmp.z);
+          rawSurfNrms.push(nTmp.x, nTmp.y, nTmp.z);
+        }
+        if (vTmp.y > cutY && Math.abs(vTmp.x) < 0.12) {
+          if (vTmp.x < minX) minX = vTmp.x;
+          if (vTmp.x > maxX) maxX = vTmp.x;
+          if (vTmp.y < minY) minY = vTmp.y;
+          if (vTmp.y > maxY) maxY = vTmp.y;
+          if (vTmp.z < minZ) minZ = vTmp.z;
+          if (vTmp.z > maxZ) maxZ = vTmp.z;
+          count++;
+        }
+      }
+    });
+
+    if (count > 40) {
+      const rx = Math.max(0.068, Math.min(0.098, (maxX - minX) * 0.48));
+      const rz = Math.max(0.082, Math.min(0.118, (maxZ - minZ) * 0.48));
+      const ry = Math.max(0.082, Math.min(0.118, (maxY - (headBone ? headPos.y + 0.01 : 1.54)) * 0.49));
+      const cx = (minX + maxX) * 0.5;
+      const cz = (minZ + maxZ) * 0.5;
+      const cy = maxY - ry * 0.94;
+      const eyeY = cy - ry * 0.18;
+
+      // Filter strictly to EXTERIOR outward-facing head/face skin (excludes interior mouth/teeth/throat/eye-socket cavities!)
+      const extPts: number[] = [];
+      const extNrms: number[] = [];
+      const totalRaw = rawSurfPts.length / 3;
+      for (let i = 0; i < totalRaw; i++) {
+        const k = i * 3;
+        const px = rawSurfPts[k], py = rawSurfPts[k + 1], pz = rawSurfPts[k + 2];
+        const nx = rawSurfNrms[k], ny = rawSurfNrms[k + 1], nz = rawSurfNrms[k + 2];
+        const refY = Math.min(cy, Math.max(py, cy - ry * 1.45));
+        const dx = px - cx;
+        const dy = py - refY;
+        const dz = pz - cz;
+        const len = Math.hypot(dx, dy, dz) || 1;
+        const outwardDot = (dx * nx + dy * ny + dz * nz) / len;
+        if (outwardDot > 0.22) {
+          extPts.push(px, py, pz);
+          extNrms.push(nx, ny, nz);
+        }
+      }
+
+      const extCount = extPts.length / 3;
+      const stride = Math.max(1, Math.floor(extCount / 950));
+      const subPts: number[] = [];
+      const subNrms: number[] = [];
+      for (let i = 0; i < extCount; i += stride) {
+        const k = i * 3;
+        subPts.push(extPts[k], extPts[k + 1], extPts[k + 2]);
+        subNrms.push(extNrms[k], extNrms[k + 1], extNrms[k + 2]);
+      }
+
+      headFrameRef.current = {
+        skullCenter: [cx, cy, cz],
+        rx,
+        ry,
+        rz,
+        eyeY,
+        mouthY: eyeY - 0.063,
+        chinY: eyeY - 0.102,
+        jawZ: maxZ - 0.008,
+        neckY: neckBone ? neckPos.y : cutY - 0.10,
+        shoulderY: neckBone ? neckPos.y - 0.095 : cutY - 0.195,
+        surfacePts: new Float32Array(subPts),
+        surfaceNrms: new Float32Array(subNrms),
+      };
+    }
+  }, [avatarMeshVersion]);
+
+  // Live 3D Hair Loom & Beard Loom Overlay (rebuilds smoothly on any brush stroke, modifier, or mode change!)
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const root = modelGroupRef.current;
+    if (!scene) return;
+
+    // Ensure helper cursor ring + live stroke line exist once
+    if (!hairCursorRingRef.current) {
+      const ringGeo = new THREE.RingGeometry(0.84, 1.0, 28);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: '#ffffff',
+        side: THREE.DoubleSide,
+        depthTest: false,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.renderOrder = 999;
+      ring.visible = false;
+      scene.add(ring);
+      hairCursorRingRef.current = ring;
+    }
+    if (!hairStrokeLineRef.current) {
+      const lineGeo = new THREE.BufferGeometry();
+      const lineMat = new THREE.LineBasicMaterial({ color: '#ffffff', depthTest: false });
+      const line = new THREE.Line(lineGeo, lineMat);
+      line.renderOrder = 998;
+      line.visible = false;
+      scene.add(line);
+      hairStrokeLineRef.current = line;
+    }
+
+    // Dispose any previous Hair Loom preview group
+    if (hairLoomGroupRef.current) {
+      hairLoomGroupRef.current.traverse((obj: any) => {
+        if (obj.geometry) obj.geometry.dispose();
+        if (obj.material) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach((m: any) => {
+            if (m.map) m.map.dispose();
+            if (m.normalMap) m.normalMap.dispose();
+            m.dispose();
+          });
+        }
+      });
+      scene.remove(hairLoomGroupRef.current);
+      hairLoomGroupRef.current = null;
+    }
+
+    // Cleanly toggle backend Hair / Beard visibility so live Hair Loom NEVER fights preset meshes!
+    const hasLiveHair = Boolean(
+      hairLoomActive &&
+        hairLoomProject &&
+        (hairLoomProject.activeLayer === 'hair' || hairLoomProject.strands.some((s) => s.layer === 'hair') || hairLoomProject.pins.length > 0)
+    );
+    const hasLiveBeard = Boolean(
+      hairLoomActive &&
+        hairLoomProject &&
+        (hairLoomProject.activeLayer === 'beard' || hairLoomProject.strands.some((s) => s.layer === 'beard'))
+    );
+    if (root) {
+      root.traverse((obj: any) => {
+        if (!obj.isMesh) return;
+        const n = (obj.name || '').toLowerCase();
+        const mn = (obj.userData?.origMaterial?.name || obj.material?.name || '').toLowerCase();
+        if (n === 'hair' || mn === 'hair') {
+          obj.visible = !hasLiveHair;
+        } else if (n === 'beard' || mn === 'beard') {
+          obj.visible = !hasLiveBeard;
+        }
+      });
+    }
+
+    if (!hairLoomActive || !hairLoomProject) {
+      if (hairCursorRingRef.current) hairCursorRingRef.current.visible = false;
+      return;
+    }
+
+    const frame = headFrameRef.current;
+    const grp = new THREE.Group();
+    grp.name = 'HairLoomLiveGroup';
+
+    let hairTris = 0;
+    let beardTris = 0;
+
+    const addLayerMesh = (layerKey: HairLoomLayer) => {
+      const built = buildHairLoomMesh(hairLoomProject, frame, layerKey);
+      if (layerKey === 'hair') hairTris = built.triangleCount;
+      else beardTris = built.triangleCount;
+      if (built.triangleCount === 0) return;
+
+      const mods = layerKey === 'beard' ? hairLoomProject.beardModifiers : hairLoomProject.modifiers;
+      const atlas = bakeHairLoomAtlas(
+        {
+          rootColor: mods.rootColor,
+          midColor: mods.midColor,
+          tipColor: mods.tipColor,
+          graying: mods.graying,
+          oiledSheen: mods.oiledSheen,
+          geometryMode: hairLoomProject.geometryMode,
+        },
+        256
+      );
+
+      const albTex = new THREE.CanvasTexture(atlas.albedoCanvas);
+      albTex.colorSpace = THREE.SRGBColorSpace;
+      albTex.flipY = false;
+      albTex.needsUpdate = true;
+
+      const nrmTex = new THREE.CanvasTexture(atlas.normalCanvas);
+      nrmTex.flipY = false;
+      nrmTex.needsUpdate = true;
+
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(built.positions, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(built.normals, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(built.uvs, 2));
+      geo.setIndex(new THREE.BufferAttribute(built.indices, 1));
+
+      const isAlpha = hairLoomProject.geometryMode === 'alpha_cards';
+      const mat = new THREE.MeshStandardMaterial({
+        map: albTex,
+        normalMap: nrmTex,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        roughness: Math.max(0.24, 0.72 - mods.oiledSheen * 0.42),
+        metalness: 0.04,
+        side: THREE.DoubleSide,
+        alphaTest: isAlpha ? 0.42 : 0.0,
+        transparent: false,
+      });
+
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = layerKey === 'hair' ? 'HairLoom_Hair' : 'HairLoom_Beard';
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      grp.add(mesh);
+    };
+
+    addLayerMesh('hair');
+    addLayerMesh('beard');
+
+    // Render sleek monochrome Tie Pin indicator ring on active Ponytail / Bun / Braid anchor
+    for (const pin of hairLoomProject.pins) {
+      const pw = headLocalToWorld(pin.position, frame);
+      const pinMesh = new THREE.Mesh(
+        new THREE.TorusGeometry(0.016, 0.0032, 10, 24),
+        new THREE.MeshBasicMaterial({ color: '#ffffff' })
+      );
+      pinMesh.position.set(pw[0], pw[1], pw[2]);
+      grp.add(pinMesh);
+    }
+
+    scene.add(grp);
+    hairLoomGroupRef.current = grp;
+
+    onHairLoomStats?.({
+      hairTris,
+      beardTris,
+      hairStrands: hairLoomProject.strands.filter((s) => s.layer === 'hair').length,
+      beardStrands: hairLoomProject.strands.filter((s) => s.layer === 'beard').length,
+    });
+  }, [hairLoomActive, hairLoomProject, avatarMeshVersion]);
+
+  // Expose 1-click Hair Loom / Beard Loom Bake Payload (512px RGBA Albedo + Anisotropic Normal + Head Anchor!)
+  useEffect(() => {
+    if (!hairBakeRef) return;
+    hairBakeRef.current = (layer: HairLoomLayer) => {
+      const proj = stateRef.current.hairLoomProject;
+      if (!proj) return null;
+      const frame = headFrameRef.current;
+      const built = buildHairLoomMesh(proj, frame, layer);
+      if (built.triangleCount === 0) return null;
+      const mods = layer === 'beard' ? proj.beardModifiers : proj.modifiers;
+      const atlas = bakeHairLoomAtlas(
+        {
+          rootColor: mods.rootColor,
+          midColor: mods.midColor,
+          tipColor: mods.tipColor,
+          graying: mods.graying,
+          oiledSheen: mods.oiledSheen,
+          geometryMode: proj.geometryMode,
+        },
+        512
+      );
+      const headBone = bonesMapRef.current['Head'];
+      const headWorld = new THREE.Vector3(frame.skullCenter[0], frame.skullCenter[1] - 0.11, frame.skullCenter[2]);
+      if (headBone) {
+        modelGroupRef.current?.updateMatrixWorld(true);
+        headBone.getWorldPosition(headWorld);
+      }
+      return {
+        layer,
+        geometryMode: proj.geometryMode,
+        positions: Array.from(built.positions),
+        uvs: Array.from(built.uvs),
+        indices: Array.from(built.indices),
+        albedoB64: atlas.albedoDataUrl,
+        normalB64: atlas.normalDataUrl,
+        headAnchor: [headWorld.x, headWorld.y, headWorld.z],
+        headRadius: frame.rx,
+      };
+    };
+  }, [hairBakeRef]);
+
   useEffect(() => {
     const mixer = mixerRef.current;
     if (!mixer || poseMode) return;
     mixer.stopAllAction();
-    if (clothSimActive || activeClip === 'BindPose') {
+    if (clothSimActive || hairLoomActive || activeClip === 'BindPose') {
       applyPoseToBones({});
       return;
     }
@@ -1924,7 +2533,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const act = mixer.clipAction(clip);
       act.reset().play();
     }
-  }, [activeClip, poseMode, customClips, clothSimActive]);
+  }, [activeClip, poseMode, customClips, clothSimActive, hairLoomActive]);
 
   useEffect(() => {
     const root = modelGroupRef.current;
@@ -2063,7 +2672,18 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
           <div className="flex items-center gap-0.5 rounded-xl border border-white/[0.10] bg-[#09090b] px-1.5 py-0.5 text-[10px] text-zinc-300">
             <Camera className="mr-0.5 h-3 w-3 text-zinc-500" />
             <button onClick={() => setCameraPreset([0.35, 1.0, 3.45], [0, 0.9, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Full</button>
-            <button onClick={() => setCameraPreset([0, 1.50, 0.85], [0, 1.47, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Face</button>
+            <button
+              onClick={() => {
+                const f = headFrameRef.current;
+                setCameraPreset(
+                  [f.skullCenter[0] + 0.06, f.skullCenter[1] - 0.01, f.skullCenter[2] + 0.68],
+                  [f.skullCenter[0], f.skullCenter[1] - 0.03, f.skullCenter[2]]
+                );
+              }}
+              className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white"
+            >
+              Face
+            </button>
             <button onClick={focusHandsCamera} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Hands</button>
             <button onClick={() => setCameraPreset([0.32, 0.24, 0.98], [0, 0.14, 0.04])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Shoes</button>
             <button onClick={() => setCameraPreset([2.6, 1.0, 0.2], [0, 0.9, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Side</button>

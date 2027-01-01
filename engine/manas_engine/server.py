@@ -20,8 +20,14 @@ from pydantic import BaseModel, Field
 from .assets import load_assets
 from .batch import generate_batch_crowd
 from .cloth_sewing import FABRIC_PHYSICS, get_uv_pattern_guides
-from .glb_exporter import assemble_character, export_character_package, export_glb_bytes
-from .mhclo_loader import load_free_mesh_library, load_mhclo_library, register_custom_mesh_file, register_user_mhclo
+from .glb_exporter import assemble_character, export_character_package, export_glb_bytes, export_modular_asset_glb
+from .mhclo_loader import (
+    load_free_mesh_library,
+    load_mhclo_library,
+    register_baked_hair_loom_mesh,
+    register_custom_mesh_file,
+    register_user_mhclo,
+)
 from .presets import get_presets, randomize_filtered, randomize_indian_character
 from .schema import (
     BatchSpec,
@@ -444,6 +450,82 @@ def export_download(spec: CharacterSpec, filename: Optional[str] = None):
                 "Access-Control-Expose-Headers": "X-Manas-Stats, Content-Disposition",
             },
         )
+
+
+class HairLoomBakeRequest(BaseModel):
+    name: str = "Custom_Hair_Loom"
+    category: str = "hair"  # "hair" | "beard"
+    geometry_mode: str = "stylized_locks"  # "stylized_locks" | "alpha_cards"
+    positions: List[float]
+    uvs: List[float]
+    indices: List[int]
+    albedo_b64: Optional[str] = None
+    normal_b64: Optional[str] = None
+    head_anchor: Optional[List[float]] = None
+    head_radius: float = 0.088
+
+
+@app.post("/api/hair-loom/bake")
+def bake_hair_loom_asset(req: HairLoomBakeRequest):
+    """Register and persist a sculpted 3D Hair Loom or Beard Loom mesh with its UV strand atlas."""
+    import numpy as np
+
+    cat = "beard" if req.category == "beard" else "hair"
+    aid = f"hairloom_{cat}_" + _safe_slug(req.name)
+    try:
+        pos = np.asarray(req.positions, dtype=np.float32).reshape(-1, 3)
+        uv = np.asarray(req.uvs, dtype=np.float32).reshape(-1, 2)
+        idx = np.asarray(req.indices, dtype=np.uint32).reshape(-1, 3)
+        return register_baked_hair_loom_mesh(
+            asset_id=aid,
+            category=cat,
+            label=req.name,
+            positions=pos,
+            uvs=uv,
+            indices=idx,
+            geometry_mode=req.geometry_mode,
+            albedo_b64=req.albedo_b64,
+            normal_b64=req.normal_b64,
+            head_anchor=req.head_anchor,
+            head_radius=req.head_radius,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Could not bake Hair Loom mesh: {exc}") from exc
+
+
+class ModularAssetExportRequest(BaseModel):
+    spec: CharacterSpec
+    asset_kind: str = "hair"  # "hair" | "beard" | "hair_and_beard"
+    attach_mode: str = "head_attachment"  # "head_attachment" | "skinned"
+    custom_filename: Optional[str] = None
+
+
+@app.post("/api/export/modular-asset")
+def export_modular_asset(req: ModularAssetExportRequest):
+    """Export a standalone Hair-Only, Beard-Only, or Hair+Beard .glb for modular NPC swapping in Godot 4."""
+    assets = load_assets()
+    try:
+        glb_bytes, stats = export_modular_asset_glb(
+            req.spec,
+            asset_kind=req.asset_kind,
+            attach_mode=req.attach_mode,
+            assets=assets,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    raw = (req.custom_filename or f"{req.spec.name}_{req.asset_kind}").strip()
+    if raw.lower().endswith(".glb"):
+        raw = raw[:-4]
+    fname = f"{_safe_slug(raw)}.glb"
+    return Response(
+        content=glb_bytes,
+        media_type="model/gltf-binary",
+        headers={
+            "Content-Disposition": f'attachment; filename="{fname}"',
+            "X-Manas-Stats": json.dumps(stats),
+            "Access-Control-Expose-Headers": "X-Manas-Stats, Content-Disposition",
+        },
+    )
 
 
 @app.post("/api/batch/disk")

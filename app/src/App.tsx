@@ -36,10 +36,12 @@ import type {
 } from './types';
 import {
   bakeCustomClothPattern,
+  bakeHairLoomAsset,
   deleteAnimationFromLibrary,
   deleteHairFromLibrary,
   deleteWardrobeFromLibrary,
   downloadCharacterExport,
+  downloadModularAssetGlb,
   downloadSharedAnimationLibraryGlb,
   exportToDisk,
   fetchAssetsCatalog,
@@ -53,17 +55,31 @@ import {
   saveHairToLibrary,
   saveWardrobeToLibrary,
 } from './api';
-import { Viewport3D, sampleCustomClipPose, type ClothBakePayload, type IKHandleId } from './components/Viewport3D';
+import {
+  Viewport3D,
+  sampleCustomClipPose,
+  type ClothBakePayload,
+  type HairBakePayload,
+  type IKHandleId,
+} from './components/Viewport3D';
 import { AnimationTimeline } from './components/AnimationTimeline';
 import { AnimationStudioPanel } from './components/AnimationStudioPanel';
 import { WardrobeStudioPanel } from './components/WardrobeStudioPanel';
 import { ClothDesignerPanel } from './components/ClothDesignerPanel';
 import { HairStudioPanel } from './components/HairStudioPanel';
+import { BodyProportionsPanel } from './components/BodyProportionsPanel';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import {
   createStarterPatternProject,
   type ClothPatternProject,
 } from './utils/patternMesher';
+import {
+  createInitialHairLoomProject,
+  type HairBrushTool,
+  type HairLoomLayer,
+  type HairLoomProject,
+  type HairPinStyle,
+} from './utils/hairLoomEngine';
 import { TextileDecalStudio } from './components/TextileDecalStudio';
 import {
   EffortlessAssetImporter,
@@ -127,41 +143,47 @@ const DEFAULT_RANDOMIZE_FILTERS: RandomizeFilters = {
 };
 
 const DEFAULT_SPEC: CharacterSpec = {
-  name: 'Festive_Kurta',
+  name: 'Manas_Character',
   seed: 101,
   style_mode: 'semi_realistic_midpoly',
   shading_mode: 'smooth',
   body: {
-    gender: 0.95, age: 0.4, weight: 0.5, muscle: 0.58, height: 0.58,
-    shoulders: 0.25, waist: 0, hips: 0, belly: 0, chest_bust: 0,
+    gender: 0.95, age: 0.36, weight: 0.48, muscle: 0.54, height: 0.56,
+    shoulders: 0.14, waist: 0, hips: 0, belly: 0, chest_bust: 0,
     arm_thickness: 0, leg_thickness: 0, stylized_head_scale: 0,
+    stylized_proportions: 0, posture_slouch: 0, neck_length: 0, neck_thickness: 0,
+    shoulder_slope: 0, chest_depth: 0, upper_back_width: 0, arm_length: 0,
+    forearm_thickness: 0, hand_size: 0, torso_length: 0, waist_depth: 0,
+    belly_sag: 0, glutes: 0, pelvis_width: 0, leg_length: 0,
+    thigh_thickness: 0, calf_thickness: 0, foot_size: 0,
   },
-  structure: { basis_a: 0.52, basis_b: 0.34, basis_c: 0.14 },
+  structure: { basis_a: 0.50, basis_b: 0.35, basis_c: 0.15 },
   face: {
     face_width: 0, face_height: 0, face_roundness: 0, face_diamond: 0, face_fat: 0,
-    cheekbones: 0.2, cheek_fullness: 0, chin_width: 0, chin_height: 0, chin_prominence: 0.3,
-    forehead_height: 0, nose_width: 0, nose_length: 0, nose_depth: 0.35, nose_bridge_curve: 0.25,
+    cheekbones: 0.15, cheek_fullness: 0, chin_width: 0, chin_height: 0, chin_prominence: 0.22,
+    forehead_height: 0, nose_width: 0, nose_length: 0, nose_depth: 0.28, nose_bridge_curve: 0.2,
     nose_hump: 0, nose_tip_angle: 0, eye_size: 0, eye_epicanthus: 0, eye_tilt: 0, eye_bags: 0,
-    mouth_width: 0, lip_fullness: 0, smile: 0.2,
+    mouth_width: 0, lip_fullness: 0, smile: 0.15, jaw_width: 0, ear_size: 0, brow_prominence: 0,
   },
   skin: {
-    melanin: 0.48, undertone: 0.32, roughness: 0.62, eye_color: '#2a1a10',
-    bindi: 'none', face_aging: 0.1, glasses: 'none', glasses_color: '#1c1c20',
+    melanin: 0.48, undertone: 0.30, roughness: 0.62, eye_color: '#2a1a10',
+    bindi: 'none', face_aging: 0.08, glasses: 'none', glasses_color: '#1c1c20',
     face_overlay: DEFAULT_FACE_OVERLAY,
   },
   hair: {
-    render_mode: 'stylized_solid', style: 'side_part', length: 0.42, volume: 0.6,
-    color: '#15110f', graying: 0, facial_hair: 'short_beard', facial_hair_density: 0.75,
+    render_mode: 'stylized_solid', style: 'side_part', length: 0.42, volume: 0.58,
+    color: '#15110f', graying: 0, facial_hair: 'stubble', facial_hair_density: 0.55,
     facial_hair_3d_volume: false, headwear: 'none', headwear_color: '#d95b26', headwear_accent: '#1d2b44',
+    beard_cheek_height: 0.5, beard_neck_trim: 0.5, beard_fade_softness: 0.45, beard_sideburn_length: 0.55,
   },
   clothing: {
-    top: 'kurta_long', top_neckline: 'mandarin_collar', top_neck_depth: 0.35,
+    top: 'none', top_neckline: 'mandarin_collar', top_neck_depth: 0.35,
     top_hem_length: 0.72, top_sleeve_length: 0.92, top_ease: 0.45, top_flare: 0.35,
     top_textile: {
       primary_color: '#d97724', accent_color: '#f2c94c', pattern: 'zari_border',
       pattern_scale: 1, border_width: 0.15, roughness_bias: 0, wear: 0.08, decals: [],
     },
-    bottom: 'pajama', bottom_waist_rise: 0.55, bottom_length: 0.95, bottom_ease: 0.45,
+    bottom: 'none', bottom_waist_rise: 0.55, bottom_length: 0.95, bottom_ease: 0.45,
     bottom_pleat_count: 7, bottom_pleat_depth: 0.55,
     bottom_textile: {
       primary_color: '#f0eadc', accent_color: '#d9c6a3', pattern: 'solid_cotton',
@@ -172,7 +194,8 @@ const DEFAULT_SPEC: CharacterSpec = {
       primary_color: '#a3162b', accent_color: '#f2c94c', pattern: 'zari_border',
       pattern_scale: 1, border_width: 0.18, roughness_bias: 0, wear: 0.06, decals: [],
     },
-    footwear: 'mojari', footwear_color: '#6b3e26', footwear_accent: '#e8d089', cull_hidden_body: true,
+    footwear: 'barefoot', footwear_color: '#383430', footwear_accent: '#e8e4dc',
+    modesty_underwear: true, cull_hidden_body: true,
   },
   export: {
     rig_type: 'godot_humanoid', include_spring_bones: true, include_ik_helpers: true,
@@ -185,7 +208,7 @@ const DEFAULT_SPEC: CharacterSpec = {
 
 export function App() {
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('design');
-  const [activeTab, setActiveTab] = useState<DesignTab>('presets');
+  const [activeTab, setActiveTab] = useState<DesignTab>('body');
   const [clothSubTab, setClothSubTab] = useState<ClothSubTab>('garments');
   const [garmentCategory, setGarmentCategory] = useState<GarmentCategoryTab>('top');
   const [texTarget, setTexTarget] = useState<'top_textile' | 'bottom_textile' | 'drape_textile'>('top_textile');
@@ -208,6 +231,19 @@ export function App() {
   const [selectedClothPieceId, setSelectedClothPieceId] = useState<string | null>(null);
   const modalTriggerRef = useRef<((mode: 'grab' | 'rotate') => void) | null>(null);
   const modalActiveRef = useRef<boolean>(false);
+
+  // Manas Hair Loom 3D Manual Hair & Beard Sculptor State
+  const [hairLoomProject, setHairLoomProject] = useState<HairLoomProject>(() => createInitialHairLoomProject());
+  const [hairLoomActive, setHairLoomActive] = useState(false);
+  const [hairBrushTool, setHairBrushTool] = useState<HairBrushTool>('orbit');
+  const [hairBrushRadius, setHairBrushRadius] = useState(0.42);
+  const [hairBrushStrength, setHairBrushStrength] = useState(0.65);
+  const [hairPinStyle, setHairPinStyle] = useState<HairPinStyle>('ponytail');
+  const [hairUndoStack, setHairUndoStack] = useState<HairLoomProject[]>([]);
+  const [hairBaking, setHairBaking] = useState(false);
+  const [exportingModular, setExportingModular] = useState(false);
+  const [hairLiveStats, setHairLiveStats] = useState({ hairTris: 0, beardTris: 0, hairStrands: 0, beardStrands: 0 });
+  const hairBakeRef = useRef<((layer: HairLoomLayer) => HairBakePayload | null) | null>(null);
 
   // Saved Libraries (Wardrobe & Hairstyles)
   const [savedWardrobe, setSavedWardrobe] = useState<SavedWardrobeItem[]>([]);
@@ -420,12 +456,6 @@ export function App() {
     fetchPresets()
       .then((p) => {
         setPresets(p);
-        if (p.festive_kurta) {
-          setSpec((prev) => ({
-            ...p.festive_kurta,
-            export: { ...prev.export, ...p.festive_kurta.export, include_ik_helpers: true },
-          }));
-        }
       })
       .catch((e) => setError(`Engine unreachable: ${e.message}`));
     fetchAssetsCatalog().then(setCatalog).catch(() => {});
@@ -897,7 +927,11 @@ export function App() {
   const handleEquipSavedHair = (item: SavedHairstyleItem) => {
     pushHistorySnapshot(true);
     updateSection('hair', item.hair);
-    flashToast(`Equipped hairstyle "${item.name}"!`);
+    if (item.loom_project) {
+      setHairLoomProject(JSON.parse(JSON.stringify(item.loom_project)));
+    }
+    setHairLoomActive(false);
+    flashToast(`Equipped "${item.name}"!`);
   };
 
   const handleDeleteSavedHair = async (name: string) => {
@@ -910,6 +944,142 @@ export function App() {
     const updated = await saveHairToLibrary(item);
     setSavedHairstyles(updated);
     handleEquipSavedHair(item);
+  };
+
+  // Keep Hair Loom cleanly scoped to the Hair workspace so tools never fight each other!
+  useEffect(() => {
+    if (workspaceMode !== 'hair' && hairLoomActive) {
+      setHairLoomActive(false);
+      setHairBrushTool('orbit');
+    }
+  }, [workspaceMode, hairLoomActive]);
+
+  // Pressing Esc while grooming hair returns immediately to Orbit mode
+  useEffect(() => {
+    if (!hairLoomActive) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && hairBrushTool !== 'orbit') {
+        setHairBrushTool('orbit');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [hairLoomActive, hairBrushTool]);
+
+  const handleChangeHairLoomProject = (next: HairLoomProject, pushHistory = false) => {
+    if (pushHistory) {
+      setHairUndoStack((prev) => [...prev.slice(-24), JSON.parse(JSON.stringify(hairLoomProject))]);
+    }
+    setHairLoomProject(next);
+  };
+
+  const handleHairUndo = () => {
+    setHairUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setHairLoomProject(last);
+      return prev.slice(0, -1);
+    });
+  };
+
+  const handleBakeHairLoomLayer = async (layer: HairLoomLayer, name: string) => {
+    const payload = hairBakeRef.current?.(layer);
+    if (!payload) {
+      setError(`Draw or choose a starter ${layer} first before baking.`);
+      return;
+    }
+    setHairBaking(true);
+    setError(null);
+    try {
+      const res = await bakeHairLoomAsset({
+        name,
+        category: layer,
+        geometry_mode: payload.geometryMode,
+        positions: payload.positions,
+        uvs: payload.uvs,
+        indices: payload.indices,
+        albedo_b64: payload.albedoB64,
+        normal_b64: payload.normalB64,
+        head_anchor: payload.headAnchor,
+        head_radius: payload.headRadius,
+      });
+
+      const nextHair: CharacterSpec['hair'] = {
+        ...spec.hair,
+        ...(layer === 'beard'
+          ? { beard_custom_mhclo: res.asset_id }
+          : { hair_custom_mhclo: res.asset_id, style: 'side_part' }),
+      };
+
+      pushHistorySnapshot(true);
+      setSpec((prev) => ({ ...prev, hair: nextHair }));
+      setHairLoomActive(false);
+      setHairBrushTool('orbit');
+
+      const thumb = captureSnapshotRef.current?.() ?? null;
+      const savedItem: SavedHairstyleItem = {
+        name,
+        kind: layer,
+        description: `Hair Loom 3D (${payload.geometryMode === 'alpha_cards' ? 'Alpha Cards' : 'Stylized Locks'} · ${res.tris} tris)`,
+        thumbnail_b64: thumb,
+        hair: JSON.parse(JSON.stringify(nextHair)),
+        loom_project: JSON.parse(JSON.stringify(hairLoomProject)),
+        baked_asset_id: res.asset_id,
+      };
+      const updatedLib = await saveHairToLibrary(savedItem);
+      setSavedHairstyles(updatedLib);
+      flashToast(`Baked "${name}" (${res.tris.toLocaleString()} tris) to Character & Library!`);
+    } catch (e: any) {
+      setError(e.message || 'Hair Loom bake failed');
+    } finally {
+      setHairBaking(false);
+    }
+  };
+
+  const handleExportModularGlb = async (
+    kind: 'hair' | 'beard' | 'hair_and_beard',
+    attachMode: 'head_attachment' | 'skinned',
+    filename: string
+  ) => {
+    setExportingModular(true);
+    setError(null);
+    try {
+      let exportSpec = spec;
+      // If user is live-editing Hair Loom and hasn't baked the requested layer yet, auto-bake it seamlessly first!
+      if (hairLoomActive && hairBakeRef.current) {
+        const layersToBake: HairLoomLayer[] =
+          kind === 'hair_and_beard' ? ['hair', 'beard'] : [kind];
+        const nextHair = { ...exportSpec.hair };
+        for (const lyr of layersToBake) {
+          const p = hairBakeRef.current(lyr);
+          if (p) {
+            const baked = await bakeHairLoomAsset({
+              name: `${filename}_${lyr}`,
+              category: lyr,
+              geometry_mode: p.geometryMode,
+              positions: p.positions,
+              uvs: p.uvs,
+              indices: p.indices,
+              albedo_b64: p.albedoB64,
+              normal_b64: p.normalB64,
+              head_anchor: p.headAnchor,
+              head_radius: p.headRadius,
+            });
+            if (lyr === 'beard') nextHair.beard_custom_mhclo = baked.asset_id;
+            else nextHair.hair_custom_mhclo = baked.asset_id;
+          }
+        }
+        exportSpec = { ...exportSpec, hair: nextHair };
+        setSpec(exportSpec);
+      }
+
+      const downloadedName = await downloadModularAssetGlb(exportSpec, kind, attachMode, filename);
+      flashToast(`Exported modular ${downloadedName} for Godot 4!`);
+    } catch (e: any) {
+      setError(e.message || 'Modular asset export failed');
+    } finally {
+      setExportingModular(false);
+    }
   };
 
   // Save / Load Full Character Project (.manas.json)
@@ -1342,7 +1512,7 @@ export function App() {
             </div>
             <span className="text-[13px] font-semibold tracking-tight text-white">Manas</span>
             <span className="rounded-full border border-white/[0.14] bg-white/[0.06] px-2 py-0.5 font-mono text-[9.5px] font-semibold text-zinc-300">
-              v4.0
+              v5.0
             </span>
           </div>
 
@@ -1523,6 +1693,15 @@ export function App() {
             onUpdateClothPiece3D={handleUpdateClothPiece3D}
             modalTriggerRef={modalTriggerRef}
             modalActiveRef={modalActiveRef}
+            hairLoomActive={workspaceMode === 'hair' && hairLoomActive}
+            hairLoomProject={hairLoomProject}
+            hairBrushTool={hairBrushTool}
+            hairBrushRadius={hairBrushRadius}
+            hairBrushStrength={hairBrushStrength}
+            hairPinStyle={hairPinStyle}
+            onUpdateHairLoomProject={handleChangeHairLoomProject}
+            hairBakeRef={hairBakeRef}
+            onHairLoomStats={setHairLiveStats}
           />
 
           {workspaceMode !== 'animation' ? (
@@ -1726,25 +1905,12 @@ export function App() {
                 )}
 
                 {activeTab === 'body' && (
-                  <div className="space-y-2.5">
-                    <Section title="Core Proportions" defaultOpen>
-                      <SliderRow label="Gender Expression" value={spec.body.gender} min={0} max={1} step={0.02} onChange={(v) => updateSection('body', { gender: v })} />
-                      <SliderRow label="Age" value={spec.body.age} min={0} max={1} step={0.02} onChange={(v) => updateSection('body', { age: v })} />
-                      <SliderRow label="Height" value={spec.body.height} min={0} max={1} step={0.02} onChange={(v) => updateSection('body', { height: v })} />
-                      <SliderRow label="Weight" value={spec.body.weight} min={0} max={1} step={0.02} onChange={(v) => updateSection('body', { weight: v })} />
-                      <SliderRow label="Muscle" value={spec.body.muscle} min={0} max={1} step={0.02} onChange={(v) => updateSection('body', { muscle: v })} />
-                    </Section>
-                    <Section title="Body Sculpting" defaultOpen>
-                      <SliderRow label="Shoulders" value={spec.body.shoulders} min={-1} max={1} step={0.05} onChange={(v) => updateSection('body', { shoulders: v })} />
-                      <SliderRow label="Waist" value={spec.body.waist} min={-1} max={1} step={0.05} onChange={(v) => updateSection('body', { waist: v })} />
-                      <SliderRow label="Hips" value={spec.body.hips} min={-1} max={1} step={0.05} onChange={(v) => updateSection('body', { hips: v })} />
-                      <SliderRow label="Belly" value={spec.body.belly} min={0} max={1} step={0.05} onChange={(v) => updateSection('body', { belly: v })} />
-                      <SliderRow label="Chest / Bust" value={spec.body.chest_bust} min={-1} max={1} step={0.05} onChange={(v) => updateSection('body', { chest_bust: v })} />
-                      <SliderRow label="Arm Thickness" value={spec.body.arm_thickness} min={-1} max={1} step={0.05} onChange={(v) => updateSection('body', { arm_thickness: v })} />
-                      <SliderRow label="Leg Thickness" value={spec.body.leg_thickness} min={-1} max={1} step={0.05} onChange={(v) => updateSection('body', { leg_thickness: v })} />
-                      <SliderRow label="Stylized Head Scale" value={spec.body.stylized_head_scale} min={-0.25} max={0.45} step={0.02} onChange={(v) => updateSection('body', { stylized_head_scale: v })} />
-                    </Section>
-                  </div>
+                  <BodyProportionsPanel
+                    spec={spec}
+                    onPatchBody={(patch) => updateSection('body', patch)}
+                    onPatchFace={(patch) => updateSection('face', patch)}
+                    onToggleModesty={(enabled) => updateSection('clothing', { modesty_underwear: enabled })}
+                  />
                 )}
 
                 {activeTab === 'face' && (
@@ -2488,6 +2654,29 @@ export function App() {
                 onDeleteSavedHair={handleDeleteSavedHair}
                 onImportSavedHairJson={handleImportSavedHairJson}
                 onError={(m) => setError(m)}
+                hairLoomProject={hairLoomProject}
+                hairLoomActive={hairLoomActive}
+                hairBrushTool={hairBrushTool}
+                hairBrushRadius={hairBrushRadius}
+                hairBrushStrength={hairBrushStrength}
+                hairPinStyle={hairPinStyle}
+                hairCanUndo={hairUndoStack.length > 0}
+                hairBaking={hairBaking}
+                exportingModular={exportingModular}
+                hairLiveStats={hairLiveStats}
+                onToggleHairLoom={(on) => {
+                  setHairLoomActive(on);
+                  if (!on) setHairBrushTool('orbit');
+                }}
+                onChangeHairLoomProject={handleChangeHairLoomProject}
+                onChangeHairBrushTool={setHairBrushTool}
+                onChangeHairBrushRadius={setHairBrushRadius}
+                onChangeHairBrushStrength={setHairBrushStrength}
+                onChangeHairPinStyle={setHairPinStyle}
+                onHairUndo={handleHairUndo}
+                onBakeHairLoomLayer={handleBakeHairLoomLayer}
+                onExportModularGlb={handleExportModularGlb}
+                onFocusHead={() => cameraPresetRef.current?.('face')}
               />
             </div>
           ) : (

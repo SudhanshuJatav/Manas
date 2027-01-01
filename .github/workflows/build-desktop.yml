@@ -118,30 +118,27 @@ jobs:
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v4.0.0' }}
-          name: "Manas v4.0.0 — Final Monochrome Studio, Pre-Bake UV Cloth, 3D Panel Transform & Blender Modal Posing"
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v5.0.0' }}
+          name: "Manas v5.0.0 — Hair Loom 3D Studio, Modular Hair/Beard Export & Pro Body Proportions"
           make_latest: true
           body: |
-            ## Manas v4.0.0 — Final Monochrome Studio Release
+            ## Manas v5.0.0 — Hair Loom 3D Studio, Modular Hair/Beard Export & Pro Body Proportions
 
             **No Python, No Node.js, No Terminal Required!** Just download and double-click:
 
-            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-4.0.0.exe`
-            - **Windows Portable (Instant Run, No Install):** `Manas-4.0.0-Portable.exe`
-            - **Linux:** `Manas-4.0.0.AppImage`
+            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-5.0.0.exe`
+            - **Windows Portable (Instant Run, No Install):** `Manas-5.0.0-Portable.exe`
+            - **Linux:** `Manas-5.0.0.AppImage`
 
             *(Windows SmartScreen note: Since this is an unsigned indie open-source `.exe`, Windows Defender may show "Windows protected your PC" on first run — click **More info → Run anyway**.)*
 
-            ### What's New in v4.0.0
-            - **Spacious Black & White Card UI + Matching Monochrome Icon**: Complete visual redesign across Character, Wardrobe/Pattern Studio, Hair Studio, Animation Studio, modals, splash screen, and desktop `.ico`/`.png` icon.
-            - **Custom `.GLB` Filename on Save/Export**: Choose the exact `.glb` filename in the new Save Character modal (with native Windows/Linux Save As dialog in the desktop app and direct named download in browser).
-            - **Pre-Bake UV-Unwrapped Cloth Textures**: Every 2D pattern is UV-unwrapped before baking — apply custom image textures or procedural prints (`Stripes`, `Checks`, `Bandhani`, `Block Print`, `Zari Hem`) with scale, rotation, U/V offset & opacity live in both 2D & 3D, export a **`Download UV Template (.PNG)`**, and bake pixel-for-pixel into the exported `.glb`.
-            - **2D Editor Move → Live 3D Viewport Movement (`Sync 2D→3D`)**: Dragging a pattern shape on the 2D board immediately moves it live in the 3D viewport (keeping internal stitch lines and 3D buttons attached).
-            - **3D Cloth Shape Rotation (`Rotate X / Y / Z`)**: Rotate any panel cleanly around its own 3D centroid via numeric inputs, sliders, or quick 3D viewport overlay controls (`Tilt X`, `Yaw Y`, `Roll Z`, `Flip Face`) so sewing lines are clearly visible and top/bottom pieces orient effortlessly.
-            - **Exact Numeric Dimension Typing**: Type exact cm values for **Panel Width**, **Panel Height**, **Selected Side/Edge Length (`E0..En`)**, **Vertex `(X, Y)`**, and **3D Offsets/Rotations**.
-            - **Crystal-Clear Elastic UX**: Plain-English explanation, live **`Drafted cm → Cinched cm (%)`** readout, 1-click presets (`Soft 85%`, `Waist 70%`, `Cuff 55%`, `Ruffle 115%`), **`Auto-Pin Height`**, and zigzag elastic edge visuals on the 2D board.
-            - **Clear Dedicated Space for Top, Bottom, Drape & Accessories**: Unified home for Footwear, Headwear/Pagdi, Eyewear/Glasses, Bindi/Tilak, and Hair Accessories in both Character Outfit and Wardrobe Studio.
-            - **Blender-Style Modal Grab (`G`) & Rotate (`R`) + Axis Lock (`X`/`Y`/`Z`)**: Press `G` or `R` in Animation Studio and move the mouse directly at 60 FPS (`X`/`Y`/`Z` locks axis, `Shift` fine precision, `LMB`/`Enter` confirms, `RMB`/`Esc` cancels) — alongside the 3D gizmo and **100% untouched Mixamo animation retargeting** (core bones `0..52`).
+            ### What's New in v5.0.0
+            - **Manas Hair Loom 3D**: Draw & sculpt hair and beards directly on the 3D head/jaw with 6 Blender-inspired brushes (`Add`, `Comb`, `Cut`, `Puff`, `Pinch`, `Smooth`) + `Tie Pin` (Ponytail, Juda Bun, 3-Strand Choti Braid), non-destructive modifiers (`Auto-Fill Children`, `Clump`, `Curl`, `Frizz`, `Width`, `Tip Taper`, `Gravity`), and 15 built-in editable starter guides.
+            - **Both Hair Geometry Modes**: Instant toggle between **Stylized 3D Locks** (volumetric faceted locks) and **Alpha Hair Cards** (arched C-profile layered cards with procedural 4-lane Albedo+Alpha+Normal atlas).
+            - **Hybrid Beard Studio**: Combines crisp Barber Skin Under-Shade fades (`Cheek Line`, `Neck Trim`, `Fade Softness`, `Sideburns`) with sculptable 3D facial hair automatically synced to jaw/mouth talking blendshapes.
+            - **Standalone Modular Hair / Beard `.GLB` Export**: Export Hair-only, Beard-only, or Hair+Beard `.glb` assets (`Head BoneAttachment3D` or `Skinned 53-Bone Rig`) to dynamically swap across NPCs in Godot 4.
+            - **Pro Body Proportions & Interactive Body Map**: 20+ bone-weighted anatomical proportion deformers, 8 silhouette archetypes, Stylized ↔ Realistic proportion engine, and Godot 4 runtime body blendshapes.
+            - **Clean Undressed Default + Auto Modesty Cover**: Starts with a clean undressed male character wearing fitted studio boxer-briefs (auto-hides whenever outerwear is equipped).
           files: |
             release-assets/Manas-*.exe
             release-assets/Manas-*.AppImage
@@ -170,5 +167,5 @@ jobs:
       - name: Attach macOS DMG to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v4.0.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v5.0.0' }}
           files: dist-desktop/Manas-*.dmg

@@ -453,3 +453,71 @@ export async function bakeCustomClothPattern(payload: {
   if (!res.ok) throw new Error(`Failed to bake cloth pattern (${res.status})`);
   return res.json();
 }
+
+export async function bakeHairLoomAsset(payload: {
+  name: string;
+  category: 'hair' | 'beard';
+  geometry_mode: 'stylized_locks' | 'alpha_cards';
+  positions: number[];
+  uvs: number[];
+  indices: number[];
+  albedo_b64?: string | null;
+  normal_b64?: string | null;
+  head_anchor?: [number, number, number] | null;
+  head_radius?: number;
+}): Promise<{
+  kind: string;
+  asset_id: string;
+  category: 'hair' | 'beard';
+  geometry_mode: 'stylized_locks' | 'alpha_cards';
+  verts: number;
+  tris: number;
+}> {
+  const base = await getEngineBaseUrl();
+  const res = await fetch(`${base}/api/hair-loom/bake`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Failed to bake Hair Loom mesh (${res.status}): ${detail}`);
+  }
+  return res.json();
+}
+
+export async function downloadModularAssetGlb(
+  spec: CharacterSpec,
+  assetKind: 'hair' | 'beard' | 'hair_and_beard',
+  attachMode: 'head_attachment' | 'skinned',
+  customFilename?: string
+): Promise<string> {
+  const base = await getEngineBaseUrl();
+  const res = await fetch(`${base}/api/export/modular-asset`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      spec,
+      asset_kind: assetKind,
+      attach_mode: attachMode,
+      custom_filename: customFilename || `${spec.name || 'Manas'}_${assetKind}`,
+    }),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Modular export failed (${res.status}): ${detail}`);
+  }
+  const disp = res.headers.get('Content-Disposition') || '';
+  const match = disp.match(/filename="([^"]+)"/);
+  const filename = match ? match[1] : `${customFilename || assetKind}.glb`;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return filename;
+}

@@ -218,7 +218,7 @@ def _build_top(
     """
     top = spec.clothing.top
     empty_del = np.zeros((0,), dtype=np.int32)
-    if top == "none":
+    if top == "none" and not spec.clothing.top_custom_mhclo:
         return None, 99.0, -1.0, empty_del
 
     # Physics-Based 2D Pattern Cloth Sewing & XPBD Draping!
@@ -416,7 +416,7 @@ def _build_bottom(
     """
     bot = spec.clothing.bottom
     empty_del = np.zeros((0,), dtype=np.int32)
-    if bot == "none":
+    if bot == "none" and not spec.clothing.bottom_custom_mhclo:
         return None, -1.0, 99.0, empty_del
 
     if bot.startswith("sewn_") and not spec.clothing.bottom_custom_mhclo:
@@ -727,7 +727,7 @@ def _build_drape(
             )
             return part, {}
 
-    if drape == "none":
+    if drape == "none" and not spec.clothing.drape_custom_mhclo:
         return None, {}
 
     if drape.startswith("sewn_"):
@@ -1093,7 +1093,7 @@ def _build_footwear(
     """
     fw = spec.clothing.footwear
     empty_del = np.zeros((0,), dtype=np.int32)
-    if fw == "barefoot":
+    if fw == "barefoot" and not spec.clothing.footwear_custom_mhclo:
         return None, empty_del
 
     mh_lib = load_mhclo_library()
@@ -1145,6 +1145,91 @@ def _build_footwear(
     return None, empty_del
 
 
+def _build_modesty_underwear(
+    assets: ManasAssets,
+    verts: np.ndarray,
+    spec: CharacterSpec,
+    tinfo: dict,
+    body_tree,
+    body_pos,
+    body_nrm,
+    morph_deltas_full: Optional[Dict[str, np.ndarray]],
+    need_bottom: bool,
+    need_top: bool,
+) -> List[MeshPart]:
+    """Build crisp, matte studio boxer-briefs (and feminine athletic bandeau) whenever undressed so crotch is always cleanly covered."""
+    out: List[MeshPart] = []
+    if not (need_bottom or need_top):
+        return out
+
+    tights = assets.groups["helper_tights"]
+    tris_v = tights["tris_v"]
+    tris_vt = tights["tris_vt"]
+    fc = verts[tris_v].mean(axis=1)
+
+    if need_bottom:
+        y_top = tinfo["y_pelvis"] + (tinfo["y_waist"] - tinfo["y_pelvis"]) * 0.42
+        y_bot = tinfo["y_pelvis"] - (tinfo["y_pelvis"] - tinfo["y_knee"]) * 0.36
+        # Include a generous margin before exact plane clipping
+        rough_mask = (fc[:, 1] >= y_bot - 0.06) & (fc[:, 1] <= y_top + 0.06)
+        part = extract_submesh_from_makehuman(
+            name="Modesty_Briefs",
+            material_name="Modesty",
+            all_verts=verts,
+            all_uvs=assets.base_uvs,
+            all_joints=assets.joints,
+            all_weights=assets.weights,
+            tris_v=tris_v,
+            tris_vt=tris_vt,
+            face_mask=rough_mask,
+            morph_deltas_full=morph_deltas_full,
+            double_sided=True,
+        )
+        if len(part.positions) > 0:
+            part = clip_mesh_by_scalar_field(part, part.positions[:, 1] - y_bot, keep_ge=True)
+        if len(part.positions) > 0:
+            part = clip_mesh_by_scalar_field(part, y_top - part.positions[:, 1], keep_ge=True)
+        if len(part.positions) > 0:
+            part = _inflate_along_normals(part, offset_m=0.0055)
+            part = _enforce_body_clearance(part, body_tree, body_pos, body_nrm, min_clearance=0.0072)
+            part = add_hem_thickness(part, thickness_m=0.0018)
+            part.uvs = _front_centered_uv(part.positions, y_bot, y_top)
+            out.append(part)
+
+    if need_top:
+        y_bot = tinfo["y_underbust"] - 0.015
+        y_top = tinfo["y_chest"] + (tinfo["y_neck"] - tinfo["y_chest"]) * 0.38
+        rough_mask = (fc[:, 1] >= y_bot - 0.05) & (fc[:, 1] <= y_top + 0.05) & (np.abs(fc[:, 0]) < tinfo["sh_x"] + 0.05)
+        part = extract_submesh_from_makehuman(
+            name="Modesty_Top",
+            material_name="Modesty",
+            all_verts=verts,
+            all_uvs=assets.base_uvs,
+            all_joints=assets.joints,
+            all_weights=assets.weights,
+            tris_v=tris_v,
+            tris_vt=tris_vt,
+            face_mask=rough_mask,
+            morph_deltas_full=morph_deltas_full,
+            double_sided=True,
+        )
+        if len(part.positions) > 0:
+            t_arm = _compute_arm_progress(part.positions, tinfo)
+            part = clip_mesh_by_scalar_field(part, 0.02 - t_arm, keep_ge=True)
+        if len(part.positions) > 0:
+            part = clip_mesh_by_scalar_field(part, part.positions[:, 1] - y_bot, keep_ge=True)
+        if len(part.positions) > 0:
+            part = clip_mesh_by_scalar_field(part, y_top - part.positions[:, 1], keep_ge=True)
+        if len(part.positions) > 0:
+            part = _inflate_along_normals(part, offset_m=0.0045)
+            part = _enforce_body_clearance(part, body_tree, body_pos, body_nrm, min_clearance=0.0055)
+            part = add_hem_thickness(part, thickness_m=0.0028)
+            part.uvs = _front_centered_uv(part.positions, y_bot, y_top)
+            out.append(part)
+
+    return out
+
+
 def build_clothing(
     assets: ManasAssets,
     verts: np.ndarray,
@@ -1152,7 +1237,7 @@ def build_clothing(
     morph_deltas_full: Optional[Dict[str, np.ndarray]] = None,
     next_spring_bone_idx: int = 53,
 ) -> ClothingBuildResult:
-    """Build all enabled clothing, saree/drapes, and real CC0 MakeHuman footwear."""
+    """Build all enabled clothing, saree/drapes, modesty cover, and real CC0 MakeHuman footwear."""
     tinfo = _classify_tights_info(assets, verts)
     body_tree, body_pos, body_nrm = _body_surface_tree(assets, verts)
 
@@ -1194,6 +1279,24 @@ def build_clothing(
                 parts.append(hw)
         if len(bot_del) > 0:
             mh_delete_verts.append(bot_del)
+
+    # Automatic clean studio modesty cover when undressed (always covers crotch when bottom is none!)
+    if spec.clothing.modesty_underwear:
+        need_bot_modesty = bot_part is None or len(bot_part.positions) == 0
+        need_top_modesty = (top_part is None or len(top_part.positions) == 0) and (spec.body.gender < 0.45)
+        modesty_parts = _build_modesty_underwear(
+            assets,
+            verts,
+            spec,
+            tinfo,
+            body_tree,
+            body_pos,
+            body_nrm,
+            morph_deltas_full,
+            need_bottom=need_bot_modesty,
+            need_top=need_top_modesty,
+        )
+        parts.extend(modesty_parts)
 
     drape_part, d_springs = _build_drape(
         assets, verts, spec, body_tree, body_pos, body_nrm, next_spring_bone_idx
