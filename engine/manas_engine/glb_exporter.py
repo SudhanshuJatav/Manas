@@ -20,12 +20,14 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pygltflib as gltf
+from scipy.spatial import cKDTree
 
 from .assets import ManasAssets, load_assets
 from .clothing import build_clothing
 from .hair import build_hair_and_accessories
 from .mesh_ops import (
     MeshPart,
+    compute_smooth_normals,
     convert_to_flat_faceted,
     extract_submesh_from_makehuman,
     merge_mesh_parts,
@@ -174,6 +176,10 @@ def assemble_character(
                 else cp
                 for cp in processed_cloth
             ]
+
+    # 4b. Multi-Layer Garment Anti-Clipping Solver (Body -> Modesty -> Bottom -> Top -> Drape!)
+    # Ensures long T-shirts, kurtas, shirts & outer drapes NEVER clip or Z-fight with overlapping pants/skirts!
+    processed_cloth = resolve_clothing_layer_clipping(processed_cloth, body_part)
 
     raw_parts: List[MeshPart] = [body_part, eyes_merged] + processed_cloth + hair_res.parts
     raw_parts = [p for p in raw_parts if len(p.positions) > 0 and len(p.indices) > 0]
@@ -644,7 +650,7 @@ def export_glb_bytes(
     doc = gltf.GLTF2(
         asset=gltf.Asset(
             version="2.0",
-            generator="Manas 1.0 (Indie & Godot 4 Procedural Character Studio)",
+            generator="Manas 7.0 (Blender-Native Indie & Godot 4 Character Studio)",
             extras={"manas_stats": assembled.stats},
         ),
         scene=0,
@@ -886,7 +892,7 @@ def export_modular_asset_glb(
     doc = gltf.GLTF2(
         asset=gltf.Asset(
             version="2.0",
-            generator="Manas 5.0 (Modular Hair & Beard Exporter for Godot 4)",
+            generator="Manas 7.0 (Modular Asset Exporter for Godot 4 & Blender)",
             extras={"manas_modular_asset": stats},
         ),
         scene=0,
@@ -903,3 +909,231 @@ def export_modular_asset_glb(
     )
     doc.set_binary_blob(bytes(bb.buf))
     return b"".join(doc.save_to_bytes()), stats
+
+
+# ---------------------------------------------------------------------------
+# Manas v7.0 — Multi-Layer Garment Anti-Clipping Solver (Zero Overlap Clip!)
+# ---------------------------------------------------------------------------
+
+def _push_outer_part_over_inner(
+    outer: MeshPart,
+    inner_verts: np.ndarray,
+    inner_norms: np.ndarray,
+    min_clearance_m: float = 0.0068,
+    max_search_m: float = 0.036,
+    smooth_passes: int = 2,
+) -> MeshPart:
+    """
+    Push any outer garment vertex (e.g., long T-shirt/kurta) that dips inside or within
+    `min_clearance_m` of an inner layer (e.g., pants/skirt waistband) cleanly outward along the
+    inner surface normal, with smooth boundary diffusion so fabric transitions organically with ZERO clipping!
+    """
+    if len(outer.positions) == 0 or len(inner_verts) == 0:
+        return outer
+
+    tree = cKDTree(inner_verts.astype(np.float64))
+    dists, idxs = tree.query(outer.positions.astype(np.float64), k=1, distance_upper_bound=max_search_m)
+
+    valid = np.isfinite(dists) & (idxs < len(inner_verts))
+    if not np.any(valid):
+        return outer
+
+    v_idx = np.nonzero(valid)[0]
+    near_v = inner_verts[idxs[v_idx]]
+    near_n = inner_norms[idxs[v_idx]]
+    # Ensure unit normals
+    n_len = np.linalg.norm(near_n, axis=1, keepdims=True)
+    near_n = near_n / np.where(n_len < 1e-6, 1.0, n_len)
+
+    diff = outer.positions[v_idx] - near_v
+    sd = np.sum(diff * near_n, axis=1)
+
+    # Also catch outer verts that slipped behind the inner surface (sd < 0) or too close (sd < min_clearance_m)
+    need = sd < min_clearance_m
+    if not np.any(need):
+        return outer
+
+    push_vec = np.zeros_like(outer.positions, dtype=np.float32)
+    need_global = v_idx[need]
+    raw_push = np.clip(min_clearance_m - sd[need], 0.0, 0.026)
+    # Smoothly fade push near the outer edge of the search envelope so hems never form sharp ridges
+    edge_fade = np.clip((max_search_m - dists[need_global]) / (max_search_m * 0.45), 0.15, 1.0)
+    push_vec[need_global] = near_n[need] * (raw_push * edge_fade)[:, None]
+
+    # Fast vectorized edge-laplacian smoothing on push_vec so transition into non-overlapping fabric is silky smooth!
+    if smooth_passes > 0 and len(outer.indices) > 0:
+        n_v = len(outer.positions)
+        tris = outer.indices.reshape(-1, 3)
+        edges_a = np.concatenate([tris[:, 0], tris[:, 1], tris[:, 2], tris[:, 1], tris[:, 2], tris[:, 0]])
+        edges_b = np.concatenate([tris[:, 1], tris[:, 2], tris[:, 0], tris[:, 0], tris[:, 1], tris[:, 2]])
+        deg = np.bincount(edges_a, minlength=n_v).astype(np.float32)
+        deg = np.where(deg < 1.0, 1.0, deg)
+        orig_mag = np.linalg.norm(push_vec, axis=1)
+        for _ in range(smooth_passes):
+            acc = np.zeros_like(push_vec)
+            np.add.at(acc, edges_a, push_vec[edges_b])
+            avg = acc / deg[:, None]
+            # Keep at least 100% of required outward push on penetrating verts while feathering neighbors cleanly
+            blended = push_vec * 0.55 + avg * 0.45
+            b_mag = np.linalg.norm(blended, axis=1)
+            keep_mask = orig_mag > b_mag
+            blended[keep_mask] = push_vec[keep_mask]
+            push_vec = blended
+
+    new_pos = (outer.positions + push_vec).astype(np.float32)
+    new_nrm = compute_smooth_normals(new_pos, outer.indices) if len(outer.indices) > 0 else outer.normals
+    outer.positions = new_pos
+    outer.normals = new_nrm
+    return outer
+
+
+def resolve_clothing_layer_clipping(
+    cloth_parts: List[MeshPart],
+    body_part: Optional[MeshPart] = None,
+) -> List[MeshPart]:
+    """
+    Enforce strict physical layering across all assembled clothing (built-in AND custom Pattern Studio baked!):
+      Layer 0: Body Skin & Modesty
+      Layer 1: Bottom (Pants / Trousers / Jeans / Skirt / Dhoti) -> clears Body/Modesty by >= 4.2mm
+      Layer 2: Top (T-Shirt / Kurta / Shirt / Hoodie) -> clears Bottom by >= 6.8mm (solves long-top over pants clipping!)
+      Layer 3: Drape (Dupatta / Pallu / Shawl / Jacket) -> clears Top + Bottom by >= 7.2mm
+    """
+    if not cloth_parts:
+        return cloth_parts
+
+    by_name: Dict[str, List[MeshPart]] = {}
+    for p in cloth_parts:
+        by_name.setdefault(p.name, []).append(p)
+
+    # 1. Bottom clears Body & Modesty
+    base_verts_list = []
+    base_norms_list = []
+    if body_part is not None and len(body_part.positions) > 0:
+        base_verts_list.append(body_part.positions)
+        base_norms_list.append(body_part.normals)
+    for mod_p in by_name.get("Modesty", []):
+        if len(mod_p.positions) > 0:
+            base_verts_list.append(mod_p.positions)
+            base_norms_list.append(mod_p.normals)
+
+    if base_verts_list and "Bottom" in by_name:
+        bv = np.concatenate(base_verts_list, axis=0)
+        bn = np.concatenate(base_norms_list, axis=0)
+        for bp in by_name["Bottom"]:
+            _push_outer_part_over_inner(bp, bv, bn, min_clearance_m=0.0042, max_search_m=0.025, smooth_passes=1)
+
+    # 2. Top (+ Top_Hardware buttons) clears Bottom cleanly with 6.8mm smooth clearance!
+    bottom_parts = by_name.get("Bottom", [])
+    if bottom_parts and ("Top" in by_name or "Top_Hardware" in by_name):
+        bot_v = np.concatenate([p.positions for p in bottom_parts if len(p.positions) > 0], axis=0)
+        bot_n = np.concatenate([p.normals for p in bottom_parts if len(p.positions) > 0], axis=0)
+        for tp in by_name.get("Top", []):
+            _push_outer_part_over_inner(tp, bot_v, bot_n, min_clearance_m=0.0068, max_search_m=0.038, smooth_passes=2)
+        for hw in by_name.get("Top_Hardware", []):
+            _push_outer_part_over_inner(hw, bot_v, bot_n, min_clearance_m=0.0075, max_search_m=0.038, smooth_passes=0)
+
+    # 3. Drape clears both Top and Bottom cleanly with 7.2mm clearance!
+    under_drape_v = [p.positions for k in ("Bottom", "Top") for p in by_name.get(k, []) if len(p.positions) > 0]
+    under_drape_n = [p.normals for k in ("Bottom", "Top") for p in by_name.get(k, []) if len(p.positions) > 0]
+    if under_drape_v and "Drape" in by_name:
+        ud_v = np.concatenate(under_drape_v, axis=0)
+        ud_n = np.concatenate(under_drape_n, axis=0)
+        for dp in by_name["Drape"]:
+            _push_outer_part_over_inner(dp, ud_v, ud_n, min_clearance_m=0.0072, max_search_m=0.042, smooth_passes=2)
+
+    return cloth_parts
+
+
+def export_modular_clothing_glb(
+    spec: CharacterSpec,
+    slot: str = "top",  # "top" | "bottom" | "drape" | "footwear" | "headwear"
+) -> Tuple[bytes, dict]:
+    """
+    Export a standalone rigged Clothing piece (.glb) sharing the EXACT 53-bone Manas skeleton
+    for dynamic runtime wardrobe/NPC swapping in Godot 4, Unreal 5, and Unity!
+    """
+    sub_spec = spec.model_copy(deep=True)
+    sub_spec.export.export_mode = "modular_parts"
+    sub_spec.export.material_mode = "multi_material"
+    sub_spec.clothing.cull_hidden_body = False
+    assembled = assemble_character(sub_spec, for_preview=False)
+
+    slot_map = {
+        "top": {"Top", "Top_Hardware"},
+        "bottom": {"Bottom", "Bottom_Hardware"},
+        "drape": {"Drape", "Drape_Hardware"},
+        "footwear": {"Footwear"},
+        "headwear": {"Headwear", "HeadwearAccent"},
+    }
+    wanted = slot_map.get(slot.lower(), {"Top", "Top_Hardware"})
+    selected = [p for p in assembled.parts if p.name in wanted and len(p.positions) > 0]
+    if not selected:
+        raise ValueError(f"No equipped '{slot}' garment found on this character to export!")
+
+    used_mats = {p.material_name for p in selected}
+    mod_char = AssembledCharacter(
+        spec=sub_spec,
+        parts=selected,
+        materials={k: v for k, v in assembled.materials.items() if k in used_mats},
+        bones=assembled.bones,
+        animations=[],
+        stats={
+            "slot": slot,
+            "triangles": int(sum(len(p.indices) for p in selected)),
+            "vertices": int(sum(len(p.positions) for p in selected)),
+            "bones": len(assembled.bones),
+            "rig_type": sub_spec.export.rig_type,
+        },
+    )
+    return export_glb_bytes(mod_char, include_meshes=True, include_animations=False), mod_char.stats
+
+
+def compute_ragdoll_capsules(bones: List[RigBone]) -> dict:
+    """
+    Compute exact bone-relative collision / ragdoll capsules for Godot 4 PhysicalBoneSimulator3D
+    and combat/interaction hitboxes!
+    """
+    bmap = {}
+    for b in bones:
+        cname = getattr(b, "canonical_name", None) or getattr(b, "export_name", "")
+        if cname:
+            bmap[cname] = b
+        if b.export_name:
+            bmap[b.export_name] = b
+    specs = [
+        ("Head", "Head", None, 0.095, 0.22),
+        ("Chest", "Spine", "Neck", 0.145, None),
+        ("Pelvis", "Hips", "Spine", 0.135, None),
+        ("LeftUpperArm", "LeftUpperArm", "LeftLowerArm", 0.052, None),
+        ("LeftForearm", "LeftLowerArm", "LeftHand", 0.044, None),
+        ("RightUpperArm", "RightUpperArm", "RightLowerArm", 0.052, None),
+        ("RightForearm", "RightLowerArm", "RightHand", 0.044, None),
+        ("LeftThigh", "LeftUpperLeg", "LeftLowerLeg", 0.072, None),
+        ("LeftShin", "LeftLowerLeg", "LeftFoot", 0.052, None),
+        ("RightThigh", "RightUpperLeg", "RightLowerLeg", 0.072, None),
+        ("RightShin", "RightLowerLeg", "RightFoot", 0.052, None),
+    ]
+    capsules = []
+    for label, start_b, end_b, radius, fixed_h in specs:
+        if start_b not in bmap:
+            continue
+        p0 = bmap[start_b].world_pos
+        if end_b and end_b in bmap:
+            p1 = bmap[end_b].world_pos
+        else:
+            p1 = p0 + np.array([0.0, fixed_h or 0.20, 0.0], dtype=np.float32)
+        mid = (p0 + p1) * 0.5
+        length = float(np.linalg.norm(p1 - p0))
+        capsules.append(
+            {
+                "name": label,
+                "bone": bmap[start_b].export_name,
+                "start": [round(float(x), 4) for x in p0],
+                "end": [round(float(x), 4) for x in p1],
+                "center": [round(float(x), 4) for x in mid],
+                "radius": round(float(radius), 4),
+                "height": round(max(radius * 2.05, length), 4),
+            }
+        )
+    return {"format": "manas_godot4_capsules_v1", "capsules": capsules}
+

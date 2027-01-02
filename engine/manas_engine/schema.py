@@ -289,6 +289,8 @@ class SkinParams(BaseModel):
     custom_eye_texture_b64: Optional[str] = None
     face_overlay: FaceTextureOverlay = Field(default_factory=FaceTextureOverlay)
     body_decals: List[BodyDecal] = Field(default_factory=list)
+    skin_weathering: float = Field(0.0, ge=0.0, le=1.0)
+    sweat_sheen: float = Field(0.0, ge=0.0, le=1.0)
 
 
 class HairParams(BaseModel):
@@ -359,6 +361,7 @@ class GarmentTextile(BaseModel):
     border_width: float = Field(0.16, ge=0.02, le=0.40)
     roughness_bias: float = Field(0.0, ge=-0.4, le=0.4)
     wear: float = Field(0.08, ge=0.0, le=1.0)
+    hem_dirt: float = Field(0.0, ge=0.0, le=1.0)
     custom_texture_b64: Optional[str] = None
     custom_texture_scale: float = Field(1.0, ge=0.25, le=6.0)
     custom_texture_blend: float = Field(1.0, ge=0.0, le=1.0)
@@ -485,8 +488,13 @@ class CustomAnimationClip(BaseModel):
     tracks: List[BoneTrack] = Field(default_factory=list)
 
 
+ExportProfile = Literal["godot4", "blender", "unreal5", "unity"]
+
+
 class ExportOptions(BaseModel):
     rig_type: RigType = "godot_humanoid"
+    export_profile: ExportProfile = "godot4"
+    root_motion: bool = False
     include_spring_bones: bool = True
     include_ik_helpers: bool = True
     export_mode: ExportMode = "baked_single"
@@ -514,6 +522,19 @@ class CharacterSpec(BaseModel):
     hair: HairParams = Field(default_factory=HairParams)
     clothing: ClothingParams = Field(default_factory=ClothingParams)
     export: ExportOptions = Field(default_factory=ExportOptions)
+
+
+class SavedCharacterProject(BaseModel):
+    """Full reusable .manas Character Project stored in the persistent Character Library."""
+
+    name: str = "My_Character"
+    tags: List[str] = Field(default_factory=lambda: ["NPC"])
+    notes: str = ""
+    thumbnail_b64: Optional[str] = None
+    updated_at: Optional[str] = None
+    spec: CharacterSpec = Field(default_factory=CharacterSpec)
+    hair_loom_project: Optional[dict] = None
+    cloth_slot_projects: Optional[dict] = None
 
 
 class RandomizeFilters(BaseModel):

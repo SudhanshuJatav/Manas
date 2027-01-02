@@ -31,6 +31,8 @@ import {
 } from '../utils/patternMesher';
 import {
   buildAvatarCollisionFromThreeGroup,
+  computeStrictTPoseBonePoses,
+  convertTPosePositionsToBindPose,
   LiveClothSimulator3D,
   type AvatarCollisionMesh,
 } from '../utils/clothSimulator3D';
@@ -321,6 +323,267 @@ interface Viewport3DProps {
   decalPlaceMode?: boolean;
   activeDecalId?: string | null;
   onPlaceBodyDecalUV?: (decalId: string, u: number, v: number) => void;
+  // v7.0 Blender-Native Controls, Outliner, Game-Dev Props, Capsules, Stress-Test & Portrait Renderer
+  blenderNavMode?: boolean;
+  orthoMode?: boolean;
+  onToggleOrtho?: () => void;
+  frameSelectedRef?: React.MutableRefObject<(() => void) | null>;
+  hiddenParts?: Record<string, boolean>;
+  hipsSquatSolveRef?: React.MutableRefObject<
+    ((hipsPatch: Partial<BonePose>) => Record<string, BonePose>) | null
+  >;
+  previewProp?: PreviewPropKind;
+  previewPropSocket?: PropSocketId;
+  customPropUrl?: string | null;
+  showCapsules?: boolean;
+  capsulesData?: RagdollCapsuleSpec[];
+  stressTestActive?: boolean;
+  capturePortraitRef?: React.MutableRefObject<
+    ((expression?: 'neutral' | 'happy' | 'angry' | 'surprised') => string | null) | null
+  >;
+}
+
+export type PreviewPropKind =
+  | 'none'
+  | 'chai_glass'
+  | 'tea_kettle'
+  | 'smartphone'
+  | 'steering_wheel'
+  | 'lantern'
+  | 'tool_sword'
+  | 'custom';
+
+export type PropSocketId = 'Socket_Hand_R' | 'Socket_Hand_L' | 'Socket_Head' | 'Socket_Back';
+
+export interface RagdollCapsuleSpec {
+  name: string;
+  bone: string;
+  start: [number, number, number];
+  end: [number, number, number];
+  center: [number, number, number];
+  radius: number;
+  height: number;
+}
+
+/** Deep-dispose every BufferGeometry, Material, and PBR Texture map in an Object3D subtree to prevent WebGL VRAM leaks. */
+function disposeObject3DDeep(obj: THREE.Object3D | null) {
+  if (!obj) return;
+  const disposedMats = new Set<THREE.Material>();
+  const disposedTex = new Set<THREE.Texture>();
+  const texKeys = [
+    'map',
+    'normalMap',
+    'roughnessMap',
+    'metalnessMap',
+    'aoMap',
+    'alphaMap',
+    'emissiveMap',
+    'bumpMap',
+    'envMap',
+  ] as const;
+
+  obj.traverse((child: any) => {
+    if (child.geometry && typeof child.geometry.dispose === 'function') {
+      child.geometry.dispose();
+    }
+    const mats: THREE.Material[] = [];
+    if (Array.isArray(child.material)) mats.push(...child.material);
+    else if (child.material) mats.push(child.material);
+    if (child.userData?.origMaterial) {
+      if (Array.isArray(child.userData.origMaterial)) mats.push(...child.userData.origMaterial);
+      else mats.push(child.userData.origMaterial);
+    }
+    for (const m of mats) {
+      if (!m || disposedMats.has(m)) continue;
+      disposedMats.add(m);
+      for (const k of texKeys) {
+        const tex = (m as any)[k] as THREE.Texture | undefined;
+        if (tex && !disposedTex.has(tex) && typeof tex.dispose === 'function') {
+          disposedTex.add(tex);
+          tex.dispose();
+        }
+      }
+      if (typeof m.dispose === 'function') m.dispose();
+    }
+  });
+}
+
+/** Build crisp procedural 3D handheld/socket props for instant in-viewport game-dev alignment preview! */
+function buildProceduralPropGroup(kind: PreviewPropKind): THREE.Group | null {
+  if (kind === 'none' || kind === 'custom') return null;
+  const g = new THREE.Group();
+  g.name = `Prop_${kind}`;
+
+  if (kind === 'chai_glass') {
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: '#e2f1f8',
+      roughness: 0.14,
+      metalness: 0.05,
+      transparent: true,
+      opacity: 0.62,
+    });
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.024, 0.088, 12), glassMat);
+    const tea = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.028, 0.022, 0.064, 12),
+      new THREE.MeshStandardMaterial({ color: '#b8763c', roughness: 0.32 })
+    );
+    tea.position.y = -0.008;
+    g.add(cup, tea);
+    g.position.set(0.0, 0.03, 0.02);
+    g.rotation.set(Math.PI * 0.48, 0, 0);
+  } else if (kind === 'tea_kettle') {
+    const alum = new THREE.MeshStandardMaterial({ color: '#c4ccd4', roughness: 0.28, metalness: 0.82 });
+    const dark = new THREE.MeshStandardMaterial({ color: '#1c1d22', roughness: 0.65 });
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.088, 0.125, 16), alum);
+    const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.064, 0.022, 16), alum);
+    lid.position.y = 0.072;
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.014, 10, 10), dark);
+    knob.position.y = 0.092;
+    const spout = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.02, 0.11, 10), alum);
+    spout.position.set(0.088, 0.02, 0);
+    spout.rotation.z = -0.72;
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.009, 8, 18, Math.PI), dark);
+    handle.position.y = 0.075;
+    g.add(body, lid, knob, spout, handle);
+    g.position.set(0, -0.10, 0.03);
+  } else if (kind === 'smartphone') {
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(0.074, 0.152, 0.009),
+      new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.25, metalness: 0.65 })
+    );
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.066, 0.140),
+      new THREE.MeshStandardMaterial({
+        color: '#38bdf8',
+        emissive: '#0c4a6e',
+        emissiveIntensity: 0.75,
+        roughness: 0.15,
+      })
+    );
+    screen.position.z = 0.0052;
+    g.add(body, screen);
+    g.position.set(0, 0.045, 0.03);
+    g.rotation.set(-0.2, 0, 0);
+  } else if (kind === 'steering_wheel') {
+    const rubber = new THREE.MeshStandardMaterial({ color: '#1f2126', roughness: 0.75 });
+    const metal = new THREE.MeshStandardMaterial({ color: '#9ca3af', roughness: 0.35, metalness: 0.75 });
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.185, 0.018, 10, 28), rubber);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.052, 0.04, 16), rubber);
+    hub.rotation.x = Math.PI / 2;
+    const spoke1 = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.026, 0.018), metal);
+    const spoke2 = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.17, 0.018), metal);
+    spoke2.position.y = -0.085;
+    g.add(rim, hub, spoke1, spoke2);
+    g.position.set(-0.14, 0.04, 0.08);
+    g.rotation.set(0.55, 0, 0);
+  } else if (kind === 'lantern') {
+    const brass = new THREE.MeshStandardMaterial({ color: '#c9933b', roughness: 0.32, metalness: 0.78 });
+    const glow = new THREE.MeshStandardMaterial({
+      color: '#fde68a',
+      emissive: '#f59e0b',
+      emissiveIntensity: 1.4,
+      roughness: 0.2,
+    });
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.072, 0.045, 12), brass);
+    base.position.y = -0.14;
+    const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.048, 0.13, 12), glow);
+    glass.position.y = -0.055;
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.055, 12), brass);
+    cap.position.y = 0.032;
+    const bail = new THREE.Mesh(new THREE.TorusGeometry(0.048, 0.006, 6, 16, Math.PI), brass);
+    bail.position.y = 0.05;
+    g.add(base, glass, cap, bail);
+    g.position.set(0, -0.06, 0.02);
+  } else if (kind === 'tool_sword') {
+    const steel = new THREE.MeshStandardMaterial({ color: '#d4d8df', roughness: 0.22, metalness: 0.9 });
+    const leather = new THREE.MeshStandardMaterial({ color: '#5c3a21', roughness: 0.78 });
+    const brass = new THREE.MeshStandardMaterial({ color: '#d4a338', roughness: 0.3, metalness: 0.85 });
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.017, 0.16, 10), leather);
+    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.018, 0.028), brass);
+    guard.position.y = 0.085;
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.62, 0.008), steel);
+    blade.position.y = 0.40;
+    g.add(grip, guard, blade);
+    g.position.set(0, 0.02, 0.02);
+    g.rotation.set(Math.PI * 0.48, 0, 0);
+  }
+  return g;
+}
+
+/** 1-Click Calisthenics Weight & Clipping Stress-Test Pose Cycle: Squat -> Arms Up -> Sit -> Run! */
+function sampleCalisthenicsStressPose(tSec: number): Record<string, BonePose> {
+  const cycle = 8.0;
+  const u = (tSec % cycle) / cycle; // 0..1 across 4 phases of 2s each
+  const smooth = (a: number, b: number, x: number) => {
+    const k = Math.max(0, Math.min(1, (x - a) / Math.max(1e-4, b - a)));
+    return k * k * (3 - 2 * k);
+  };
+  const pulse = (start: number, end: number) => {
+    const mid = (start + end) * 0.5;
+    const q = (end - start) * 0.22;
+    return smooth(start, start + q, u) * (1 - smooth(end - q, end, u)) * (mid > 0 ? 1 : 1);
+  };
+
+  const wSquat = pulse(0.0, 0.25);
+  const wArms = pulse(0.25, 0.5);
+  const wSit = pulse(0.5, 0.75);
+  const wRun = pulse(0.75, 1.0);
+  const runPhase = Math.sin(tSec * 9.0);
+
+  return {
+    Hips: {
+      rx: 12 * wSquat + 4 * wSit + 6 * wRun,
+      ry: 10 * wRun * runPhase,
+      rz: 0,
+      tx: 0,
+      ty: -0.34 * wSquat - 0.36 * wSit - 0.05 * Math.abs(runPhase) * wRun,
+      tz: -0.05 * wSquat - 0.08 * wSit,
+    },
+    Spine: { rx: 14 * wSquat - 8 * wArms + 8 * wRun, ry: -8 * wRun * runPhase, rz: 0 },
+    Chest: { rx: 10 * wSquat - 6 * wArms + 6 * wRun, ry: -8 * wRun * runPhase, rz: 0 },
+    LeftUpperArm: {
+      rx: -45 * wSquat - 10 * wSit + 42 * wRun * runPhase,
+      ry: 0,
+      rz: 12 * wSquat + 105 * wArms - 12 * wSit,
+    },
+    LeftLowerArm: {
+      rx: -30 * wSquat - 45 * wSit - (45 + 25 * runPhase) * wRun,
+      ry: 0,
+      rz: 10 * wArms,
+    },
+    RightUpperArm: {
+      rx: -45 * wSquat - 10 * wSit - 42 * wRun * runPhase,
+      ry: 0,
+      rz: -12 * wSquat - 105 * wArms + 12 * wSit,
+    },
+    RightLowerArm: {
+      rx: -30 * wSquat - 45 * wSit - (45 - 25 * runPhase) * wRun,
+      ry: 0,
+      rz: -10 * wArms,
+    },
+    LeftUpperLeg: {
+      rx: -82 * wSquat - 88 * wSit - 48 * wRun * runPhase,
+      ry: 0,
+      rz: 8 * wSquat + 5 * wSit,
+    },
+    LeftLowerLeg: {
+      rx: 102 * wSquat + 92 * wSit + Math.max(8, 65 * (-runPhase + 0.3)) * wRun,
+      ry: 0,
+      rz: 0,
+    },
+    LeftFoot: { rx: -20 * wSquat + 6 * wSit, ry: 0, rz: 0 },
+    RightUpperLeg: {
+      rx: -82 * wSquat - 88 * wSit + 48 * wRun * runPhase,
+      ry: 0,
+      rz: -8 * wSquat - 5 * wSit,
+    },
+    RightLowerLeg: {
+      rx: 102 * wSquat + 92 * wSit + Math.max(8, 65 * (runPhase + 0.3)) * wRun,
+      ry: 0,
+      rz: 0,
+    },
+    RightFoot: { rx: -20 * wSquat + 6 * wSit, ry: 0, rz: 0 },
+  };
 }
 
 interface ModalTransformHudState {
@@ -399,12 +662,32 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   decalPlaceMode = false,
   activeDecalId = null,
   onPlaceBodyDecalUV,
+  blenderNavMode = true,
+  orthoMode = false,
+  onToggleOrtho,
+  frameSelectedRef,
+  hiddenParts,
+  hipsSquatSolveRef,
+  previewProp = 'none',
+  previewPropSocket = 'Socket_Hand_R',
+  customPropUrl = null,
+  showCapsules = false,
+  capsulesData,
+  stressTestActive = false,
+  capturePortraitRef,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const orthoCameraRef = useRef<THREE.OrthographicCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
+  const gridRef = useRef<THREE.GridHelper | null>(null);
+  const floorAxesRef = useRef<THREE.Object3D[]>([]);
+  const axisGuideLineRef = useRef<THREE.Line | null>(null);
+  const propHostRef = useRef<THREE.Group | null>(null);
+  const capsulesGroupRef = useRef<THREE.Group | null>(null);
+  const stressClockRef = useRef<number>(0);
   const transformCtrlRef = useRef<TransformControls | null>(null);
   const clothTransformCtrlRef = useRef<TransformControls | null>(null);
   const clothGizmoDummyRef = useRef<THREE.Object3D | null>(null);
@@ -592,6 +875,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     onGizmoModeChange,
     onAxisLockChange,
     onPoseDragEnd,
+    blenderNavMode,
+    orthoMode,
+    stressTestActive,
+    hiddenParts,
   });
   stateRef.current = {
     workspaceMode,
@@ -641,6 +928,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     onGizmoModeChange,
     onAxisLockChange,
     onPoseDragEnd,
+    blenderNavMode,
+    orthoMode,
+    stressTestActive,
+    hiddenParts,
   };
 
   const applyPoseToBones = (poses: Record<string, BonePose>) => {
@@ -1046,6 +1337,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       if (!op) return;
       modalOpRef.current = null;
       if (modalActiveRef) modalActiveRef.current = false;
+      if (axisGuideLineRef.current) axisGuideLineRef.current.visible = false;
       setModalHud(null);
       if (controlsRef.current) controlsRef.current.enabled = true;
 
@@ -1290,6 +1582,31 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         const ax = lower.toUpperCase() as 'X' | 'Y' | 'Z';
         const nextAx = modalOpRef.current.axis === ax ? 'FREE' : ax;
         modalOpRef.current.axis = nextAx;
+        // Show crisp Blender-style Red (X), Green (Y), Blue (Z) infinite 3D Axis Guide Line!
+        if (axisGuideLineRef.current) {
+          const ln = axisGuideLineRef.current;
+          if (nextAx === 'FREE') {
+            ln.visible = false;
+          } else {
+            const origin =
+              modalOpRef.current.kind === 'cloth' && modalOpRef.current.clothCentroid
+                ? modalOpRef.current.clothCentroid
+                : modalOpRef.current.origWorldPos;
+            const dir =
+              nextAx === 'X'
+                ? new THREE.Vector3(1, 0, 0)
+                : nextAx === 'Y'
+                  ? new THREE.Vector3(0, 1, 0)
+                  : new THREE.Vector3(0, 0, 1);
+            const posAttr = ln.geometry.getAttribute('position') as THREE.BufferAttribute;
+            posAttr.setXYZ(0, origin.x - dir.x * 6, origin.y - dir.y * 6, origin.z - dir.z * 6);
+            posAttr.setXYZ(1, origin.x + dir.x * 6, origin.y + dir.y * 6, origin.z + dir.z * 6);
+            posAttr.needsUpdate = true;
+            const mat = ln.material as THREE.LineBasicMaterial;
+            mat.color.set(nextAx === 'X' ? '#f43f5e' : nextAx === 'Y' ? '#22c55e' : '#38bdf8');
+            ln.visible = true;
+          }
+        }
         if (modalOpRef.current.kind === 'bone') {
           stateRef.current.onAxisLockChange?.(nextAx === 'FREE' ? 'XYZ' : nextAx);
           applyPoseToBones(modalOpRef.current.origBonePoses);
@@ -1441,7 +1758,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     captureSnapshotRef.current = () => {
       const renderer = rendererRef.current;
       const scene = sceneRef.current;
-      const camera = cameraRef.current;
+      const camera = stateRef.current.orthoMode && orthoCameraRef.current ? orthoCameraRef.current : cameraRef.current;
       if (!renderer || !scene || !camera) return null;
       try {
         renderer.render(scene, camera);
@@ -1462,6 +1779,168 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       }
     };
   }, [captureSnapshotRef]);
+
+  // Expose Foot-Pinned Squat IK solver for Animation Studio Hips X/Y/Z Sliders!
+  useEffect(() => {
+    if (!hipsSquatSolveRef) return;
+    hipsSquatSolveRef.current = (hipsPatch) => {
+      const bmap = bonesMapRef.current;
+      const rpos = restPosMapRef.current;
+      const hips = bmap['Hips'];
+      const rp = rpos['Hips'];
+      const curHips = stateRef.current.bonePoses?.['Hips'] || { rx: 0, ry: 0, rz: 0, tx: 0, ty: 0, tz: 0 };
+      const mergedHips: BonePose = { ...curHips, ...hipsPatch };
+      const outPatch: Record<string, BonePose> = { Hips: mergedHips };
+
+      if (!stateRef.current.pinFeetRootIK || !hips || !rp) {
+        return outPatch;
+      }
+
+      // Compute neutral ground foot targets in rest pose, then apply new Hips offset and solve 2-bone leg IK!
+      applyPoseToBones({});
+      modelGroupRef.current?.updateMatrixWorld(true);
+      const lFootW = new THREE.Vector3();
+      const rFootW = new THREE.Vector3();
+      bmap['LeftFoot']?.getWorldPosition(lFootW);
+      bmap['RightFoot']?.getWorldPosition(rFootW);
+
+      const nextAll = { ...stateRef.current.bonePoses, Hips: mergedHips };
+      applyPoseToBones(nextAll);
+      modelGroupRef.current?.updateMatrixWorld(true);
+
+      solveFootPinnedLegIK(bmap, { left: lFootW, right: rFootW }, outPatch);
+      return outPatch;
+    };
+  }, [hipsSquatSolveRef]);
+
+  // Blender Numpad . / Home — Frame Selected Bone / Cloth Piece or Full Character
+  useEffect(() => {
+    if (!frameSelectedRef) return;
+    frameSelectedRef.current = () => {
+      const st = stateRef.current;
+      const bmap = bonesMapRef.current;
+      if (st.workspaceMode === 'animation' && st.poseMode) {
+        const boneName = st.selectedIKHandle
+          ? ({
+              IK_Hand_L: 'LeftHand',
+              IK_Hand_R: 'RightHand',
+              IK_Foot_L: 'LeftFoot',
+              IK_Foot_R: 'RightFoot',
+              CTRL_COG: 'Hips',
+            } as Record<IKHandleId, string>)[st.selectedIKHandle]
+          : st.selectedBone;
+        const node = bmap[boneName];
+        if (node) {
+          const wp = new THREE.Vector3();
+          node.getWorldPosition(wp);
+          setCameraPreset([wp.x, wp.y + 0.08, wp.z + 1.15], [wp.x, wp.y, wp.z]);
+          return;
+        }
+      }
+      if (st.workspaceMode === 'hair') {
+        const f = headFrameRef.current;
+        setCameraPreset(
+          [0, f.skullCenter[1] - 0.01, f.skullCenter[2] + 0.68],
+          [0, f.skullCenter[1] - 0.03, f.skullCenter[2]]
+        );
+        return;
+      }
+      setCameraPreset([0, 0.96, 3.45], [0, 0.9, 0]);
+    };
+  }, [frameSelectedRef]);
+
+  // 1-Click Transparent PNG Portrait / Dialogue Avatar Renderer (Neutral / Happy / Angry / Surprised)!
+  useEffect(() => {
+    if (!capturePortraitRef) return;
+    capturePortraitRef.current = (expression = 'neutral') => {
+      const renderer = rendererRef.current;
+      const scene = sceneRef.current;
+      const camera = cameraRef.current;
+      const controls = controlsRef.current;
+      const root = modelGroupRef.current;
+      if (!renderer || !scene || !camera || !controls || !root) return null;
+
+      // Save current scene & camera state
+      const prevBg = scene.background;
+      const prevFog = scene.fog;
+      const prevCamPos = camera.position.clone();
+      const prevTarget = controls.target.clone();
+      const prevGridVis = gridRef.current?.visible ?? true;
+      const prevRigVis = rigOverlayGroupRef.current?.visible ?? false;
+      const prevSkelVis = skeletonHelperRef.current?.visible ?? false;
+      const prevCapVis = capsulesGroupRef.current?.visible ?? false;
+      const prevAxesVis = floorAxesRef.current.map((a) => a.visible);
+      const savedMorphs: { mesh: any; values: number[] }[] = [];
+
+      try {
+        scene.background = null;
+        scene.fog = null;
+        renderer.setClearColor(0x000000, 0);
+        if (gridRef.current) gridRef.current.visible = false;
+        if (rigOverlayGroupRef.current) rigOverlayGroupRef.current.visible = false;
+        if (skeletonHelperRef.current) skeletonHelperRef.current.visible = false;
+        if (capsulesGroupRef.current) capsulesGroupRef.current.visible = false;
+        floorAxesRef.current.forEach((a) => (a.visible = false));
+
+        // Apply optional portrait expression morphs cleanly
+        const exprMap: Record<string, Record<string, number>> = {
+          neutral: { Smile: 0.08, Frown: 0, Angry_Brows: 0, Surprised: 0, Mouth_Open: 0 },
+          happy: { Smile: 0.85, Brows_Up: 0.2, Mouth_Open: 0.15, Frown: 0, Angry_Brows: 0 },
+          angry: { Angry_Brows: 0.9, Frown: 0.65, Squint: 0.35, Smile: 0 },
+          surprised: { Surprised: 0.85, Brows_Up: 0.8, Mouth_Oh: 0.65, Smile: 0 },
+        };
+        const targetExpr = exprMap[expression] || exprMap.neutral;
+        root.traverse((obj: any) => {
+          if (obj.isMesh && obj.morphTargetDictionary && obj.morphTargetInfluences) {
+            savedMorphs.push({ mesh: obj, values: [...obj.morphTargetInfluences] });
+            for (const [k, v] of Object.entries(targetExpr)) {
+              const idx = obj.morphTargetDictionary[k];
+              if (idx !== undefined) obj.morphTargetInfluences[idx] = v;
+            }
+          }
+        });
+
+        const f = headFrameRef.current;
+        camera.position.set(0.06, f.skullCenter[1] - 0.02, f.skullCenter[2] + 0.72);
+        controls.target.set(0, f.skullCenter[1] - 0.04, f.skullCenter[2]);
+        camera.lookAt(controls.target);
+        camera.updateMatrixWorld(true);
+
+        renderer.clear();
+        renderer.render(scene, camera);
+
+        const src = renderer.domElement;
+        const size = 512;
+        const out = document.createElement('canvas');
+        out.width = size;
+        out.height = size;
+        const ctx = out.getContext('2d');
+        if (!ctx) return null;
+        const side = Math.min(src.width, src.height);
+        const sx = Math.max(0, (src.width - side) * 0.5);
+        const sy = Math.max(0, (src.height - side) * 0.38);
+        ctx.drawImage(src, sx, sy, side, side, 0, 0, size, size);
+        return out.toDataURL('image/png');
+      } catch {
+        return null;
+      } finally {
+        scene.background = prevBg;
+        scene.fog = prevFog;
+        renderer.setClearColor(0x121215, 1);
+        camera.position.copy(prevCamPos);
+        controls.target.copy(prevTarget);
+        controls.update();
+        if (gridRef.current) gridRef.current.visible = prevGridVis;
+        if (rigOverlayGroupRef.current) rigOverlayGroupRef.current.visible = prevRigVis;
+        if (skeletonHelperRef.current) skeletonHelperRef.current.visible = prevSkelVis;
+        if (capsulesGroupRef.current) capsulesGroupRef.current.visible = prevCapVis;
+        floorAxesRef.current.forEach((a, i) => (a.visible = prevAxesVis[i] ?? true));
+        for (const sm of savedMorphs) {
+          for (let i = 0; i < sm.values.length; i++) sm.mesh.morphTargetInfluences[i] = sm.values[i];
+        }
+      }
+    };
+  }, [capturePortraitRef]);
 
   // Helper: extrude live open-boundary cloth rims inward along vertex normals to preview real Cloth Thickness (mm)
   const syncRimFromSim = (sim: LiveClothSimulator3D, clothGeo: THREE.BufferGeometry) => {
@@ -1545,12 +2024,18 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     scene.fog = new THREE.Fog('#121215', 8.5, 22.0);
     sceneRef.current = scene;
 
-    const camera = new THREE.PerspectiveCamera(36, el.clientWidth / el.clientHeight, 0.05, 60);
+    const aspect = Math.max(0.1, el.clientWidth / Math.max(1, el.clientHeight));
+    const camera = new THREE.PerspectiveCamera(36, aspect, 0.05, 60);
     camera.position.set(0, 0.96, 3.45);
     cameraRef.current = camera;
 
+    const orthoCam = new THREE.OrthographicCamera(-1.2 * aspect, 1.2 * aspect, 1.2, -1.2, 0.05, 60);
+    orthoCam.position.copy(camera.position);
+    orthoCameraRef.current = orthoCam;
+
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
+      alpha: true,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: true,
     });
@@ -1595,6 +2080,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
 
     const grid = new THREE.GridHelper(10, 20, '#44484f', '#2f3237');
     scene.add(grid);
+    gridRef.current = grid;
 
     const xAxis = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-5, 0.002, 0), new THREE.Vector3(5, 0.002, 0)]),
@@ -1613,6 +2099,28 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     shadowPlane.rotation.x = -Math.PI / 2;
     shadowPlane.receiveShadow = true;
     scene.add(shadowPlane);
+    floorAxesRef.current = [xAxis, zAxis, shadowPlane];
+
+    // Blender-style infinite X/Y/Z Axis Guide Line during G / R / S axis lock
+    const guideGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-5, 0, 0),
+      new THREE.Vector3(5, 0, 0),
+    ]);
+    const guideLine = new THREE.Line(
+      guideGeo,
+      new THREE.LineBasicMaterial({ color: '#f43f5e', depthTest: false, transparent: true, opacity: 0.92 })
+    );
+    guideLine.renderOrder = 995;
+    guideLine.visible = false;
+    scene.add(guideLine);
+    axisGuideLineRef.current = guideLine;
+
+    // Ragdoll / Collision Capsules Overlay Group
+    const capGroup = new THREE.Group();
+    capGroup.name = 'ManasCollisionCapsules';
+    capGroup.visible = false;
+    scene.add(capGroup);
+    capsulesGroupRef.current = capGroup;
 
     const overlayGroup = new THREE.Group();
     overlayGroup.visible = false;
@@ -2536,8 +3044,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const st = stateRef.current;
 
       if (st.clothSimActive) {
-        // Hold avatar cleanly in A-Pose during 2D->3D Cloth Sewing & Draping!
-        applyPoseToBones({});
+        // Hold avatar strictly in dead-level horizontal T-Pose during 2D->3D Cloth Sewing & Draping!
+        applyPoseToBones(computeStrictTPoseBonePoses(bonesMapRef.current));
         if (st.clothSimRunning && clothSimRef.current && avatarColRef.current && st.clothPatternProject) {
           const sim = clothSimRef.current;
           sim.step(st.clothPatternProject, avatarColRef.current, 4);
@@ -2575,6 +3083,10 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             tPos.needsUpdate = true;
           }
         }
+      } else if (st.stressTestActive) {
+        // 1-Click Calisthenics Weight & Clipping Stress-Test: Squat -> Arms Up -> Sit -> Run!
+        stressClockRef.current += dt * Math.max(0.25, st.animSpeed || 1);
+        applyPoseToBones(sampleCalisthenicsStressPose(stressClockRef.current));
       } else if (st.poseMode) {
         if (!isDraggingGizmoRef.current && !modalOpRef.current) {
           applyPoseToBones(st.bonePoses);
@@ -2648,23 +3160,44 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         }
       }
 
-      // Lock live Hair Loom group (hair + beard + eyebrows) to the live animated/posed Head bone!
+      // Lock live Hair Loom group (hair + beard + eyebrows) to the live animated/posed Head bone + 60 FPS live height offset!
       const hGrp = hairLoomGroupRef.current;
       const headBone = bonesMapRef.current['Head'];
       if (hGrp && headBone && hairLoomHeadRestInvRef.current) {
         hGrp.matrixAutoUpdate = false;
         hGrp.matrix.multiplyMatrices(headBone.matrixWorld, hairLoomHeadRestInvRef.current);
+        const liveDy = (hGrp.userData.liveHeightDeltaY as number | undefined) || 0;
+        if (Math.abs(liveDy) > 1e-5) {
+          hGrp.matrix.elements[13] += liveDy;
+        }
         hGrp.matrixWorldNeedsUpdate = true;
       }
 
       controls.update();
-      renderer.render(scene, camera);
+
+      // Seamless Blender Numpad 5 Perspective <-> Orthographic Rendering!
+      let activeCam: THREE.Camera = camera;
+      if (st.orthoMode && orthoCameraRef.current) {
+        const oCam = orthoCameraRef.current;
+        const dist = Math.max(0.3, camera.position.distanceTo(controls.target));
+        const halfH = Math.tan((camera.fov * Math.PI) / 360) * dist;
+        const asp = Math.max(0.1, el.clientWidth / Math.max(1, el.clientHeight));
+        oCam.left = -halfH * asp;
+        oCam.right = halfH * asp;
+        oCam.top = halfH;
+        oCam.bottom = -halfH;
+        oCam.position.copy(camera.position);
+        oCam.quaternion.copy(camera.quaternion);
+        oCam.updateProjectionMatrix();
+        activeCam = oCam;
+      }
+      renderer.render(scene, activeCam);
     };
     animate();
 
     const onResize = () => {
       if (!el) return;
-      camera.aspect = el.clientWidth / el.clientHeight;
+      camera.aspect = el.clientWidth / Math.max(1, el.clientHeight);
       camera.updateProjectionMatrix();
       renderer.setSize(el.clientWidth, el.clientHeight);
     };
@@ -2677,6 +3210,19 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      if (modelGroupRef.current) {
+        scene.remove(modelGroupRef.current);
+        disposeObject3DDeep(modelGroupRef.current);
+        modelGroupRef.current = null;
+      }
+      if (propHostRef.current) {
+        disposeObject3DDeep(propHostRef.current);
+        propHostRef.current = null;
+      }
+      if (capsulesGroupRef.current) {
+        disposeObject3DDeep(capsulesGroupRef.current);
+        capsulesGroupRef.current = null;
+      }
       tCtrl.dispose();
       controls.dispose();
       renderer.dispose();
@@ -2758,9 +3304,19 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       '',
       (gltf) => {
         if (transformCtrlRef.current) transformCtrlRef.current.detach();
-        if (modelGroupRef.current) scene.remove(modelGroupRef.current);
+        // Auto-cancel any active Hair Physics Drop when character GLB changes
+        if (hairFallSimRef.current) {
+          hairFallSimRef.current = null;
+          setHairSimProgress(null);
+        }
+        if (modelGroupRef.current) {
+          scene.remove(modelGroupRef.current);
+          disposeObject3DDeep(modelGroupRef.current);
+          modelGroupRef.current = null;
+        }
         if (skeletonHelperRef.current) {
           scene.remove(skeletonHelperRef.current);
+          disposeObject3DDeep(skeletonHelperRef.current);
           skeletonHelperRef.current = null;
         }
         if (mixerRef.current) {
@@ -2794,10 +3350,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         modelGroupRef.current = root;
         scene.add(root);
 
-        // Extract exact morphed body surface + landmarks in bind A-pose for live 3D cloth sewing collision!
+        // Extract exact morphed body surface + landmarks in bind A-pose (or Strict T-Pose if in Cloth Studio)
         applyPoseToBones({});
         root.updateMatrixWorld(true);
         hairLoomHeadRestInvRef.current = bmap['Head'] ? bmap['Head'].matrixWorld.clone().invert() : null;
+        if (hairLoomGroupRef.current) {
+          hairLoomGroupRef.current.userData.liveHeightDeltaY = 0;
+        }
         if (stateRef.current.bodyParams && stateRef.current.faceParams) {
           liveBodySnapRef.current = captureLiveBodySnapshot(
             root,
@@ -2807,14 +3366,25 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         } else {
           liveBodySnapRef.current = null;
         }
-        avatarColRef.current = buildAvatarCollisionFromThreeGroup(
-          root,
-          stateRef.current.clothPatternProject?.slot ?? 'top'
-        );
+        if (stateRef.current.clothSimActive) {
+          applyPoseToBones(computeStrictTPoseBonePoses(bmap));
+          root.updateMatrixWorld(true);
+          avatarColRef.current = buildAvatarCollisionFromThreeGroup(
+            root,
+            stateRef.current.clothPatternProject?.slot ?? 'top',
+            true
+          );
+        } else {
+          avatarColRef.current = buildAvatarCollisionFromThreeGroup(
+            root,
+            stateRef.current.clothPatternProject?.slot ?? 'top',
+            false
+          );
+        }
         setAvatarMeshVersion((v) => v + 1);
 
         const skelHelper = new THREE.SkeletonHelper(root);
-        skelHelper.visible = showSkeleton;
+        skelHelper.visible = showSkeleton && !stateRef.current.hiddenParts?.Armature;
         skeletonHelperRef.current = skelHelper;
         scene.add(skelHelper);
 
@@ -2826,7 +3396,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         onBuiltInClipsLoaded(names);
 
         if (stateRef.current.clothSimActive) {
-          applyPoseToBones({});
+          applyPoseToBones(computeStrictTPoseBonePoses(bmap));
         } else if (stateRef.current.poseMode) {
           applyPoseToBones(stateRef.current.bonePoses);
         } else {
@@ -2841,9 +3411,28 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   // Real-Time 60 FPS GPU/Client-Side Body & Face Proportion Deformation!
   // Updates vertex buffers in <1.5ms on every slider tick & direct 3D sculpt pixel while debouncing full GLB rebuilds!
   useEffect(() => {
-    if (!liveBodySnapRef.current || !bodyParams || !faceParams) return;
-    applyLiveBodyDeformation(liveBodySnapRef.current, bodyParams, faceParams);
+    const snap = liveBodySnapRef.current;
+    if (!snap || !bodyParams || !faceParams) return;
+    applyLiveBodyDeformation(snap, bodyParams, faceParams);
+    // Keep live unbaked Hair Loom synchronized with head height during 60 FPS Height / Neck Length drags!
+    if (hairLoomGroupRef.current) {
+      const baseH = snap.baseBody.height ?? 0.5;
+      const baseNeck = snap.baseBody.neck_length ?? 0.5;
+      const dHeight = (bodyParams.height ?? 0.5) - baseH;
+      const dNeck = (bodyParams.neck_length ?? 0.5) - baseNeck;
+      const headScaleY = (1 + dHeight * 0.20) - 1;
+      const headY = headFrameRef.current.skullCenter[1] || 1.62;
+      hairLoomGroupRef.current.userData.liveHeightDeltaY = headY * headScaleY + dNeck * 0.048;
+    }
   }, [bodyParams, faceParams, avatarMeshVersion]);
+
+  // Auto-cancel active Hair Physics Drop when leaving Hair workspace
+  useEffect(() => {
+    if (!hairLoomActive && hairFallSimRef.current) {
+      hairFallSimRef.current = null;
+      setHairSimProgress(null);
+    }
+  }, [hairLoomActive]);
 
   // Structural geometry key — excludes color, thickness, trims & buttons so tweaking them updates LIVE without resetting folds!
   const clothGeomKey = clothPatternProject
@@ -2890,6 +3479,20 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         tp: clothPatternProject.textilePattern ?? 'none',
         ta: clothPatternProject.textileAccentColor ?? '#f2c94c',
         v: clothTexVersion,
+        stamps: (clothPatternProject.stamps || []).map((s) => ({
+          id: s.id,
+          k: s.kind,
+          x: s.x,
+          y: s.y,
+          sz: s.sizeCm,
+          r: s.rotationDeg,
+          c: s.color,
+          t: s.text,
+          f: s.fontStyle,
+          m: s.motifId,
+          o: s.opacity,
+          img: s.imageB64 ? s.imageB64.slice(0, 48) + ':' + s.imageB64.length : '',
+        })),
         tr: clothPatternProject.pieces.map((p) => ({
           id: p.id,
           col: p.color,
@@ -2974,13 +3577,22 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       });
     }
 
-    if (!clothSimActive || !clothPatternProject || !root) return;
+    if (!clothSimActive || !clothPatternProject || !root) {
+      // Restore Bind A-Pose when leaving Cloth Studio
+      if (root && !clothSimActive) {
+        applyPoseToBones(stateRef.current.poseMode ? stateRef.current.bonePoses : {});
+        root.updateMatrixWorld(true);
+      }
+      return;
+    }
 
-    // Lock avatar in clean Bind A-Pose & rebuild layer-aware collision
+    // Lock avatar strictly in horizontal T-Pose (compute from clean bind pose!) & rebuild skinned layer-aware collision!
     if (mixerRef.current) mixerRef.current.stopAllAction();
     applyPoseToBones({});
     root.updateMatrixWorld(true);
-    avatarColRef.current = buildAvatarCollisionFromThreeGroup(root, clothPatternProject.slot);
+    applyPoseToBones(computeStrictTPoseBonePoses(bonesMapRef.current));
+    root.updateMatrixWorld(true);
+    avatarColRef.current = buildAvatarCollisionFromThreeGroup(root, clothPatternProject.slot, true);
 
     // Hide existing avatar mesh for the slot currently being drafted
     {
@@ -3273,7 +3885,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     cHelper.visible = true;
   }, [clothSimActive, clothSimRunning, pickBodyZone3D, clothGizmoMode, selectedClothPieceId, clothGeomKey, avatarMeshVersion]);
 
-  // Expose full Tier-1 live baked payload (mesh + thickness + buttons + pre-bake UV texture + trim overlay + normal map)
+  // Expose full Tier-1 live baked payload (mesh + thickness + buttons + pre-bake UV texture + stamps + trim overlay + normal map)
+  // Automatically inverse-skins Strict T-Pose draped cloth back to 100% Mixamo-safe Bind A-Pose!
   useEffect(() => {
     if (!clothBakeRef) return;
     clothBakeRef.current = () => {
@@ -3281,9 +3894,30 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const proj = stateRef.current.clothPatternProject;
       if (!sim || !proj) return null;
       const payload = sim.getBakedMeshPayload();
+      const avatarCol = avatarColRef.current;
+      let positions = payload.positions;
+      let buttons = payload.buttons;
+      if (avatarCol?.isTPose && avatarCol.tposeToBindMatrices) {
+        positions = Array.from(convertTPosePositionsToBindPose(new Float32Array(positions), avatarCol));
+        if (buttons && buttons.length > 0) {
+          const bFlat = new Float32Array(buttons.length * 3);
+          for (let i = 0; i < buttons.length; i++) {
+            bFlat[i * 3] = buttons[i].pos[0];
+            bFlat[i * 3 + 1] = buttons[i].pos[1];
+            bFlat[i * 3 + 2] = buttons[i].pos[2];
+          }
+          const bConv = convertTPosePositionsToBindPose(bFlat, avatarCol);
+          buttons = buttons.map((b, i) => ({
+            ...b,
+            pos: [bConv[i * 3], bConv[i * 3 + 1], bConv[i * 3 + 2]] as [number, number, number],
+          }));
+        }
+      }
       const bakedTex = bakePatternTextures(proj, sim.data.uvBounds, 1024);
       return {
         ...payload,
+        positions,
+        buttons,
         trimOverlayB64: canvasToPngBase64(bakedTex.trimOverlayCanvas),
         normalMapB64: canvasToPngBase64(bakedTex.normalCanvas),
       };
@@ -3722,7 +4356,14 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     const mixer = mixerRef.current;
     if (!mixer || poseMode) return;
     mixer.stopAllAction();
-    if (clothSimActive || (workspaceMode === 'hair' && hairLoomActive) || activeClip === 'BindPose') {
+    if (clothSimActive) {
+      applyPoseToBones({});
+      if (modelGroupRef.current) modelGroupRef.current.updateMatrixWorld(true);
+      applyPoseToBones(computeStrictTPoseBonePoses(bonesMapRef.current));
+      if (modelGroupRef.current) modelGroupRef.current.updateMatrixWorld(true);
+      return;
+    }
+    if ((workspaceMode === 'hair' && hairLoomActive) || activeClip === 'BindPose') {
       applyPoseToBones({});
       return;
     }
@@ -3753,8 +4394,164 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   }, [wireframe, solidClay, glbBuffer]);
 
   useEffect(() => {
-    if (skeletonHelperRef.current) skeletonHelperRef.current.visible = showSkeleton;
-  }, [showSkeleton]);
+    if (skeletonHelperRef.current) {
+      skeletonHelperRef.current.visible = showSkeleton && !hiddenParts?.Armature;
+    }
+  }, [showSkeleton, hiddenParts?.Armature]);
+
+  // Blender-Native Navigation Keymap (MMB = Orbit, Shift+MMB = Pan, RMB = Cancel/Pan) vs Trackpad LMB Orbit!
+  useEffect(() => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+    if (blenderNavMode) {
+      controls.mouseButtons = {
+        LEFT: bodySculptActive || (hairLoomActive && hairBrushTool !== 'orbit') ? (null as any) : THREE.MOUSE.ROTATE,
+        MIDDLE: THREE.MOUSE.ROTATE,
+        RIGHT: THREE.MOUSE.PAN,
+      };
+    } else {
+      controls.mouseButtons = {
+        LEFT: THREE.MOUSE.ROTATE,
+        MIDDLE: THREE.MOUSE.ROTATE,
+        RIGHT: THREE.MOUSE.PAN,
+      };
+    }
+  }, [blenderNavMode, bodySculptActive, hairLoomActive, hairBrushTool]);
+
+  // Scene Outliner Eye Toggle (H / Alt+H) Visibility Sync across every character mesh!
+  useEffect(() => {
+    const root = modelGroupRef.current;
+    if (!root || !hiddenParts) return;
+    const matchSlot = (meshName: string, matName: string): string | null => {
+      const nm = `${meshName} ${matName}`.toLowerCase();
+      if (nm.includes('modesty') || nm.includes('underwear')) return 'Modesty';
+      if (nm.includes('eyebrow')) return 'Eyebrows';
+      if (nm.includes('beard') || nm.includes('facial_hair') || nm.includes('mustache')) return 'Beard';
+      if (nm.includes('hair')) return 'Hair';
+      if (nm.includes('headwear') || nm.includes('headgear') || nm.includes('pagdi') || nm.includes('cap')) return 'Headgear';
+      if (nm.includes('footwear') || nm.includes('shoe') || nm.includes('chappal') || nm.includes('mojari')) return 'Shoes';
+      if (nm.includes('drape') || nm.includes('pallu') || nm.includes('dupatta') || nm.includes('shawl')) return 'Drape';
+      if (nm.includes('bottom') || nm.includes('jeans') || nm.includes('trouser') || nm.includes('skirt')) return 'Bottom';
+      if (nm.includes('top') || nm.includes('kurta') || nm.includes('shirt') || nm.includes('blouse')) return 'Top';
+      if (nm.includes('body') || nm.includes('skin') || nm.includes('eye') || nm.includes('teeth')) return 'Body';
+      return null;
+    };
+    root.traverse((obj: any) => {
+      if (!obj.isMesh || obj.userData.hiddenByClothSim) return;
+      const slot = matchSlot(obj.name || '', obj.userData.origMaterial?.name || '');
+      if (slot && slot in hiddenParts) {
+        obj.visible = !hiddenParts[slot];
+      }
+    });
+    if (hairLoomGroupRef.current) {
+      const hg = hairLoomGroupRef.current;
+      const mHair = hg.getObjectByName('HairLoom_Hair');
+      const mBeard = hg.getObjectByName('HairLoom_Beard');
+      const mBrows = hg.getObjectByName('HairLoom_Eyebrows');
+      if (mHair && 'Hair' in hiddenParts) mHair.visible = !hiddenParts.Hair;
+      if (mBeard && 'Beard' in hiddenParts) mBeard.visible = !hiddenParts.Beard;
+      if (mBrows && 'Eyebrows' in hiddenParts) mBrows.visible = !hiddenParts.Eyebrows;
+    }
+  }, [hiddenParts, avatarMeshVersion]);
+
+  // In-Viewport Handheld Prop Socket Previewer (Chai Glass, Tea Kettle, Phone, Steering Wheel, Lantern, Tool, or Custom .glb!)
+  useEffect(() => {
+    if (propHostRef.current) {
+      propHostRef.current.parent?.remove(propHostRef.current);
+      disposeObject3DDeep(propHostRef.current);
+      propHostRef.current = null;
+    }
+    if (!previewProp || previewProp === 'none') return;
+    const bmap = bonesMapRef.current;
+    const boneId =
+      previewPropSocket === 'Socket_Hand_L'
+        ? 'LeftHand'
+        : previewPropSocket === 'Socket_Head'
+          ? 'Head'
+          : previewPropSocket === 'Socket_Back'
+            ? 'Chest'
+            : 'RightHand';
+    const bone = bmap[boneId];
+    if (!bone) return;
+
+    let cancelled = false;
+    const host = new THREE.Group();
+    host.name = 'ManasPreviewPropHost';
+    if (previewPropSocket === 'Socket_Head') host.position.set(0, 0.16, 0);
+    else if (previewPropSocket === 'Socket_Back') host.position.set(0, 0.05, -0.14);
+    bone.add(host);
+    propHostRef.current = host;
+
+    if (previewProp === 'custom' && customPropUrl) {
+      const loader = new GLTFLoader();
+      loader.load(
+        customPropUrl,
+        (gltf) => {
+          if (cancelled || propHostRef.current !== host) {
+            disposeObject3DDeep(gltf.scene);
+            return;
+          }
+          // Auto-normalize large uploaded props to handheld ~0.28m scale
+          const box = new THREE.Box3().setFromObject(gltf.scene);
+          const sz = new THREE.Vector3();
+          box.getSize(sz);
+          const maxDim = Math.max(sz.x, sz.y, sz.z, 0.01);
+          if (maxDim > 0.7 || maxDim < 0.03) {
+            gltf.scene.scale.setScalar(0.28 / maxDim);
+          }
+          host.add(gltf.scene);
+        },
+        undefined,
+        () => {}
+      );
+    } else {
+      const proc = buildProceduralPropGroup(previewProp);
+      if (proc) host.add(proc);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [previewProp, previewPropSocket, customPropUrl, avatarMeshVersion]);
+
+  // Collision / Ragdoll Capsules 3D Wireframe Overlay (Godot 4 Physics Preview!)
+  useEffect(() => {
+    const capGroup = capsulesGroupRef.current;
+    if (!capGroup) return;
+    while (capGroup.children.length > 0) {
+      const ch = capGroup.children[0];
+      capGroup.remove(ch);
+      disposeObject3DDeep(ch);
+    }
+    capGroup.visible = Boolean(showCapsules);
+    if (!showCapsules || !capsulesData || capsulesData.length === 0) return;
+
+    const wireMat = new THREE.MeshBasicMaterial({
+      color: '#34d399',
+      wireframe: true,
+      transparent: true,
+      opacity: 0.52,
+      depthTest: false,
+    });
+    const up = new THREE.Vector3(0, 1, 0);
+    for (const c of capsulesData) {
+      const p0 = new THREE.Vector3(...c.start);
+      const p1 = new THREE.Vector3(...c.end);
+      const dir = p1.clone().sub(p0);
+      const len = Math.max(0.02, dir.length());
+      const mid = p0.clone().add(p1).multiplyScalar(0.5);
+      const cylLen = Math.max(0.01, len - c.radius * 1.4);
+      const geo = new THREE.CapsuleGeometry(c.radius, cylLen, 4, 10);
+      const mesh = new THREE.Mesh(geo, wireMat.clone());
+      mesh.position.copy(mid);
+      if (len > 1e-4) {
+        mesh.quaternion.setFromUnitVectors(up, dir.normalize());
+      }
+      mesh.renderOrder = 920;
+      capGroup.add(mesh);
+    }
+    wireMat.dispose();
+  }, [showCapsules, capsulesData, avatarMeshVersion]);
 
   const activeClothPiece =
     clothSimActive && clothPatternProject
@@ -3888,6 +4685,17 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             <button onClick={() => setCameraPreset([0, 0.22, 0.98], [0, 0.14, 0.04])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Shoes</button>
             <button onClick={() => setCameraPreset([2.6, 0.96, 0], [0, 0.9, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Side</button>
             <button onClick={() => setCameraPreset([0, 1.0, -3.35], [0, 0.9, 0])} className="rounded-lg px-1.5 py-0.5 hover:bg-white/[0.12] hover:text-white">Back</button>
+            {onToggleOrtho && (
+              <button
+                onClick={onToggleOrtho}
+                title="Toggle Perspective / Orthographic Projection (Numpad 5)"
+                className={`ml-0.5 rounded-lg px-1.5 py-0.5 font-semibold transition ${
+                  orthoMode ? 'bg-white text-black' : 'text-zinc-400 hover:bg-white/[0.12] hover:text-white'
+                }`}
+              >
+                {orthoMode ? 'Ortho' : 'Persp'}
+              </button>
+            )}
           </div>
 
           <button onClick={() => setWireframe((w) => !w)} title="Wireframe (Z)" className={`rounded-xl p-1.5 transition ${wireframe ? 'bg-white text-black' : 'text-zinc-400 hover:bg-white/[0.08] hover:text-white'}`}>

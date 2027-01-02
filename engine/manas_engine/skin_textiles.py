@@ -713,10 +713,40 @@ def generate_skin_textures(spec: CharacterSpec, size: int = 512) -> PBRMaterialT
             img_rgba = Image.alpha_composite(img_rgba, layer)
         img = img_rgba.convert("RGB")
 
-    r_val = int(np.clip(spec.skin.roughness * 255, 70, 245))
+    # 9. Procedural Skin Weathering (lived-in blemishes/freckles/dust) & Sweat Sheen (specular roughness!)
+    weather = float(getattr(spec.skin, "skin_weathering", 0.0) or 0.0)
+    sweat = float(getattr(spec.skin, "sweat_sheen", 0.0) or 0.0)
+    if weather > 1e-3:
+        wrng = np.random.default_rng(spec.seed + 719)
+        arr = np.asarray(img, dtype=np.float32)
+        mottle = wrng.normal(0.0, 9.5 * weather, (size // 4, size // 4, 1))
+        mottle_img = Image.fromarray(np.clip(128.0 + mottle[:, :, 0], 0, 255).astype(np.uint8), mode="L").resize((size, size), Image.Resampling.BILINEAR)
+        m_delta = (np.asarray(mottle_img, dtype=np.float32) - 128.0)[:, :, None]
+        arr = np.clip(arr + m_delta * 0.75 - weather * np.array([4.0, 6.0, 8.0]), 8, 252)
+        # Subtle fine freckles/sun spots
+        n_spots = int(280 * weather)
+        img = Image.fromarray(arr.astype(np.uint8), mode="RGB")
+        sd = ImageDraw.Draw(img, "RGBA")
+        for _ in range(n_spots):
+            fx = int(wrng.integers(0, size))
+            fy = int(wrng.integers(0, size))
+            fr = int(wrng.integers(1, max(2, size // 180)))
+            sd.ellipse([fx - fr, fy - fr, fx + fr, fy + fr], fill=(58, 36, 24, int(55 * weather)))
+
+    r_val = float(np.clip(spec.skin.roughness * 255.0, 70.0, 245.0))
     orm_arr = np.zeros((size, size, 3), dtype=np.uint8)
-    orm_arr[:, :, 0] = 240
-    orm_arr[:, :, 1] = r_val
+    orm_arr[:, :, 0] = int(np.clip(240 - weather * 28, 180, 255))
+    if sweat > 1e-3:
+        srng = np.random.default_rng(spec.seed + 911)
+        sweat_noise = srng.uniform(0.65, 1.0, (size // 8, size // 8)).astype(np.float32)
+        sweat_map = np.asarray(
+            Image.fromarray((sweat_noise * 255).astype(np.uint8), mode="L").resize((size, size), Image.Resampling.BILINEAR),
+            dtype=np.float32,
+        ) / 255.0
+        r_map = np.clip(r_val - sweat * 125.0 * sweat_map, 42.0, 245.0)
+        orm_arr[:, :, 1] = r_map.astype(np.uint8)
+    else:
+        orm_arr[:, :, 1] = int(r_val)
     orm_arr[:, :, 2] = 0
     return PBRMaterialTextures(name="Skin", albedo=img, orm=Image.fromarray(orm_arr, mode="RGB"))
 
@@ -966,6 +996,17 @@ def generate_textile_textures(
         dust = rng.normal(0.0, 7.0 * textile.wear, (size, size, 1))
         albedo += fold[:, :, None] + dust
         ao -= np.abs(fold) * 1.2
+
+    hem_dirt = float(getattr(textile, "hem_dirt", 0.0) or 0.0)
+    if hem_dirt > 1e-3:
+        # Organic dusty/muddy weathering gradient rising softly from the bottom hem
+        hem_grad = np.clip((yy - 0.62) / 0.38, 0.0, 1.0) ** 1.65
+        splatter = np.clip(0.65 + 0.35 * np.sin(xx * np.pi * 19.0) * np.cos(yy * np.pi * 23.0), 0.2, 1.0)
+        dirt_mask = (hem_grad * splatter * hem_dirt * 0.72)[:, :, None]
+        dirt_rgb = np.array([96.0, 78.0, 58.0], dtype=np.float32)
+        albedo = albedo * (1.0 - dirt_mask) + dirt_rgb * dirt_mask
+        roughness = np.clip(roughness + dirt_mask[:, :, 0] * 65.0, 35.0, 250.0)
+        ao = np.clip(ao - dirt_mask[:, :, 0] * 48.0, 95.0, 255.0)
 
     albedo_img = Image.fromarray(np.clip(albedo, 10, 250).astype(np.uint8), mode="RGB")
     if textile.pattern_trim_b64:

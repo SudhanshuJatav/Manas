@@ -521,3 +521,173 @@ export async function downloadModularAssetGlb(
   URL.revokeObjectURL(url);
   return filename;
 }
+
+export async function fetchEngineHealth(): Promise<{
+  status: string;
+  version: string;
+  blender_installed?: boolean;
+  blender_path?: string | null;
+}> {
+  const base = await getEngineBaseUrl();
+  const res = await fetch(`${base}/api/health`);
+  if (!res.ok) throw new Error('Engine health check failed');
+  return res.json();
+}
+
+export async function downloadBlenderExport(
+  spec: CharacterSpec,
+  customFilename?: string,
+  preferNativeBlend = true
+): Promise<{ filename: string; format: 'blend' | 'zip' }> {
+  const base = await getEngineBaseUrl();
+  const res = await fetch(`${base}/api/export/blender`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      spec,
+      custom_filename: customFilename || spec.name || 'Manas_Character',
+      prefer_native_blend: preferNativeBlend,
+    }),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Blender export failed (${res.status}): ${detail}`);
+  }
+  const disp = res.headers.get('Content-Disposition') || '';
+  const match = disp.match(/filename="([^"]+)"/);
+  const format = (res.headers.get('X-Manas-Blender-Format') === 'blend' ? 'blend' : 'zip') as 'blend' | 'zip';
+  const fallback =
+    format === 'blend'
+      ? `${customFilename || spec.name || 'Manas_Character'}.blend`
+      : `${customFilename || spec.name || 'Manas_Character'}_Blender_Pack.zip`;
+  const filename = match ? match[1] : fallback;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return { filename, format };
+}
+
+export async function downloadModularClothingGlb(
+  spec: CharacterSpec,
+  slot: 'top' | 'bottom' | 'drape' | 'footwear' | 'headwear',
+  customFilename?: string
+): Promise<string> {
+  const base = await getEngineBaseUrl();
+  const res = await fetch(`${base}/api/export/modular-clothing`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      spec,
+      slot,
+      custom_filename: customFilename || `${spec.name || 'Manas'}_${slot}`,
+    }),
+  });
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Modular ${slot} export failed (${res.status}): ${detail}`);
+  }
+  const disp = res.headers.get('Content-Disposition') || '';
+  const match = disp.match(/filename="([^"]+)"/);
+  const filename = match ? match[1] : `${customFilename || slot}.glb`;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return filename;
+}
+
+export async function fetchCollisionCapsules(spec: CharacterSpec): Promise<{
+  character: string;
+  count: number;
+  capsules: {
+    name: string;
+    bone: string;
+    start: [number, number, number];
+    end: [number, number, number];
+    center: [number, number, number];
+    radius: number;
+    height: number;
+  }[];
+}> {
+  const base = await getEngineBaseUrl();
+  const res = await fetch(`${base}/api/export/capsules`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(spec),
+  });
+  if (!res.ok) throw new Error(`Failed to fetch capsules (${res.status})`);
+  return res.json();
+}
+
+const LOCAL_CHAR_KEY = 'manas_saved_characters_v7';
+
+export async function listSavedCharacters(): Promise<import('./types').SavedCharacterProject[]> {
+  const local = readLocalList<import('./types').SavedCharacterProject>(LOCAL_CHAR_KEY);
+  try {
+    const base = await getEngineBaseUrl();
+    const res = await fetch(`${base}/api/characters`);
+    if (res.ok) {
+      const data = await res.json();
+      const merged = new Map<string, import('./types').SavedCharacterProject>();
+      for (const it of local) merged.set(it.id, it);
+      for (const it of (data.items || []) as import('./types').SavedCharacterProject[]) merged.set(it.id, it);
+      const list = Array.from(merged.values()).sort((a, b) =>
+        (b.updated_at || '').localeCompare(a.updated_at || '')
+      );
+      writeLocalList(LOCAL_CHAR_KEY, list);
+      return list;
+    }
+  } catch {
+    // offline fallback
+  }
+  return local;
+}
+
+export async function saveCharacterProject(
+  item: import('./types').SavedCharacterProject
+): Promise<import('./types').SavedCharacterProject[]> {
+  const stamped = { ...item, updated_at: item.updated_at || new Date().toISOString() };
+  const next = [
+    stamped,
+    ...readLocalList<import('./types').SavedCharacterProject>(LOCAL_CHAR_KEY).filter((i) => i.id !== stamped.id),
+  ];
+  writeLocalList(LOCAL_CHAR_KEY, next);
+  try {
+    const base = await getEngineBaseUrl();
+    await fetch(`${base}/api/characters`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(stamped),
+    });
+  } catch {
+    // persisted locally
+  }
+  return next;
+}
+
+export async function deleteCharacterProject(
+  projectId: string
+): Promise<import('./types').SavedCharacterProject[]> {
+  const next = readLocalList<import('./types').SavedCharacterProject>(LOCAL_CHAR_KEY).filter(
+    (i) => i.id !== projectId
+  );
+  writeLocalList(LOCAL_CHAR_KEY, next);
+  try {
+    const base = await getEngineBaseUrl();
+    await fetch(`${base}/api/characters/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+  } catch {
+    // ignore
+  }
+  return next;
+}

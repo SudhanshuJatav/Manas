@@ -560,6 +560,100 @@ def compute_runtime_morph_deltas(
         d_blink[body_idx, 2] += (0.0025 * lid_w).astype(np.float32)
     deltas_out["Blink"] = d_blink
 
+    # 6. Viseme_AA (Wide open "ah" vowel for dialogue lip-sync)
+    d_aa = np.zeros_like(base_verts_m, dtype=np.float32)
+    d_aa[body_idx, 1] += (-0.022 * lower_lip_w + 0.0055 * upper_lip_w).astype(np.float32)
+    d_aa[body_idx, 2] += (-0.004 * lower_lip_w + 0.002 * upper_lip_w).astype(np.float32)
+    deltas_out["Viseme_AA"] = d_aa
+
+    # 7. Viseme_EE (Wide stretched "ee" vowel)
+    d_ee = make_delta([("mouth__mouth-scale-horiz-incr", 0.85), ("mouth__mouth-angles-up", 0.35)])
+    d_ee[body_idx, 1] += (-0.006 * lower_lip_w + 0.003 * upper_lip_w).astype(np.float32)
+    deltas_out["Viseme_EE"] = d_ee
+
+    # 8. Viseme_OO (Puckered narrow rounded "oo" vowel)
+    d_oo = make_delta([("mouth__mouth-scale-horiz-decr", 1.0)])
+    d_oo[body_idx, 1] += (-0.009 * lower_lip_w + 0.0025 * upper_lip_w).astype(np.float32)
+    d_oo[body_idx, 2] += (0.010 * (lower_lip_w + upper_lip_w)).astype(np.float32)
+    deltas_out["Viseme_OO"] = d_oo
+
+    # 9. Viseme_FV (Lower lip tucked slightly under upper teeth for "f"/"v")
+    d_fv = np.zeros_like(base_verts_m, dtype=np.float32)
+    d_fv[body_idx, 1] += (0.0055 * lower_lip_w + 0.002 * upper_lip_w).astype(np.float32)
+    d_fv[body_idx, 2] += (-0.007 * lower_lip_w + 0.0025 * upper_lip_w).astype(np.float32)
+    deltas_out["Viseme_FV"] = d_fv
+
+    # 10. Viseme_MBP (Pressed closed lips for "m"/"b"/"p")
+    d_mbp = np.zeros_like(base_verts_m, dtype=np.float32)
+    d_mbp[body_idx, 1] += (0.004 * lower_lip_w - 0.004 * upper_lip_w).astype(np.float32)
+    d_mbp[body_idx, 2] += (-0.004 * (lower_lip_w + upper_lip_w)).astype(np.float32)
+    deltas_out["Viseme_MBP"] = d_mbp
+
+    # 11. Brows_Up (Raised eyebrows for curiosity / surprise)
+    d_brows_up = np.zeros_like(base_verts_m, dtype=np.float32)
+    brow_full_w = (
+        np.exp(-((dx_m / 0.052) ** 2))
+        * np.exp(-(((bv[:, 1] - brow_y) / 0.016) ** 2))
+        * (bv[:, 2] > float(eye_mid[2]) - 0.008)
+    )
+    d_brows_up[body_idx, 1] += (0.011 * brow_full_w).astype(np.float32)
+    d_brows_up[body_idx, 2] += (0.002 * brow_full_w).astype(np.float32)
+    deltas_out["Brows_Up"] = d_brows_up
+
+    # 12. Squint (Narrowed suspicious / sunlit eyes)
+    d_squint = np.zeros_like(base_verts_m, dtype=np.float32)
+    for ec in (eye_l, eye_r):
+        ex = bv[:, 0] - float(ec[0])
+        ey_u = bv[:, 1] - (float(ec[1]) + 0.006)
+        ey_l = bv[:, 1] - (float(ec[1]) - 0.007)
+        ez = bv[:, 2] - float(ec[2])
+        uw = np.exp(-((ex / 0.017) ** 2)) * np.exp(-((ey_u / 0.006) ** 2)) * (ez > -0.003)
+        lw = np.exp(-((ex / 0.018) ** 2)) * np.exp(-((ey_l / 0.007) ** 2)) * (ez > -0.003)
+        d_squint[body_idx, 1] += (-0.0045 * uw + 0.0045 * lw).astype(np.float32)
+    deltas_out["Squint"] = d_squint
+
+    # 13. Surprised (Raised brows + open rounded mouth)
+    deltas_out["Surprised"] = (d_brows_up * 1.05 + d_oh * 0.85).astype(np.float32)
+
+    # 14. Smirk (Asymmetric right-corner confident smile)
+    d_smirk = np.zeros_like(base_verts_m, dtype=np.float32)
+    right_corner_w = (
+        np.exp(-(((bv[:, 0] - (float(eye_mid[0]) + 0.024)) / 0.018) ** 2))
+        * np.exp(-(((bv[:, 1] - mouth_y) / 0.015) ** 2))
+        * front_face
+    )
+    d_smirk[body_idx, 1] += (0.009 * right_corner_w).astype(np.float32)
+    d_smirk[body_idx, 0] += (0.004 * right_corner_w).astype(np.float32)
+    d_smirk[body_idx, 2] += (-0.003 * right_corner_w).astype(np.float32)
+    deltas_out["Smirk"] = d_smirk
+
+    # 15. Cheek_Puff (Inflated cheeks for blowing hot tea / expressive cartoons)
+    d_puff = np.zeros_like(base_verts_m, dtype=np.float32)
+    cheek_y = mouth_y + 0.012
+    for side_s in (-1.0, 1.0):
+        cx = float(eye_mid[0]) + side_s * 0.042
+        cw = (
+            np.exp(-(((bv[:, 0] - cx) / 0.022) ** 2))
+            * np.exp(-(((bv[:, 1] - cheek_y) / 0.022) ** 2))
+            * front_face
+        )
+        d_puff[body_idx, 0] += (side_s * 0.011 * cw).astype(np.float32)
+        d_puff[body_idx, 2] += (0.009 * cw).astype(np.float32)
+    deltas_out["Cheek_Puff"] = d_puff
+
+    # 16-17. Eye_Look_L / Eye_Look_R (Subtle orbital gaze shift for dialogue cutscenes)
+    d_look_l = np.zeros_like(base_verts_m, dtype=np.float32)
+    d_look_r = np.zeros_like(base_verts_m, dtype=np.float32)
+    for ec in (eye_l, eye_r):
+        ex = bv[:, 0] - float(ec[0])
+        ey = bv[:, 1] - float(ec[1])
+        ez = bv[:, 2] - float(ec[2])
+        ew = np.exp(-((ex / 0.016) ** 2)) * np.exp(-((ey / 0.010) ** 2)) * (ez > -0.003)
+        d_look_l[body_idx, 0] += (0.0032 * ew).astype(np.float32)
+        d_look_r[body_idx, 0] += (-0.0032 * ew).astype(np.float32)
+    deltas_out["Eye_Look_L"] = d_look_l
+    deltas_out["Eye_Look_R"] = d_look_r
+
     if face_only:
         return deltas_out
 

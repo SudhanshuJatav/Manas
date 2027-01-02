@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { Upload, Shuffle, ImagePlus, SlidersHorizontal, Sparkles, Camera, Trash2 } from 'lucide-react';
-import type { CharacterSpec, FaceTextureOverlay, RandomizeFilters, SavedWardrobeItem } from '../types';
+import { Upload, Shuffle, ImagePlus, SlidersHorizontal, Sparkles, Camera, Trash2, Save, Copy, FolderOpen, Download } from 'lucide-react';
+import type { CharacterSpec, FaceTextureOverlay, RandomizeFilters, SavedCharacterProject, SavedWardrobeItem } from '../types';
 import { uploadCustomMeshFile } from '../api';
 import { PillGroup, Section, SelectRow, SliderRow, ToggleRow } from './Controls';
 
@@ -454,6 +454,198 @@ export const EffortlessAssetImporter: React.FC<EffortlessAssetImporterProps> = (
             checked={activeAdj.auto_conform}
             onChange={(v) => onUpdateAdjust(slot, { auto_conform: v })}
           />
+        </div>
+      )}
+    </Section>
+  );
+};
+
+// =========================================================================
+// 5. .manas Character Project Library (Save / Load / Duplicate / Tag)
+// =========================================================================
+interface CharacterLibraryPanelProps {
+  characters: SavedCharacterProject[];
+  currentName: string;
+  onSaveCurrent: (name: string, tags: string[]) => void;
+  onLoadProject: (proj: SavedCharacterProject) => void;
+  onDuplicateProject: (proj: SavedCharacterProject) => void;
+  onDeleteProject: (id: string) => void;
+}
+
+export const CharacterLibraryPanel: React.FC<CharacterLibraryPanelProps> = ({
+  characters,
+  currentName,
+  onSaveCurrent,
+  onLoadProject,
+  onDuplicateProject,
+  onDeleteProject,
+}) => {
+  const [saveName, setSaveName] = useState(currentName || 'Chai_Wala');
+  const [tagInput, setTagInput] = useState('NPC, Town');
+
+  return (
+    <Section title={`Character Library (.manas) · ${characters.length}`} defaultOpen>
+      <div className="space-y-1.5">
+        <div className="flex gap-1.5">
+          <input
+            type="text"
+            value={saveName}
+            onChange={(e) => setSaveName(e.target.value)}
+            placeholder="Character name…"
+            className="flex-1 rounded-lg border border-white/[0.12] bg-[#09090b] px-2.5 py-1.5 text-[11px] text-white outline-none focus:border-white/40"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const tags = tagInput
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean);
+              onSaveCurrent(saveName.trim() || currentName || 'Character', tags);
+            }}
+            className="flex items-center gap-1 rounded-lg bg-white px-3 py-1.5 text-[10.5px] font-semibold text-black hover:bg-zinc-200"
+          >
+            <Save className="h-3 w-3" /> Save
+          </button>
+        </div>
+        <input
+          type="text"
+          value={tagInput}
+          onChange={(e) => setTagInput(e.target.value)}
+          placeholder="Tags (comma separated: NPC, Hero, Vendor)"
+          className="w-full rounded-lg border border-white/[0.08] bg-[#09090b] px-2.5 py-1 text-[10px] text-zinc-300 outline-none focus:border-white/30"
+        />
+      </div>
+
+      {characters.length === 0 ? (
+        <p className="text-[10px] text-zinc-500">
+          Save your current character (body, face, outfit, cloth patterns &amp; hair) to build a reusable cast for your game.
+        </p>
+      ) : (
+        <div className="max-h-56 space-y-1.5 overflow-y-auto pr-0.5">
+          {characters.map((ch) => (
+            <div
+              key={ch.id}
+              className="flex items-center gap-2 rounded-xl border border-white/[0.09] bg-[#141417] p-1.5"
+            >
+              {ch.thumbnail_b64 ? (
+                <img
+                  src={ch.thumbnail_b64}
+                  alt={ch.name}
+                  className="h-10 w-10 shrink-0 rounded-lg border border-white/[0.1] object-cover"
+                />
+              ) : (
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/[0.1] bg-[#09090b] text-[10px] font-bold text-zinc-500">
+                  {ch.name.slice(0, 2).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[11px] font-semibold text-white">{ch.name}</div>
+                {ch.tags && ch.tags.length > 0 && (
+                  <div className="mt-0.5 flex flex-wrap gap-1">
+                    {ch.tags.slice(0, 3).map((t) => (
+                      <span key={t} className="rounded bg-white/[0.08] px-1.5 py-0.2 text-[8.5px] text-zinc-300">
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onLoadProject(ch)}
+                  title="Load Character"
+                  className="rounded-lg bg-white px-2 py-1 text-[9.5px] font-semibold text-black hover:bg-zinc-200"
+                >
+                  <FolderOpen className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDuplicateProject(ch)}
+                  title="Duplicate Variant"
+                  className="rounded-lg border border-white/[0.12] bg-[#09090b] p-1 text-zinc-300 hover:text-white"
+                >
+                  <Copy className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteProject(ch.id)}
+                  title="Delete Character"
+                  className="rounded-lg border border-white/[0.12] bg-[#09090b] p-1 text-rose-400 hover:bg-rose-950/60"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </Section>
+  );
+};
+
+// =========================================================================
+// 6. 1-Click Transparent PNG Portrait / Dialogue Avatar Renderer
+// =========================================================================
+interface PortraitRendererPanelProps {
+  characterName: string;
+  onCapturePortrait: (expr: 'neutral' | 'happy' | 'angry' | 'surprised') => string | null;
+}
+
+export const PortraitRendererPanel: React.FC<PortraitRendererPanelProps> = ({
+  characterName,
+  onCapturePortrait,
+}) => {
+  const [lastPng, setLastPng] = useState<{ expr: string; dataUrl: string } | null>(null);
+
+  const renderAndDownload = (expr: 'neutral' | 'happy' | 'angry' | 'surprised') => {
+    const dataUrl = onCapturePortrait(expr);
+    if (!dataUrl) return;
+    setLastPng({ expr, dataUrl });
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `${(characterName || 'Manas').replace(/\s+/g, '_')}_Portrait_${expr}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  return (
+    <Section title="Transparent PNG Dialogue Portraits" badge="512px Alpha">
+      <p className="text-[10px] leading-snug text-zinc-400">
+        1-click transparent PNG headshots for dialogue boxes, HUD avatars, and inventory UI.
+      </p>
+      <div className="grid grid-cols-4 gap-1">
+        {(
+          [
+            ['neutral', 'Neutral'],
+            ['happy', 'Happy'],
+            ['angry', 'Angry'],
+            ['surprised', 'Shock'],
+          ] as const
+        ).map(([expr, lbl]) => (
+          <button
+            key={expr}
+            type="button"
+            onClick={() => renderAndDownload(expr)}
+            className="flex items-center justify-center gap-1 rounded-lg border border-white/[0.12] bg-[#141417] py-1.5 text-[9.5px] font-semibold text-white transition hover:border-white hover:bg-white hover:text-black"
+          >
+            <Download className="h-2.5 w-2.5" /> {lbl}
+          </button>
+        ))}
+      </div>
+      {lastPng && (
+        <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-white/[0.1] bg-[#09090b] p-2">
+          <img
+            src={lastPng.dataUrl}
+            alt="Rendered Portrait"
+            className="h-14 w-14 rounded-lg border border-white/[0.14] bg-[repeating-conic-gradient(#27272a_0%_25%,#18181b_0%_50%)] bg-[length:10px_10px] object-cover"
+          />
+          <div className="text-[10px] text-zinc-300">
+            <div className="font-semibold text-white">Downloaded ({lastPng.expr})</div>
+            <div className="text-zinc-400">512×512 PNG · Transparent Alpha</div>
+          </div>
         </div>
       )}
     </Section>

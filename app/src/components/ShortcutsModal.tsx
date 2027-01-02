@@ -8,41 +8,41 @@ interface ShortcutsModalProps {
 
 const GROUPS = [
   {
-    title: 'Blender Modal Posing & Rigify Controls',
+    title: 'Blender Modal Transform (Pose Mode & 3D Cloth)',
     items: [
-      ['G + Mouse', 'Modal Grab / Move active IK Handle with live mouse movement'],
-      ['R + Mouse', 'Modal Rotate active FK Bone with live mouse movement'],
-      ['X / Y / Z', 'Lock modal Grab or Rotate to X, Y, or Z axis (press again for Free)'],
-      ['Shift (Hold)', 'Fine precision mode during modal Grab or Rotate'],
-      ['LMB / Enter', 'Confirm modal Grab or Rotate and commit pose'],
-      ['RMB / Esc', 'Cancel modal Grab or Rotate and restore previous pose'],
+      ['G + Mouse', 'Modal Grab / Move active IK Handle or 3D Cloth Panel'],
+      ['R + Mouse', 'Modal Rotate active FK Bone or 3D Cloth Panel'],
+      ['S + Mouse', 'Modal Scale active 3D Cloth Panel'],
+      ['X / Y / Z', 'Lock axis with live Red/Green/Blue 3D Axis Guide Line'],
+      ['Shift (Hold)', 'Precision fine-tuning during G / R / S'],
+      ['LMB / Enter', 'Confirm transform and commit'],
+      ['RMB / Esc', 'Cancel transform and restore previous state'],
       ['I', 'Insert Keyframe on current pose'],
       ['Alt + R / Alt + G', 'Reset selected bone rotation / position to zero'],
-      ['Ctrl + C / V', 'Copy / Paste current full-body pose'],
-      ['Ctrl + Shift + V', 'Mirror full pose Left ↔ Right'],
+      ['Ctrl + C / V / Shift+V', 'Copy / Paste / Mirror full pose Left ↔ Right'],
     ],
   },
   {
-    title: 'Timeline & Playback',
+    title: 'Blender Viewport, Outliner & Navigation',
     items: [
-      ['Space', 'Play / Pause animation (or Cloth Simulation in Pattern Studio)'],
-      ['← / →', 'Step 1 frame backward / forward'],
-      ['Shift + ←', 'Jump playhead to start (0.00s)'],
-      ['Drag Diamond', 'Retime individual bone keyframe or full pose column'],
-      ['Shift + D', 'Duplicate keyframe column at playhead (+0.25s)'],
-      ['Del / Backspace', 'Delete keyframe column at playhead'],
-    ],
-  },
-  {
-    title: '3D Viewport & Global History',
-    items: [
-      ['Numpad 1 / 3 / 7', 'Front / Right Side / Top camera view'],
-      ['Numpad 9', 'Back camera view'],
-      ['Shift / MMB Drag', 'Always-on 3D camera orbit (even while sculpting hair or body)'],
+      ['MMB / Shift+MMB', 'Orbit / Pan 3D Viewport (Trackpad mode toggle in header)'],
+      ['Numpad 5', 'Toggle Perspective ↔ Orthographic camera'],
+      ['Numpad 1 / 3 / 7 / 9', 'Front / Right Side / Top / Back orthographic views'],
+      ['Numpad . / Home', 'Frame Selected bone or Full Character'],
+      ['N', 'Toggle Right Properties Sidebar'],
+      ['H / Alt + H', 'Toggle Outliner Visibility / Unhide All meshes'],
       ['Z', 'Toggle Wireframe overlay (outside Pose Mode)'],
-      ['Ctrl + Z', 'Undo (Character, Pattern Studio, Wardrobe, Hair, or Pose)'],
-      ['Ctrl + Shift + Z', 'Redo (or Ctrl + Y)'],
-      ['?', 'Toggle this Keyboard Shortcuts Cheatsheet'],
+      ['X / Shift + D', 'Delete / Duplicate selected 2D stamp or keyframe'],
+    ],
+  },
+  {
+    title: 'Timeline, Cloth Studio & Global History',
+    items: [
+      ['Space', 'Play / Pause animation or 3D Cloth Simulation'],
+      ['← / → / Shift+←', 'Step 1 frame backward / forward / jump to 0.00s'],
+      ['Drag Diamond', 'Retime individual bone keyframe or full pose column'],
+      ['Ctrl + Z / Ctrl+Shift+Z', 'Unified Undo / Redo across all workspaces'],
+      ['?', 'Toggle this Blender Keymap Cheatsheet'],
     ],
   },
 ];
@@ -63,7 +63,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose })
             <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-white text-black">
               <Keyboard className="h-4 w-4" />
             </div>
-            Blender Keyboard Shortcuts — Manas v6.0
+            Blender-Native Keyboard Shortcuts — Manas v7.0
           </div>
           <button
             type="button"

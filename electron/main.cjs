@@ -98,6 +98,7 @@ async function startEngineSidecar() {
     MANAS_ANIM_LIB_DIR: path.join(app.getPath('userData'), 'saved_animations'),
     MANAS_WARDROBE_DIR: path.join(app.getPath('userData'), 'saved_wardrobe'),
     MANAS_HAIR_DIR: path.join(app.getPath('userData'), 'saved_hairstyles'),
+    MANAS_CHARACTERS_DIR: path.join(app.getPath('userData'), 'saved_characters'),
     MANAS_ENGINE_PORT: String(enginePort),
     MANAS_ENGINE_HOST: '127.0.0.1',
     PYTHONUNBUFFERED: '1',

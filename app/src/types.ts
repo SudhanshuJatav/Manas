@@ -5,6 +5,7 @@ export type ExportMode = 'baked_single' | 'modular_parts' | 'both';
 export type MaterialMode = 'orm_atlas' | 'multi_material';
 export type AnimationExportMode = 'embedded' | 'separate_library' | 'both';
 export type KeyframeInterpolation = 'smooth' | 'linear' | 'step';
+export type ExportProfile = 'godot4' | 'blender' | 'unreal5' | 'unity';
 
 export type BindiStyle =
   | 'none'
@@ -191,6 +192,7 @@ export interface GarmentTextile {
   border_width: number;
   roughness_bias: number;
   wear: number;
+  hem_dirt?: number;
   custom_texture_b64?: string | null;
   custom_texture_scale?: number;
   custom_texture_blend?: number;
@@ -365,6 +367,8 @@ export interface CharacterSpec {
     eye_color: string;
     bindi: BindiStyle;
     face_aging: number;
+    skin_weathering?: number;
+    sweat_sheen?: number;
     glasses: GlassesStyle;
     glasses_color: string;
     custom_skin_texture_b64?: string | null;
@@ -460,6 +464,8 @@ export interface CharacterSpec {
   };
   export: {
     rig_type: RigType;
+    export_profile?: ExportProfile;
+    root_motion?: boolean;
     include_spring_bones: boolean;
     include_ik_helpers?: boolean;
     export_mode: ExportMode;
@@ -472,6 +478,18 @@ export interface CharacterSpec {
     texture_size: 512 | 1024 | 2048;
     target_tris: number | null;
   };
+}
+
+export interface SavedCharacterProject {
+  id: string;
+  name: string;
+  tags?: string[];
+  notes?: string;
+  thumbnail_b64?: string | null;
+  updated_at?: string;
+  spec: CharacterSpec;
+  cloth_slots?: Record<string, any> | null;
+  hair_loom?: any | null;
 }
 
 export interface SavedWardrobeItem {

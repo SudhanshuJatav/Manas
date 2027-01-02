@@ -19,6 +19,13 @@ import {
   Undo2,
   Redo2,
   HelpCircle,
+  Eye,
+  EyeOff,
+  Layers,
+  Mouse,
+  PanelRight,
+  ShieldCheck,
+  Box,
 } from 'lucide-react';
 import type {
   AnimationClipName,
@@ -27,10 +34,12 @@ import type {
   CharacterSpec,
   CharacterStats,
   CustomAnimationClip,
+  ExportProfile,
   FaceTextureOverlay,
   GarmentTextile,
   KeyframeInterpolation,
   RandomizeFilters,
+  SavedCharacterProject,
   SavedHairstyleItem,
   SavedWardrobeItem,
 } from './types';
@@ -38,20 +47,27 @@ import {
   bakeCustomClothPattern,
   bakeHairLoomAsset,
   deleteAnimationFromLibrary,
+  deleteCharacterProject,
   deleteHairFromLibrary,
   deleteWardrobeFromLibrary,
+  downloadBlenderExport,
   downloadCharacterExport,
   downloadModularAssetGlb,
+  downloadModularClothingGlb,
   downloadSharedAnimationLibraryGlb,
   exportToDisk,
   fetchAssetsCatalog,
+  fetchCollisionCapsules,
+  fetchEngineHealth,
   fetchPresets,
   fetchPreviewGlb,
   fetchSavedAnimationLibrary,
   fetchSavedHairLibrary,
   fetchSavedWardrobeLibrary,
+  listSavedCharacters,
   randomizeFilteredCharacter,
   saveAnimationToLibrary,
+  saveCharacterProject,
   saveHairToLibrary,
   saveWardrobeToLibrary,
 } from './api';
@@ -61,11 +77,14 @@ import {
   type ClothBakePayload,
   type HairBakePayload,
   type IKHandleId,
+  type PreviewPropKind,
+  type PropSocketId,
+  type RagdollCapsuleSpec,
 } from './components/Viewport3D';
 import { AnimationTimeline } from './components/AnimationTimeline';
 import { AnimationStudioPanel } from './components/AnimationStudioPanel';
 import { WardrobeStudioPanel } from './components/WardrobeStudioPanel';
-import { ClothDesignerPanel, type ClothGizmoMode } from './components/ClothDesignerPanel';
+import { ClothDesignerPanel, type ClothGizmoMode, type ClothSlotId } from './components/ClothDesignerPanel';
 import { HairStudioPanel } from './components/HairStudioPanel';
 import { BodyProportionsPanel } from './components/BodyProportionsPanel';
 import { ShortcutsModal } from './components/ShortcutsModal';
@@ -84,8 +103,10 @@ import {
 } from './utils/hairLoomEngine';
 import { TextileDecalStudio } from './components/TextileDecalStudio';
 import {
+  CharacterLibraryPanel,
   EffortlessAssetImporter,
   FacePhotoOverlayPanel,
+  PortraitRendererPanel,
   SimpleTextureSlot,
   SmartRandomizerPanel,
 } from './components/DesignStudioPanels';
@@ -291,15 +312,67 @@ export function App() {
   const hairGrowFromMaskRef = useRef<((opts: { layer: HairLoomLayer; length: number; density: number; width: number }) => void) | null>(null);
   const hairSimulateFallRef = useRef<((layer: HairLoomLayer, gravity: number) => void) | null>(null);
 
-  // Saved Libraries (Wardrobe & Hairstyles)
+  // Saved Libraries (Characters, Wardrobe & Hairstyles)
+  const [savedCharacters, setSavedCharacters] = useState<SavedCharacterProject[]>([]);
   const [savedWardrobe, setSavedWardrobe] = useState<SavedWardrobeItem[]>([]);
   const [savedHairstyles, setSavedHairstyles] = useState<SavedHairstyleItem[]>([]);
 
-  // Marvelous Designer-Style 2D Pattern & Live 3D Sewing State (Blank-first canvas!)
+  // v7.0 Blender-Native UX, Outliner, Props, Capsules & Portrait Renderer State
+  const [blenderInstalled, setBlenderInstalled] = useState(false);
+  const [blenderNavMode, setBlenderNavMode] = useState(true);
+  const [orthoMode, setOrthoMode] = useState(false);
+  const [sidebarVisible, setSidebarVisible] = useState(true);
+  const [outlinerOpen, setOutlinerOpen] = useState(false);
+  const [hiddenParts, setHiddenParts] = useState<Record<string, boolean>>({});
+  const [previewProp, setPreviewProp] = useState<PreviewPropKind>('none');
+  const [previewPropSocket, setPreviewPropSocket] = useState<PropSocketId>('Socket_Hand_R');
+  const [customPropUrl, setCustomPropUrl] = useState<string | null>(null);
+  const [showCapsules, setShowCapsules] = useState(false);
+  const [capsulesData, setCapsulesData] = useState<RagdollCapsuleSpec[]>([]);
+  const [stressTestActive, setStressTestActive] = useState(false);
+  const frameSelectedRef = useRef<(() => void) | null>(null);
+  const hipsSquatSolveRef = useRef<((hipsPatch: Partial<BonePose>) => Record<string, BonePose>) | null>(null);
+  const capturePortraitRef = useRef<
+    ((expression?: 'neutral' | 'happy' | 'angry' | 'surprised') => string | null) | null
+  >(null);
+
+  // Marvelous Designer-Style 2D Pattern & Live 3D Sewing State — 5 Independent Slot Workspaces!
   const [wardrobeSubMode, setWardrobeSubMode] = useState<'designer' | 'textiles'>('designer');
-  const [clothPatternProject, setClothPatternProject] = useState<ClothPatternProject>(() =>
-    createStarterPatternProject('blank')
+  const [activeClothSlot, setActiveClothSlot] = useState<ClothSlotId>('top');
+  const [clothSlotProjects, setClothSlotProjects] = useState<Record<ClothSlotId, ClothPatternProject>>(() => {
+    const mk = (slot: ClothSlotId, label: string): ClothPatternProject => ({
+      ...createStarterPatternProject('blank'),
+      id: `slot_${slot}`,
+      name: `Custom ${label}`,
+      slot,
+    });
+    return {
+      top: mk('top', 'Top'),
+      bottom: mk('bottom', 'Bottom'),
+      drape: mk('drape', 'Drape'),
+      footwear: mk('footwear', 'Shoes'),
+      headgear: mk('headgear', 'Headgear'),
+    };
+  });
+  const clothPatternProject = clothSlotProjects[activeClothSlot];
+  const setClothPatternProject = useCallback(
+    (updater: ClothPatternProject | ((prev: ClothPatternProject) => ClothPatternProject)) => {
+      setClothSlotProjects((prevMap) => {
+        const cur = prevMap[activeClothSlot];
+        const next = typeof updater === 'function' ? updater(cur) : updater;
+        const targetSlot: ClothSlotId = (next.slot as ClothSlotId) || activeClothSlot;
+        return { ...prevMap, [targetSlot]: { ...next, slot: targetSlot } };
+      });
+    },
+    [activeClothSlot]
   );
+  const slotPieceCounts: Record<ClothSlotId, number> = {
+    top: clothSlotProjects.top.pieces.length,
+    bottom: clothSlotProjects.bottom.pieces.length,
+    drape: clothSlotProjects.drape.pieces.length,
+    footwear: clothSlotProjects.footwear.pieces.length,
+    headgear: clothSlotProjects.headgear.pieces.length,
+  };
   const [designerSplitPct, setDesignerSplitPct] = useState(50);
   const [isResizingSplit, setIsResizingSplit] = useState(false);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
@@ -309,6 +382,15 @@ export function App() {
   const latestPatternRef = useRef<ClothPatternProject>(clothPatternProject);
   latestPatternRef.current = clothPatternProject;
   const [patternHistoryCounts, setPatternHistoryCounts] = useState({ undo: 0, redo: 0 });
+
+  const handleSwitchClothSlot = useCallback((slot: ClothSlotId) => {
+    setClothSimRunning(false);
+    setActiveClothSlot(slot);
+    setSelectedClothPieceId(null);
+    patternUndoRef.current = [];
+    patternRedoRef.current = [];
+    setPatternHistoryCounts({ undo: 0, redo: 0 });
+  }, []);
 
   const handleChangeClothPatternProject = useCallback((next: ClothPatternProject) => {
     const now = Date.now();
@@ -324,8 +406,10 @@ export function App() {
       }
     }
     lastPatternUndoTsRef.current = now;
-    setClothPatternProject(next);
-  }, []);
+    const targetSlot: ClothSlotId = (next.slot as ClothSlotId) || activeClothSlot;
+    if (targetSlot !== activeClothSlot) setActiveClothSlot(targetSlot);
+    setClothSlotProjects((prevMap) => ({ ...prevMap, [targetSlot]: { ...next, slot: targetSlot } }));
+  }, [activeClothSlot]);
 
   const handleUndoPattern = useCallback(() => {
     const prev = patternUndoRef.current.pop();
@@ -335,7 +419,7 @@ export function App() {
     } catch {
       // ignore clone errors
     }
-    setClothPatternProject(prev);
+    setClothSlotProjects((prevMap) => ({ ...prevMap, [prev.slot]: prev }));
     setPatternHistoryCounts({ undo: patternUndoRef.current.length, redo: patternRedoRef.current.length });
     flashToast('Undo pattern edit');
   }, []);
@@ -508,7 +592,19 @@ export function App() {
     fetchSavedAnimationLibrary().then(setSavedLibrary).catch(() => {});
     fetchSavedWardrobeLibrary().then(setSavedWardrobe).catch(() => {});
     fetchSavedHairLibrary().then(setSavedHairstyles).catch(() => {});
+    listSavedCharacters().then(setSavedCharacters).catch(() => {});
+    fetchEngineHealth()
+      .then((h) => setBlenderInstalled(Boolean(h.blender_installed)))
+      .catch(() => {});
   }, []);
+
+  // Fetch bone-relative Godot 4 Collision / Ragdoll Capsules whenever toggled ON
+  useEffect(() => {
+    if (!showCapsules) return;
+    fetchCollisionCapsules(latestSpecRef.current)
+      .then((res) => setCapsulesData(res.capsules || []))
+      .catch(() => {});
+  }, [showCapsules, stats]);
 
   const isClothDesignerActive = workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer';
 
@@ -606,7 +702,7 @@ export function App() {
         return;
       }
 
-      // Numpad Camera Views
+      // Blender Numpad Camera Views & Projection (Numpad 5 = Ortho/Persp, Numpad . / Home = Frame Selected!)
       if (e.code === 'Numpad1') {
         e.preventDefault();
         cameraPresetRef.current?.('full');
@@ -617,6 +713,14 @@ export function App() {
         cameraPresetRef.current?.('side');
         return;
       }
+      if (e.code === 'Numpad5') {
+        e.preventDefault();
+        setOrthoMode((v) => {
+          flashToast(!v ? 'Orthographic View (Numpad 5)' : 'Perspective View (Numpad 5)');
+          return !v;
+        });
+        return;
+      }
       if (e.code === 'Numpad7') {
         e.preventDefault();
         cameraPresetRef.current?.('top');
@@ -625,6 +729,28 @@ export function App() {
       if (e.code === 'Numpad9') {
         e.preventDefault();
         cameraPresetRef.current?.('back');
+        return;
+      }
+      if (e.code === 'NumpadDecimal' || e.key === 'Home') {
+        e.preventDefault();
+        frameSelectedRef.current?.();
+        return;
+      }
+      // Blender N = Toggle Right Properties Sidebar
+      if (!mod && !e.altKey && !modalActiveRef.current && lower === 'n') {
+        e.preventDefault();
+        setSidebarVisible((v) => !v);
+        return;
+      }
+      // Blender Alt+H = Unhide All Outliner Meshes; H = Toggle Scene Outliner
+      if (!mod && !modalActiveRef.current && lower === 'h') {
+        e.preventDefault();
+        if (e.altKey) {
+          setHiddenParts({});
+          flashToast('Unhid all meshes (Alt+H)');
+        } else {
+          setOutlinerOpen((v) => !v);
+        }
         return;
       }
 
@@ -1539,20 +1665,221 @@ export function App() {
     handleLoadSavedClipOntoCharacter(clip);
   };
 
+  const hasUnbakedDrafts = useMemo(() => {
+    const liveCloth =
+      workspaceMode === 'wardrobe' &&
+      wardrobeSubMode === 'designer' &&
+      clothPatternProject.pieces.length > 0;
+    const liveHair =
+      hairLoomActive &&
+      hairLoomProject.strands.length > 0;
+    return liveCloth || liveHair;
+  }, [workspaceMode, wardrobeSubMode, clothPatternProject.pieces.length, hairLoomActive, hairLoomProject.strands.length]);
+
+  /** Bug #3 Fix: Automatically bake any live unbaked Cloth Pattern or Hair Loom draft before GLB/Blender export! */
+  const ensurePendingDraftsBaked = async (baseSpec: CharacterSpec): Promise<CharacterSpec> => {
+    let nextSpec: CharacterSpec = JSON.parse(JSON.stringify(baseSpec));
+
+    // 1. Auto-bake live 3D Cloth Pattern if active & non-empty
+    if (workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer' && clothPatternProject.pieces.length > 0) {
+      const baked = clothBakeRef.current?.();
+      if (baked && baked.positions.length > 0) {
+        try {
+          const res = await bakeCustomClothPattern({
+            name: clothPatternProject.name || 'Custom_Sewn_Garment',
+            slot: clothPatternProject.slot,
+            positions: baked.positions,
+            uvs: baked.uvs,
+            indices: baked.indices,
+            vert_thickness_m: baked.vertThicknessM,
+            buttons: baked.buttons,
+          });
+          const firstColor = clothPatternProject.pieces[0]?.color || '#d97724';
+          const texPatch = {
+            primary_color: firstColor,
+            pattern: 'solid_cotton' as const,
+            pattern_trim_b64: baked.trimOverlayB64,
+            pattern_normal_b64: baked.normalMapB64,
+          };
+          if (res.slot === 'top') {
+            nextSpec.clothing = {
+              ...nextSpec.clothing,
+              top: 'sewn_kurta',
+              top_custom_mhclo: res.asset_id,
+              top_textile: { ...nextSpec.clothing.top_textile, ...texPatch },
+            };
+          } else if (res.slot === 'bottom') {
+            nextSpec.clothing = {
+              ...nextSpec.clothing,
+              bottom: 'sewn_trousers',
+              bottom_custom_mhclo: res.asset_id,
+              bottom_textile: { ...nextSpec.clothing.bottom_textile, ...texPatch },
+            };
+          } else if (res.slot === 'footwear') {
+            nextSpec.clothing = {
+              ...nextSpec.clothing,
+              footwear: 'sneakers',
+              footwear_color: firstColor,
+              footwear_custom_mhclo: res.asset_id,
+            };
+          } else if (res.slot === 'headgear') {
+            nextSpec.hair = {
+              ...nextSpec.hair,
+              headwear: 'baseball_cap',
+              headwear_color: firstColor,
+              headwear_custom_mhclo: res.asset_id,
+            };
+          } else {
+            nextSpec.clothing = {
+              ...nextSpec.clothing,
+              drape: 'sewn_apron_over',
+              drape_custom_mhclo: res.asset_id,
+              drape_textile: { ...nextSpec.clothing.drape_textile, ...texPatch },
+            };
+          }
+        } catch {
+          // continue with current spec if auto-bake fails
+        }
+      }
+    }
+
+    // 2. Auto-bake live Hair Loom layers if active & has sculpted strands
+    if (hairLoomActive && hairLoomProject.strands.length > 0 && hairBakeRef.current) {
+      const layers: HairLoomLayer[] = ['hair', 'beard', 'eyebrows'];
+      for (const layer of layers) {
+        const hasStrands = hairLoomProject.strands.some((s) => (s.layer || 'hair') === layer);
+        if (!hasStrands) continue;
+        const payload = hairBakeRef.current(layer);
+        if (!payload || payload.positions.length === 0) continue;
+        try {
+          const res = await bakeHairLoomAsset({
+            name: `${nextSpec.name}_${layer}`,
+            category: layer,
+            geometry_mode: payload.geometryMode,
+            positions: payload.positions,
+            uvs: payload.uvs,
+            indices: payload.indices,
+            albedo_b64: payload.albedoB64,
+            normal_b64: payload.normalB64,
+            head_anchor: payload.headAnchor,
+            head_radius: payload.headRadius,
+          });
+          if (layer === 'hair') nextSpec.hair = { ...nextSpec.hair, hair_custom_mhclo: res.asset_id };
+          else if (layer === 'beard') nextSpec.hair = { ...nextSpec.hair, beard_custom_mhclo: res.asset_id };
+          else nextSpec.hair = { ...nextSpec.hair, eyebrows_custom_mhclo: res.asset_id };
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    return nextSpec;
+  };
+
+  const handleChangeExportProfile = (profile: ExportProfile) => {
+    if (profile === 'blender') {
+      updateSection('export', {
+        export_profile: 'blender',
+        export_mode: 'modular_parts',
+        material_mode: 'multi_material',
+        include_blendshapes: true,
+      });
+      updateSection('clothing', { cull_hidden_body: false });
+    } else if (profile === 'unreal5') {
+      updateSection('export', {
+        export_profile: 'unreal5',
+        rig_type: 'mixamo',
+        export_mode: 'baked_single',
+        material_mode: 'multi_material',
+        root_motion: true,
+      });
+    } else if (profile === 'unity') {
+      updateSection('export', {
+        export_profile: 'unity',
+        rig_type: 'godot_humanoid',
+        export_mode: 'baked_single',
+        material_mode: 'orm_atlas',
+      });
+    } else {
+      updateSection('export', {
+        export_profile: 'godot4',
+        rig_type: 'godot_humanoid',
+        export_mode: 'baked_single',
+        material_mode: 'orm_atlas',
+        include_blendshapes: true,
+      });
+      updateSection('clothing', { cull_hidden_body: true });
+    }
+  };
+
   const handleExportDownload = async (customFilename?: string) => {
     const cleanStem = (customFilename || spec.name || 'Manas_Character').trim();
     setExporting(true);
     try {
-      const fn = await downloadCharacterExport({ ...spec, name: cleanStem }, cleanStem);
-      if (cleanStem && cleanStem !== spec.name) {
-        setSpec((prev) => ({ ...prev, name: cleanStem }));
-      }
+      const readySpec = await ensurePendingDraftsBaked({ ...spec, name: cleanStem });
+      const fn = await downloadCharacterExport(readySpec, cleanStem);
+      setSpec(readySpec);
       setExportModalOpen(false);
       flashToast(`Exported ${fn}`);
     } catch (e: any) {
       setError(e.message);
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleExportBlender = async (customFilename?: string) => {
+    const cleanStem = (customFilename || spec.name || 'Manas_Character').trim();
+    setExporting(true);
+    try {
+      const readySpec = await ensurePendingDraftsBaked({ ...spec, name: cleanStem });
+      const { filename, format } = await downloadBlenderExport(readySpec, cleanStem, true);
+      setSpec(readySpec);
+      setExportModalOpen(false);
+      flashToast(
+        format === 'blend'
+          ? `Exported native Blender file ${filename}!`
+          : `Exported ${filename} (includes modular .glb + Blender 4.x Add-on + import script)!`
+      );
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportModularClothing = async (
+    slot: 'top' | 'bottom' | 'drape' | 'footwear' | 'headwear',
+    customFilename?: string
+  ) => {
+    setExporting(true);
+    try {
+      const readySpec = await ensurePendingDraftsBaked(spec);
+      const fn = await downloadModularClothingGlb(readySpec, slot, customFilename);
+      flashToast(`Exported standalone rigged ${slot}: ${fn}!`);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleDownloadCapsulesJson = async (customFilename?: string) => {
+    const cleanStem = (customFilename || spec.name || 'Manas_Character').trim();
+    try {
+      const data = await fetchCollisionCapsules(spec);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${cleanStem}_Ragdoll_Capsules.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      flashToast(`Downloaded ${data.count} Godot 4 Collision Capsules (.json)!`);
+    } catch (e: any) {
+      setError(e.message);
     }
   };
 
@@ -1564,8 +1891,9 @@ export function App() {
       setExporting(true);
       try {
         const chosenName = picked.baseName || cleanStem;
-        const res = await exportToDisk({ ...spec, name: chosenName }, picked.dir, chosenName);
-        setSpec((prev) => ({ ...prev, name: chosenName }));
+        const readySpec = await ensurePendingDraftsBaked({ ...spec, name: chosenName });
+        const res = await exportToDisk(readySpec, picked.dir, chosenName);
+        setSpec(readySpec);
         setExportModalOpen(false);
         flashToast(`Saved ${chosenName}.glb (${res.files.length} file(s)) to ${picked.dir}`);
       } catch (e: any) {
@@ -1580,8 +1908,9 @@ export function App() {
       if (!dir) return;
       setExporting(true);
       try {
-        const res = await exportToDisk({ ...spec, name: cleanStem }, dir, cleanStem);
-        setSpec((prev) => ({ ...prev, name: cleanStem }));
+        const readySpec = await ensurePendingDraftsBaked({ ...spec, name: cleanStem });
+        const res = await exportToDisk(readySpec, dir, cleanStem);
+        setSpec(readySpec);
         setExportModalOpen(false);
         flashToast(`Saved ${cleanStem}.glb (${res.files.length} file(s)) to ${dir}`);
       } catch (e: any) {
@@ -1592,6 +1921,68 @@ export function App() {
       return;
     }
     return handleExportDownload(cleanStem);
+  };
+
+  // --- .manas Character Project Library Handlers ---
+  const handleSaveCharacterToLibrary = async (name: string, tags: string[]) => {
+    const thumb = captureSnapshotRef.current?.() ?? null;
+    const item: SavedCharacterProject = {
+      id: `char_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${Date.now()}`,
+      name,
+      tags,
+      thumbnail_b64: thumb,
+      updated_at: new Date().toISOString(),
+      spec: JSON.parse(JSON.stringify({ ...spec, name })),
+      cloth_slots: JSON.parse(JSON.stringify(clothSlotProjects)),
+      hair_loom: JSON.parse(JSON.stringify(hairLoomProject)),
+    };
+    const next = await saveCharacterProject(item);
+    setSavedCharacters(next);
+    flashToast(`Saved "${name}" to Character Library!`);
+  };
+
+  const handleLoadCharacterFromLibrary = (proj: SavedCharacterProject) => {
+    pushHistorySnapshot(true);
+    setSpec(JSON.parse(JSON.stringify(proj.spec)));
+    if (proj.cloth_slots) {
+      setClothSlotProjects((prev) => ({ ...prev, ...(proj.cloth_slots as any) }));
+    }
+    if (proj.hair_loom) {
+      setHairLoomProject(proj.hair_loom as HairLoomProject);
+    }
+    flashToast(`Loaded character "${proj.name}"!`);
+  };
+
+  const handleDuplicateCharacterFromLibrary = async (proj: SavedCharacterProject) => {
+    const copyName = `${proj.name}_Var`;
+    const copy: SavedCharacterProject = {
+      ...JSON.parse(JSON.stringify(proj)),
+      id: `char_${Date.now()}`,
+      name: copyName,
+      updated_at: new Date().toISOString(),
+    };
+    copy.spec.name = copyName;
+    const next = await saveCharacterProject(copy);
+    setSavedCharacters(next);
+    flashToast(`Duplicated "${copyName}"!`);
+  };
+
+  const handleDeleteCharacterFromLibrary = async (id: string) => {
+    const next = await deleteCharacterProject(id);
+    setSavedCharacters(next);
+    flashToast('Deleted character from library');
+  };
+
+  // --- Bug #2 Fix: Route Hips X/Y/Z sliders through Foot-Pinned Squat IK! ---
+  const handleHipsSliderWithSquatIK = (patch: Partial<BonePose>) => {
+    setPoseMode(true);
+    setPlaying(false);
+    if (pinFeetRootIK && hipsSquatSolveRef.current) {
+      const solved = hipsSquatSolveRef.current(patch);
+      handleBatchBonePoseChange(solved);
+    } else {
+      handleUpdateSingleBonePose('Hips', patch);
+    }
   };
 
   const handleUpdateClothPiece3D = useCallback(
@@ -1633,51 +2024,76 @@ export function App() {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#09090b] text-zinc-100">
-      {/* Spacious Black & White Studio Top Header Bar */}
-      <header className="flex h-12 shrink-0 items-center justify-between border-b border-white/[0.09] bg-[#0e0e11] px-3.5 text-[11px]">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
+      {/* Blender-Native Spacious Black & White Studio Top Header Bar */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-white/[0.09] bg-[#0e0e11] px-3 text-[11px]">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             <div className="flex h-7 w-7 items-center justify-center rounded-xl border border-white/20 bg-white font-black tracking-tighter text-black shadow-sm">
               M
             </div>
             <span className="text-[13px] font-semibold tracking-tight text-white">Manas</span>
             <span className="rounded-full border border-white/[0.14] bg-white/[0.06] px-2 py-0.5 font-mono text-[9.5px] font-semibold text-zinc-300">
-              v6.0
+              v7.0
             </span>
           </div>
 
+          {/* Blender Workspace Tabs: Layout | Sculpt | Cloth | Groom | Animate */}
           <div className="flex rounded-xl border border-white/[0.10] bg-[#09090b] p-0.5">
             <button
-              onClick={() => handleSwitchWorkspace('design')}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-medium transition ${
-                workspaceMode === 'design' ? 'bg-white font-semibold text-black shadow-sm' : 'text-zinc-400 hover:text-white'
+              onClick={() => {
+                handleSwitchWorkspace('design');
+                setActiveTab('presets');
+              }}
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                workspaceMode === 'design' && activeTab === 'presets'
+                  ? 'bg-white font-semibold text-black shadow-sm'
+                  : 'text-zinc-400 hover:text-white'
               }`}
             >
-              <Palette className="h-3.5 w-3.5" /> Character
+              <Palette className="h-3.5 w-3.5" /> Layout
+            </button>
+            <button
+              onClick={() => {
+                handleSwitchWorkspace('design');
+                setActiveTab('body');
+              }}
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                workspaceMode === 'design' && activeTab !== 'presets'
+                  ? 'bg-white font-semibold text-black shadow-sm'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <User className="h-3.5 w-3.5" /> Sculpt
             </button>
             <button
               onClick={() => handleSwitchWorkspace('wardrobe')}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-medium transition ${
-                workspaceMode === 'wardrobe' ? 'bg-white font-semibold text-black shadow-sm' : 'text-zinc-400 hover:text-white'
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                workspaceMode === 'wardrobe'
+                  ? 'bg-white font-semibold text-black shadow-sm'
+                  : 'text-zinc-400 hover:text-white'
               }`}
             >
-              <Shirt className="h-3.5 w-3.5" /> Wardrobe Studio
+              <Shirt className="h-3.5 w-3.5" /> Cloth
             </button>
             <button
               onClick={() => handleSwitchWorkspace('hair')}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-medium transition ${
-                workspaceMode === 'hair' ? 'bg-white font-semibold text-black shadow-sm' : 'text-zinc-400 hover:text-white'
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                workspaceMode === 'hair'
+                  ? 'bg-white font-semibold text-black shadow-sm'
+                  : 'text-zinc-400 hover:text-white'
               }`}
             >
-              <Scissors className="h-3.5 w-3.5" /> Hair Studio
+              <Scissors className="h-3.5 w-3.5" /> Groom
             </button>
             <button
               onClick={() => handleSwitchWorkspace('animation')}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-[11px] font-medium transition ${
-                workspaceMode === 'animation' ? 'bg-white font-semibold text-black shadow-sm' : 'text-zinc-400 hover:text-white'
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                workspaceMode === 'animation'
+                  ? 'bg-white font-semibold text-black shadow-sm'
+                  : 'text-zinc-400 hover:text-white'
               }`}
             >
-              <Clapperboard className="h-3.5 w-3.5" /> Animation
+              <Clapperboard className="h-3.5 w-3.5" /> Animate
             </button>
           </div>
 
@@ -1685,11 +2101,45 @@ export function App() {
             type="text"
             value={spec.name}
             onChange={(e) => setSpec((prev) => ({ ...prev, name: e.target.value }))}
-            className="w-32 rounded-xl border border-white/[0.10] bg-[#09090b] px-2.5 py-1 text-[11px] font-medium text-white outline-none transition focus:border-white/50"
+            className="hidden w-28 rounded-xl border border-white/[0.10] bg-[#09090b] px-2.5 py-1 text-[11px] font-medium text-white outline-none transition focus:border-white/50 xl:block"
             title="Character Export Name"
           />
 
           <div className="flex items-center gap-1">
+            <button
+              onClick={() => setOutlinerOpen((v) => !v)}
+              title="Toggle Blender Scene Outliner & Game Budget Meter (H / Alt+H unhide all)"
+              data-testid="outliner-toggle-btn"
+              className={`flex items-center gap-1 rounded-xl border px-2 py-1.5 text-[10px] font-medium transition ${
+                outlinerOpen
+                  ? 'border-white bg-white font-semibold text-black'
+                  : 'border-white/[0.10] bg-white/[0.04] text-zinc-300 hover:bg-white/[0.1] hover:text-white'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span className="hidden 2xl:inline">Outliner</span>
+            </button>
+            <button
+              onClick={() => {
+                setBlenderNavMode((v) => {
+                  flashToast(!v ? 'Blender Keymap (MMB Orbit · Shift+MMB Pan)' : 'Trackpad Mode (LMB Orbit)');
+                  return !v;
+                });
+              }}
+              title={
+                blenderNavMode
+                  ? 'Blender Mouse Keymap ON (MMB Orbit, Shift+MMB Pan). Click for Trackpad Mode.'
+                  : 'Trackpad Mode ON (LMB Orbit). Click for Blender Mouse Keymap.'
+              }
+              className={`flex items-center gap-1 rounded-xl border px-2 py-1.5 text-[10px] font-medium transition ${
+                blenderNavMode
+                  ? 'border-white/30 bg-white/[0.08] text-white'
+                  : 'border-white/[0.10] bg-white/[0.04] text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Mouse className="h-3.5 w-3.5" />
+              <span className="hidden 2xl:inline">{blenderNavMode ? 'Blender' : 'Trackpad'}</span>
+            </button>
             <button
               onClick={handleUndo}
               disabled={historyCounts.undo === 0}
@@ -1714,6 +2164,17 @@ export function App() {
               <input type="file" accept=".json" onChange={handleLoadProjectJson} className="hidden" />
             </label>
             <button
+              onClick={() => setSidebarVisible((v) => !v)}
+              title="Toggle Properties Panel (N)"
+              className={`rounded-xl border p-1.5 transition ${
+                sidebarVisible
+                  ? 'border-white/[0.10] bg-white/[0.04] text-zinc-300 hover:bg-white/[0.1] hover:text-white'
+                  : 'border-white bg-white text-black'
+              }`}
+            >
+              <PanelRight className="h-3.5 w-3.5" />
+            </button>
+            <button
               onClick={() => setShortcutsOpen(true)}
               title="Blender Keyboard Shortcuts (?)"
               className="rounded-xl border border-white/[0.10] bg-white/[0.04] p-1.5 text-zinc-300 transition hover:bg-white hover:text-black"
@@ -1723,37 +2184,165 @@ export function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             onClick={handleFilteredRandomize}
             disabled={randomizing}
-            title="Randomize using your active filters in the Presets tab"
-            className="flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-[11px] font-medium text-white transition hover:border-white/40 hover:bg-white/[0.12]"
+            title="Randomize using your active filters in the Layout tab"
+            className="flex items-center gap-1 rounded-xl border border-white/[0.12] bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-medium text-white transition hover:border-white/40 hover:bg-white/[0.12]"
           >
             <Shuffle className="h-3.5 w-3.5" />
-            Randomize
+            <span className="hidden xl:inline">Randomize</span>
           </button>
 
           <button
             onClick={() => setBatchOpen(true)}
-            className="flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-white/40 hover:bg-white/[0.12] hover:text-white"
+            title="Crowd Batch Generator"
+            className="flex items-center gap-1 rounded-xl border border-white/[0.12] bg-white/[0.05] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 transition hover:border-white/40 hover:bg-white/[0.12] hover:text-white"
           >
-            <Users className="h-3.5 w-3.5" /> Crowd Batch
+            <Users className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Batch</span>
+          </button>
+
+          <button
+            onClick={() => handleExportBlender(spec.name)}
+            disabled={exporting}
+            title={blenderInstalled ? '1-Click Native Blender (.blend) Export' : '1-Click Blender Pack (.zip + Add-on + Un-culled Modular .glb)'}
+            className="flex items-center gap-1 rounded-xl border border-amber-400/35 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+          >
+            <Box className="h-3.5 w-3.5" />
+            <span>Blender</span>
           </button>
 
           <button
             onClick={() => setExportModalOpen(true)}
             disabled={exporting}
-            className="flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-[11px] font-semibold text-black shadow-sm transition hover:bg-zinc-200 disabled:opacity-60"
+            data-testid="top-export-btn"
+            className="flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-[11px] font-semibold text-black shadow-sm transition hover:bg-zinc-200 disabled:opacity-60"
           >
             {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : window.manasDesktop?.isElectron ? <FolderOutput className="h-3.5 w-3.5" /> : <Download className="h-3.5 w-3.5" />}
-            Export .GLB
+            Export
           </button>
         </div>
       </header>
 
       {/* Main Split Workspace */}
       <div ref={splitContainerRef} className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Collapsible Blender Scene Outliner + Game Budget Meter + Collision Capsules */}
+        {outlinerOpen && (
+          <aside className="flex w-52 shrink-0 flex-col border-r border-white/[0.09] bg-[#0e0e11] text-[10.5px]">
+            <div className="flex items-center justify-between border-b border-white/[0.08] px-3 py-2">
+              <span className="font-semibold tracking-tight text-white">Scene Outliner</span>
+              <button
+                type="button"
+                onClick={() => setHiddenParts({})}
+                title="Unhide all meshes (Alt+H)"
+                className="rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[9px] text-zinc-300 hover:bg-white/[0.14] hover:text-white"
+              >
+                Alt+H
+              </button>
+            </div>
+            <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
+              {(
+                [
+                  'Body',
+                  'Modesty',
+                  'Top',
+                  'Bottom',
+                  'Drape',
+                  'Shoes',
+                  'Headgear',
+                  'Hair',
+                  'Beard',
+                  'Eyebrows',
+                  'Armature',
+                ] as const
+              ).map((part) => {
+                const isHidden = Boolean(hiddenParts[part]);
+                return (
+                  <button
+                    key={part}
+                    type="button"
+                    onClick={() =>
+                      setHiddenParts((prev) => ({ ...prev, [part]: !prev[part] }))
+                    }
+                    className={`flex w-full items-center justify-between rounded-lg px-2 py-1 text-left transition ${
+                      isHidden
+                        ? 'bg-transparent text-zinc-500 line-through hover:bg-white/[0.04]'
+                        : 'bg-white/[0.03] text-zinc-200 hover:bg-white/[0.08] hover:text-white'
+                    }`}
+                  >
+                    <span>{part}</span>
+                    {isHidden ? (
+                      <EyeOff className="h-3 w-3 text-zinc-500" />
+                    ) : (
+                      <Eye className="h-3 w-3 text-zinc-300" />
+                    )}
+                  </button>
+                );
+              })}
+
+              {/* Collision / Ragdoll Capsules Toggle */}
+              <div className="mt-2 border-t border-white/[0.08] pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCapsules((v) => !v)}
+                  className={`flex w-full items-center justify-between rounded-lg border px-2 py-1.5 text-[10px] font-semibold transition ${
+                    showCapsules
+                      ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200'
+                      : 'border-white/[0.08] bg-[#09090b] text-zinc-300 hover:border-white/25'
+                  }`}
+                >
+                  <span className="flex items-center gap-1">
+                    <ShieldCheck className="h-3 w-3" /> Capsules
+                  </span>
+                  <span>{showCapsules ? 'ON' : 'OFF'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Live Game-Dev Performance Budget Meter */}
+            {stats && (
+              <div className="space-y-1.5 border-t border-white/[0.08] bg-[#0b0b0d] p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[9.5px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Game Budget
+                  </span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.2 text-[8.5px] font-bold ${
+                      stats.triangles <= 15000
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : stats.triangles <= 32000
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'bg-rose-500/20 text-rose-300'
+                    }`}
+                  >
+                    {stats.triangles <= 15000 ? 'INDIE OPTIMAL' : stats.triangles <= 32000 ? 'MID-POLY' : 'HEAVY'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1 text-[9.5px]">
+                  <div className="rounded-lg bg-white/[0.03] px-2 py-1">
+                    <div className="text-zinc-500">Tris</div>
+                    <div className="font-mono font-semibold text-white">{stats.triangles.toLocaleString()}</div>
+                  </div>
+                  <div className="rounded-lg bg-white/[0.03] px-2 py-1">
+                    <div className="text-zinc-500">Bones</div>
+                    <div className="font-mono font-semibold text-white">{stats.bones}</div>
+                  </div>
+                  <div className="rounded-lg bg-white/[0.03] px-2 py-1">
+                    <div className="text-zinc-500">Draw Calls</div>
+                    <div className="font-mono font-semibold text-white">{stats.draw_calls}</div>
+                  </div>
+                  <div className="rounded-lg bg-white/[0.03] px-2 py-1">
+                    <div className="text-zinc-500">Height</div>
+                    <div className="font-mono font-semibold text-white">{stats.height_m.toFixed(2)}m</div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </aside>
+        )}
+
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <Viewport3D
             glbBuffer={glbBuffer}
@@ -1765,7 +2354,10 @@ export function App() {
             poseMode={poseMode}
             onPoseModeChange={(v) => {
               setPoseMode(v);
-              if (v) setPlaying(false);
+              if (v) {
+                setPlaying(false);
+                setStressTestActive(false);
+              }
             }}
             selectedBone={selectedBone}
             onSelectBone={setSelectedBone}
@@ -1856,6 +2448,19 @@ export function App() {
             decalPlaceMode={decalPlaceMode && activeTab === 'body'}
             activeDecalId={activeDecalId}
             onPlaceBodyDecalUV={handlePlaceBodyDecalUV}
+            blenderNavMode={blenderNavMode}
+            orthoMode={orthoMode}
+            onToggleOrtho={() => setOrthoMode((v) => !v)}
+            frameSelectedRef={frameSelectedRef}
+            hiddenParts={hiddenParts}
+            hipsSquatSolveRef={hipsSquatSolveRef}
+            previewProp={previewProp}
+            previewPropSocket={previewPropSocket}
+            customPropUrl={customPropUrl}
+            showCapsules={showCapsules}
+            capsulesData={capsulesData}
+            stressTestActive={stressTestActive}
+            capturePortraitRef={capturePortraitRef}
           />
 
           {workspaceMode !== 'animation' ? (
@@ -1975,7 +2580,8 @@ export function App() {
           </div>
         )}
 
-        {/* Right Side Inspector (Spacious Black & White Cards) */}
+        {/* Right Side Inspector (Spacious Black & White Cards — Toggleable via Blender 'N' Shortcut) */}
+        {sidebarVisible && (
         <aside
           style={
             workspaceMode === 'wardrobe' && wardrobeSubMode === 'designer'
@@ -2013,6 +2619,18 @@ export function App() {
               <div className="flex-1 overflow-y-auto p-3.5">
                 {activeTab === 'presets' && (
                   <div className="space-y-3.5">
+                    <CharacterLibraryPanel
+                      characters={savedCharacters}
+                      currentName={spec.name}
+                      onSaveCurrent={handleSaveCharacterToLibrary}
+                      onLoadProject={handleLoadCharacterFromLibrary}
+                      onDuplicateProject={handleDuplicateCharacterFromLibrary}
+                      onDeleteProject={handleDeleteCharacterFromLibrary}
+                    />
+                    <PortraitRendererPanel
+                      characterName={spec.name}
+                      onCapturePortrait={(expr) => capturePortraitRef.current?.(expr) ?? null}
+                    />
                     <SmartRandomizerPanel
                       filters={randFilters}
                       savedWardrobe={savedWardrobe}
@@ -2093,6 +2711,8 @@ export function App() {
                       <SliderRow label="Undertone (Cool ↔ Warm)" value={spec.skin.undertone} min={-1} max={1} step={0.05} onChange={(v) => updateSection('skin', { undertone: v })} />
                       <SliderRow label="Skin Roughness" value={spec.skin.roughness} min={0.25} max={0.95} step={0.02} onChange={(v) => updateSection('skin', { roughness: v })} />
                       <SliderRow label="Face Aging" value={spec.skin.face_aging} min={0} max={1} step={0.05} onChange={(v) => updateSection('skin', { face_aging: v })} />
+                      <SliderRow label="Skin Weathering / Sun Tan" value={spec.skin.skin_weathering ?? 0} min={0} max={1} step={0.02} onChange={(v) => updateSection('skin', { skin_weathering: v })} />
+                      <SliderRow label="Sweat Sheen (Summer Gloss)" value={spec.skin.sweat_sheen ?? 0} min={0} max={1} step={0.02} onChange={(v) => updateSection('skin', { sweat_sheen: v })} />
                       <ColorRow label="Eye Iris Color" value={spec.skin.eye_color} swatches={['#2a1a10', '#3d2817', '#5a3a1e', '#4c5b3e', '#2d4459']} onChange={(v) => updateSection('skin', { eye_color: v })} />
                       <SimpleTextureSlot
                         title="Custom Full-Body Skin Texture"
@@ -2760,6 +3380,9 @@ export function App() {
                   <ClothDesignerPanel
                     project={clothPatternProject}
                     onChangeProject={handleChangeClothPatternProject}
+                    activeSlot={activeClothSlot}
+                    onSwitchSlot={handleSwitchClothSlot}
+                    slotPieceCounts={slotPieceCounts}
                     selectedPieceId={selectedClothPieceId}
                     onSelectPiece={setSelectedClothPieceId}
                     simRunning={clothSimRunning}
@@ -2868,7 +3491,10 @@ export function App() {
                 poseMode={poseMode}
                 onPoseModeChange={(v) => {
                   setPoseMode(v);
-                  if (v) setPlaying(false);
+                  if (v) {
+                    setPlaying(false);
+                    setStressTestActive(false);
+                  }
                 }}
                 selectedBone={selectedBone}
                 onSelectBone={setSelectedBone}
@@ -2878,9 +3504,11 @@ export function App() {
                 onGizmoModeChange={setGizmoMode}
                 bonePoses={bonePoses}
                 onUpdateBonePose={handleUpdateSingleBonePose}
+                onHipsSliderChange={handleHipsSliderWithSquatIK}
                 onBatchBonePoseChange={handleBatchBonePoseChange}
                 onReplaceAllPoses={(poses) => {
                   pushHistorySnapshot(true);
+                  setStressTestActive(false);
                   setBonePoses(poses);
                   if (autoKey) handleInsertKeyframe(scrubTime ?? currentTime, poses);
                 }}
@@ -2913,6 +3541,14 @@ export function App() {
                 onLoadSavedClipOntoCharacter={handleLoadSavedClipOntoCharacter}
                 onDeleteSavedClip={handleDeleteSavedClip}
                 onImportClipJson={handleImportClipJson}
+                onUpdateActiveCustomClip={(updated) => {
+                  pushHistorySnapshot(true);
+                  updateSection('export', {
+                    custom_animations: spec.export.custom_animations.map((c) =>
+                      c.name === updated.name ? updated : c
+                    ),
+                  });
+                }}
                 onDownloadSharedAnimLibGlb={async () => {
                   try {
                     const fn = await downloadSharedAnimationLibraryGlb(spec);
@@ -2923,16 +3559,35 @@ export function App() {
                 }}
                 pinFeetRootIK={pinFeetRootIK}
                 onTogglePinFeetRootIK={() => setPinFeetRootIK((v) => !v)}
+                previewProp={previewProp}
+                onPreviewPropChange={setPreviewProp}
+                previewPropSocket={previewPropSocket}
+                onPreviewPropSocketChange={setPreviewPropSocket}
+                onUploadCustomProp={setCustomPropUrl}
+                stressTestActive={stressTestActive}
+                onToggleStressTest={() => {
+                  setStressTestActive((v) => {
+                    if (!v) {
+                      setPoseMode(false);
+                      setPlaying(false);
+                      flashToast('Calisthenics Stress-Test LIVE (Squat → Arms → Sit → Run)');
+                    }
+                    return !v;
+                  });
+                }}
+                rootMotion={Boolean(spec.export.root_motion)}
+                onRootMotionChange={(v) => updateSection('export', { root_motion: v })}
                 onError={(m) => setError(m)}
                 onToast={(m) => flashToast(m)}
               />
             </div>
           )}
         </aside>
+        )}
       </div>
 
       {toast && (
-        <div className="fixed bottom-12 left-4 z-50 flex items-center gap-2 rounded-2xl border border-white/25 bg-[#141417]/95 px-4 py-2.5 text-xs font-medium text-white shadow-2xl backdrop-blur-xl">
+        <div className="fixed bottom-12 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-2xl border border-white/25 bg-[#141417]/95 px-4 py-2.5 text-xs font-medium text-white shadow-2xl backdrop-blur-xl">
           <CheckCircle2 className="h-4 w-4 text-white" />
           {toast}
         </div>
@@ -2948,9 +3603,15 @@ export function App() {
         open={exportModalOpen}
         spec={spec}
         busy={exporting}
+        blenderInstalled={blenderInstalled}
+        hasUnbakedDrafts={hasUnbakedDrafts}
         onClose={() => setExportModalOpen(false)}
+        onChangeExportProfile={handleChangeExportProfile}
         onDownloadGlb={handleExportDownload}
         onSaveAsElectron={handleExportSaveAsElectron}
+        onExportBlender={handleExportBlender}
+        onExportModularClothing={handleExportModularClothing}
+        onDownloadCapsulesJson={handleDownloadCapsulesJson}
       />
       <BatchFactoryModal open={batchOpen} baseSpec={spec} onClose={() => setBatchOpen(false)} />
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />

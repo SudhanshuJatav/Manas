@@ -652,3 +652,60 @@ export async function importMixamoAnimationFile(
     { inPlace: options.inPlace ?? true }
   );
 }
+
+/**
+ * Seamlessly blend the last 15% of any animation clip back into its exact start pose (frame 0)
+ * so walk/idle/gesture loops have ZERO visible pop at the loop seam in Godot 4 / Blender!
+ */
+export function blendClipSeamlessLoop(clip: CustomAnimationClip, blendFraction = 0.15): CustomAnimationClip {
+  const dur = Math.max(clip.duration, 0.2);
+  const blendStart = dur * (1 - Math.max(0.05, Math.min(0.4, blendFraction)));
+  const q0 = new THREE.Quaternion();
+  const qCur = new THREE.Quaternion();
+  const qOut = new THREE.Quaternion();
+  const eul = new THREE.Euler(0, 0, 0, 'XYZ');
+  const D2R = Math.PI / 180;
+
+  const nextTracks: BoneTrack[] = clip.tracks.map((tr) => {
+    if (tr.keyframes.length < 2) return tr;
+    const sorted = [...tr.keyframes].sort((a, b) => a.time - b.time);
+    const first = sorted[0];
+    q0.setFromEuler(new THREE.Euler(first.rx * D2R, first.ry * D2R, first.rz * D2R, 'XYZ'));
+
+    const blended: BoneKeyframe[] = sorted.map((kf) => {
+      if (kf.time < blendStart) return { ...kf };
+      const rawU = (kf.time - blendStart) / Math.max(dur - blendStart, 1e-4);
+      const u = rawU * rawU * (3 - 2 * rawU);
+      qCur.setFromEuler(new THREE.Euler(kf.rx * D2R, kf.ry * D2R, kf.rz * D2R, 'XYZ'));
+      qOut.copy(qCur).slerp(q0, u);
+      eul.setFromQuaternion(qOut, 'XYZ');
+      const lerpOpt = (a?: number | null, b?: number | null) =>
+        a !== undefined && a !== null && b !== undefined && b !== null
+          ? Math.round((a + (b - a) * u) * 1000) / 1000
+          : a;
+      return {
+        ...kf,
+        rx: Math.round(eul.x * RAD2DEG * 10) / 10,
+        ry: Math.round(eul.y * RAD2DEG * 10) / 10,
+        rz: Math.round(eul.z * RAD2DEG * 10) / 10,
+        tx: lerpOpt(kf.tx, first.tx),
+        ty: lerpOpt(kf.ty, first.ty),
+        tz: lerpOpt(kf.tz, first.tz),
+      };
+    });
+
+    const last = blended[blended.length - 1];
+    if (Math.abs(last.time - dur) > 0.01) {
+      blended.push({ ...first, time: Math.round(dur * 1000) / 1000 });
+    } else {
+      blended[blended.length - 1] = { ...first, time: last.time };
+    }
+    return { ...tr, keyframes: blended };
+  });
+
+  return {
+    ...clip,
+    tracks: nextTracks,
+    description: `${clip.description ? clip.description + ' · ' : ''}Seamless loop blended`,
+  };
+}

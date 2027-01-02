@@ -2,9 +2,142 @@ import {
   evalPatternEdge,
   measurePatternEdgeCm,
   type ClothPatternProject,
+  type ClothStamp2D,
   type PatternPiece2D,
   type TopstitchSpec,
 } from './patternMesher';
+
+const _stampImgCache = new Map<string, HTMLImageElement>();
+export function getCachedStampImage(dataUrl: string, onLoad?: () => void): HTMLImageElement | null {
+  if (!dataUrl) return null;
+  let img = _stampImgCache.get(dataUrl);
+  if (!img) {
+    img = new Image();
+    img.crossOrigin = 'anonymous';
+    if (onLoad) img.onload = onLoad;
+    img.src = dataUrl;
+    _stampImgCache.set(dataUrl, img);
+  }
+  return img.complete && img.naturalWidth > 0 ? img : null;
+}
+
+function drawClothStampOnCtx(
+  ctx: CanvasRenderingContext2D,
+  st: ClothStamp2D,
+  toPx: (x: number, y: number) => [number, number],
+  cmToPx: (cm: number) => number
+): void {
+  const [cx, cy] = toPx(st.x, st.y);
+  const pxW = Math.max(12, cmToPx(st.sizeCm));
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate((st.rotationDeg * Math.PI) / 180);
+  ctx.globalAlpha = Math.max(0.05, Math.min(1, st.opacity ?? 0.95));
+
+  if (st.kind === 'image' && st.imageB64) {
+    const img = getCachedStampImage(st.imageB64);
+    if (img) {
+      const aspect = img.naturalHeight / Math.max(1, img.naturalWidth);
+      const pxH = pxW * aspect;
+      ctx.drawImage(img, -pxW * 0.5, -pxH * 0.5, pxW, pxH);
+    }
+  } else if (st.kind === 'text') {
+    const txt = (st.text || 'MANAS').trim();
+    const fontFamily =
+      st.fontStyle === 'serif'
+        ? 'Georgia, serif'
+        : st.fontStyle === 'mono'
+          ? 'ui-monospace, monospace'
+          : st.fontStyle === 'script'
+            ? 'cursive, Georgia, serif'
+            : 'system-ui, -apple-system, sans-serif';
+    const fontWeight = st.fontStyle === 'bold' ? '900' : '700';
+    const fontSize = Math.max(12, pxW * 0.34);
+    ctx.font = `${fontWeight} ${fontSize}px ${fontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = Math.max(1.5, fontSize * 0.08);
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+    ctx.strokeText(txt, 0, 0);
+    ctx.fillStyle = st.color || '#ffffff';
+    ctx.fillText(txt, 0, 0);
+  } else if (st.kind === 'motif') {
+    const r = pxW * 0.48;
+    ctx.strokeStyle = st.color || '#f2c94c';
+    ctx.fillStyle = st.color || '#f2c94c';
+    ctx.lineWidth = Math.max(1.8, r * 0.085);
+    const m = st.motifId || 'mandala';
+    if (m === 'mandala') {
+      for (let k = 0; k < 12; k++) {
+        const a = (k / 12) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.ellipse(Math.cos(a) * r * 0.46, Math.sin(a) * r * 0.46, r * 0.36, r * 0.14, a, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.18, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (m === 'lotus') {
+      for (const ang of [-0.65, -0.32, 0, 0.32, 0.65]) {
+        ctx.save();
+        ctx.rotate(ang);
+        ctx.beginPath();
+        ctx.moveTo(0, r * 0.45);
+        ctx.quadraticCurveTo(-r * 0.32, -r * 0.1, 0, -r * 0.78);
+        ctx.quadraticCurveTo(r * 0.32, -r * 0.1, 0, r * 0.45);
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else if (m === 'om') {
+      ctx.font = `bold ${r * 1.45}px serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('ॐ', 0, 0);
+    } else if (m === 'star') {
+      ctx.beginPath();
+      for (let k = 0; k < 10; k++) {
+        const rad = k % 2 === 0 ? r : r * 0.42;
+        const a = (k / 10) * Math.PI * 2 - Math.PI * 0.5;
+        if (k === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+        else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      }
+      ctx.closePath();
+      ctx.fill();
+    } else if (m === 'bolt') {
+      ctx.beginPath();
+      ctx.moveTo(r * 0.15, -r * 0.9);
+      ctx.lineTo(-r * 0.45, r * 0.05);
+      ctx.lineTo(0, r * 0.05);
+      ctx.lineTo(-r * 0.22, r * 0.9);
+      ctx.lineTo(r * 0.48, -r * 0.08);
+      ctx.lineTo(0.05 * r, -r * 0.08);
+      ctx.closePath();
+      ctx.fill();
+    } else if (m === 'paisley') {
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.85);
+      ctx.bezierCurveTo(r * 0.85, -r * 0.35, r * 0.65, r * 0.85, 0, r * 0.82);
+      ctx.bezierCurveTo(-r * 0.65, r * 0.78, -r * 0.55, -r * 0.1, 0, -r * 0.85);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, r * 0.2, r * 0.24, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      // shield badge
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.85);
+      ctx.lineTo(r * 0.72, -r * 0.52);
+      ctx.lineTo(r * 0.62, r * 0.25);
+      ctx.lineTo(0, r * 0.88);
+      ctx.lineTo(-r * 0.62, r * 0.25);
+      ctx.lineTo(-r * 0.72, -r * 0.52);
+      ctx.closePath();
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
 
 export interface UVBounds2D {
   minX: number;
@@ -583,6 +716,13 @@ export function bakePatternTextures(
         drawTopstitchPolyline(trimCtx, pts, nrms, line.topstitch, cmToPx, undefined, undefined, true);
         drawTopstitchPolyline(hCtx, pts, nrms, line.topstitch, cmToPx, 'rgb(248,248,248)', Math.max(1.6, cmToPx(0.24)), true);
       }
+    }
+
+    // 3c. Composite Click-to-Stamp Image, Text & Motif Decals clipped cleanly inside this panel!
+    const pieceStamps = (project.stamps || []).filter((s) => s.pieceId === piece.id);
+    for (const st of pieceStamps) {
+      drawClothStampOnCtx(albCtx, st, toPx, cmToPx);
+      drawClothStampOnCtx(trimCtx, st, toPx, cmToPx);
     }
 
     hCtx.restore();

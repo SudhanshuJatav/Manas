@@ -19,8 +19,16 @@ from pydantic import BaseModel, Field
 
 from .assets import load_assets
 from .batch import generate_batch_crowd
+from .blender_exporter import detect_blender_executable, export_blender_package
 from .cloth_sewing import FABRIC_PHYSICS, get_uv_pattern_guides
-from .glb_exporter import assemble_character, export_character_package, export_glb_bytes, export_modular_asset_glb
+from .glb_exporter import (
+    assemble_character,
+    compute_ragdoll_capsules,
+    export_character_package,
+    export_glb_bytes,
+    export_modular_asset_glb,
+    export_modular_clothing_glb,
+)
 from .mhclo_loader import (
     load_free_mesh_library,
     load_mhclo_library,
@@ -34,6 +42,7 @@ from .schema import (
     CharacterSpec,
     CustomAnimationClip,
     RandomizeFilters,
+    SavedCharacterProject,
     SavedHairstyleItem,
     SavedWardrobeItem,
 )
@@ -67,6 +76,10 @@ def _resolve_hair_library_dir() -> pathlib.Path:
     return _resolve_library_dir("MANAS_HAIR_DIR", "saved_hairstyles")
 
 
+def _resolve_characters_library_dir() -> pathlib.Path:
+    return _resolve_library_dir("MANAS_CHARACTERS_DIR", "saved_characters")
+
+
 def _safe_slug(name: str) -> str:
     clean = "".join(c if (c.isalnum() or c in "_-") else "_" for c in name.strip())
     return clean or "Manas_Item"
@@ -79,7 +92,7 @@ async def _lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Manas Character Studio Engine", version="6.0.0", lifespan=_lifespan)
+app = FastAPI(title="Manas Character Studio Engine", version="7.0.0", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -95,13 +108,16 @@ app.add_middleware(
 def health():
     assets = load_assets()
     mh_lib = load_mhclo_library()
+    blender_exe = detect_blender_executable()
     return {
         "status": "ok",
         "app": "Manas",
-        "version": "6.0.0",
+        "version": "7.0.0",
         "targets_loaded": len(assets.targets),
         "bones": len(assets.rig_bones),
         "mhclo_assets": len(mh_lib),
+        "blender_installed": bool(blender_exe),
+        "blender_path": blender_exe,
     }
 
 
@@ -530,6 +546,100 @@ def export_modular_asset(req: ModularAssetExportRequest):
             "Access-Control-Expose-Headers": "X-Manas-Stats, Content-Disposition",
         },
     )
+
+
+class BlenderExportRequest(BaseModel):
+    spec: CharacterSpec
+    prefer_native_blend: bool = True
+    custom_filename: Optional[str] = None
+
+
+@app.post("/api/export/blender")
+def export_for_blender(req: BlenderExportRequest):
+    """Export 1-click Blender Pack (.zip + Blender 4.x Add-on & auto-setup script) or native .blend if Blender is installed."""
+    sp = req.spec.model_copy(deep=True)
+    if req.custom_filename:
+        sp.name = req.custom_filename
+    data, fname, media = export_blender_package(sp, prefer_native_blend=req.prefer_native_blend)
+    return Response(
+        content=data,
+        media_type=media,
+        headers={
+            "Content-Disposition": f'attachment; filename="{fname}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )
+
+
+class ModularClothingExportRequest(BaseModel):
+    spec: CharacterSpec
+    slot: str = "top"  # top | bottom | drape | footwear | headwear
+    custom_filename: Optional[str] = None
+
+
+@app.post("/api/export/modular-clothing")
+def export_modular_clothing(req: ModularClothingExportRequest):
+    """Export a standalone rigged clothing piece (.glb) sharing the exact 53-bone Manas skeleton."""
+    try:
+        glb_bytes, stats = export_modular_clothing_glb(req.spec, slot=req.slot)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    raw = (req.custom_filename or f"{req.spec.name}_{req.slot}").strip()
+    if raw.lower().endswith(".glb"):
+        raw = raw[:-4]
+    fname = f"{_safe_slug(raw)}.glb"
+    return Response(
+        content=glb_bytes,
+        media_type="model/gltf-binary",
+        headers={
+            "Content-Disposition": f'attachment; filename="{fname}"',
+            "X-Manas-Stats": json.dumps(stats),
+            "Access-Control-Expose-Headers": "X-Manas-Stats, Content-Disposition",
+        },
+    )
+
+
+@app.post("/api/export/capsules")
+def export_collision_capsules(spec: CharacterSpec):
+    """Return exact bone-relative collision / ragdoll capsules for Godot 4 PhysicalBoneSimulator3D & hitboxes."""
+    assembled = assemble_character(spec, for_preview=True)
+    return compute_ragdoll_capsules(assembled.bones)
+
+
+@app.get("/api/characters")
+def list_saved_characters():
+    """List saved .manas Character Projects from the persistent Character Library."""
+    cdir = _resolve_characters_library_dir()
+    items = []
+    for p in sorted(cdir.glob("*.manas.json"), key=lambda x: x.stat().st_mtime, reverse=True):
+        try:
+            items.append(json.loads(p.read_text(encoding="utf-8")))
+        except Exception:
+            continue
+    return {"items": items}
+
+
+@app.post("/api/characters")
+def save_character_project(proj: SavedCharacterProject):
+    """Save or overwrite a full .manas Character Project (spec, thumbnail, hair draft, cloth slot drafts, tags)."""
+    from datetime import datetime, timezone
+
+    cdir = _resolve_characters_library_dir()
+    slug = _safe_slug(proj.name)
+    proj.updated_at = datetime.now(timezone.utc).isoformat()
+    out = cdir / f"{slug}.manas.json"
+    out.write_text(proj.model_dump_json(indent=2), encoding="utf-8")
+    return {"status": "saved", "name": proj.name, "slug": slug, "updated_at": proj.updated_at}
+
+
+@app.delete("/api/characters/{name}")
+def delete_character_project(name: str):
+    cdir = _resolve_characters_library_dir()
+    slug = _safe_slug(name)
+    target = cdir / f"{slug}.manas.json"
+    if target.exists():
+        target.unlink()
+    return {"status": "deleted", "name": name}
 
 
 @app.post("/api/batch/disk")

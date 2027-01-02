@@ -256,6 +256,25 @@ export const FABRIC_SIM_PRESETS: Record<ClothFabricId, FabricSimPreset> = {
 
 export type PatternTextileMode = 'none' | 'stripes' | 'checks' | 'dots' | 'block_print' | 'zari_border';
 
+export type ClothStampMotifId = 'lotus' | 'mandala' | 'om' | 'star' | 'bolt' | 'paisley' | 'badge';
+
+export interface ClothStamp2D {
+  id: string;
+  pieceId: string;
+  kind: 'text' | 'image' | 'motif';
+  /** Center in 2D pattern canvas coordinates (cm) — renders on 2D panel & bakes 1:1 to UV! */
+  x: number;
+  y: number;
+  sizeCm: number;
+  rotationDeg: number;
+  opacity: number;
+  color: string;
+  text?: string;
+  fontStyle?: 'bold' | 'serif' | 'mono' | 'script';
+  motifId?: ClothStampMotifId;
+  imageB64?: string;
+}
+
 export interface ClothPatternProject {
   id: string;
   name: string;
@@ -273,6 +292,8 @@ export interface ClothPatternProject {
   pieces: PatternPiece2D[];
   seams: SeamLink[];
   buttons?: PatternButton2D[];
+  /** Click-to-stamp custom PNG images, text logos & motifs placed directly on 2D panels! */
+  stamps?: ClothStamp2D[];
   /** Pre-bake UV-unwrapped cloth texture & procedural pattern settings */
   customTextureB64?: string | null;
   textureScale?: number;

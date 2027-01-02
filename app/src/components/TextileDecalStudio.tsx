@@ -167,6 +167,14 @@ export const TextileDecalStudio: React.FC<TextileDecalStudioProps> = ({
           step={0.02}
           onChange={(v) => onChange({ wear: v })}
         />
+        <SliderRow
+          label="Hem Dirt / Road Dust"
+          value={textile.hem_dirt ?? 0}
+          min={0}
+          max={1}
+          step={0.02}
+          onChange={(v) => onChange({ hem_dirt: v })}
+        />
       </div>
 
       {/* Custom Fabric Texture Upload */}

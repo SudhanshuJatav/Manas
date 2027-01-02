@@ -21,7 +21,9 @@ import {
   Sparkles,
   Spline,
   Square,
+  Stamp,
   Trash2,
+  Type,
   Undo2,
   Upload,
   Waves,
@@ -40,6 +42,8 @@ import {
   type ButtonStyleId,
   type ClothFabricId,
   type ClothPatternProject,
+  type ClothStamp2D,
+  type ClothStampMotifId,
   type EdgeTrimSpec,
   type InternalLine2D,
   type PatternButton2D,
@@ -51,7 +55,7 @@ import {
 import { renderUvTemplatePng } from '../utils/patternTextureBaker';
 import { SliderRow } from './Controls';
 
-export type PatternTool = 'edit' | 'draw' | 'cut' | 'pocket' | 'internal' | 'sew' | 'pin' | 'elastic' | 'button' | 'trim';
+export type PatternTool = 'edit' | 'draw' | 'cut' | 'pocket' | 'internal' | 'sew' | 'pin' | 'elastic' | 'button' | 'trim' | 'stamp';
 export type GuideMode = 'both' | 'top' | 'bottom' | 'footwear' | 'headgear' | 'off';
 export type PocketShape = 'square' | 'rounded' | 'pointed';
 export type PocketSide = 'left' | 'right' | 'center' | 'both';
@@ -339,12 +343,25 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
   const [buttonColor, setButtonColor] = useState('#d4a338');
   const [buttonRowStart, setButtonRowStart] = useState<{ x: number; y: number; pieceId: string } | null>(null);
 
+  // Direct Click-to-Stamp Image / Text / Motif Decal Tool state
+  const [stampKind, setStampKind] = useState<'text' | 'image' | 'motif'>('text');
+  const [stampText, setStampText] = useState('CHAI WALA');
+  const [stampFont, setStampFont] = useState<'bold' | 'serif' | 'mono' | 'script'>('bold');
+  const [stampColor, setStampColor] = useState('#ffffff');
+  const [stampMotif, setStampMotif] = useState<ClothStampMotifId>('lotus');
+  const [stampImageB64, setStampImageB64] = useState<string | null>(null);
+  const [stampWidthCm, setStampWidthCm] = useState(14);
+  const [selectedStampId, setSelectedStampId] = useState<string | null>(null);
+
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragRef = useRef<
     | null
     | { kind: 'vertex'; pieceId: string; vertIdx: number; startX: number; startY: number; origPts: PatternPoint2D[] }
     | { kind: 'curve'; pieceId: string; edgeIdx: number }
     | { kind: 'button'; buttonId: string }
+    | { kind: 'stamp_move'; stampId: string; offsetX: number; offsetY: number }
+    | { kind: 'stamp_resize'; stampId: string; cx: number; cy: number; startDist: number; origSize: number }
+    | { kind: 'stamp_rotate'; stampId: string; cx: number; cy: number; startAngle: number; origRot: number }
     | {
         kind: 'piece';
         pieceId: string;
@@ -355,6 +372,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
         origOffsetY: number;
         origInternalLines?: InternalLine2D[];
         origButtons: PatternButton2D[];
+        origStamps: ClothStamp2D[];
       }
     | { kind: 'pan'; startClientX: number; startClientY: number; origVB: typeof viewBox }
   >(null);
@@ -1233,7 +1251,31 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
       return;
     }
 
+    if (tool === 'stamp') {
+      if (e.button !== 0) return;
+      const szCm = Math.max(4, Math.min(48, stampWidthCm));
+      const newStamp: ClothStamp2D = {
+        id: `stamp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        pieceId: piece.id,
+        kind: stampKind,
+        x: pt.x,
+        y: pt.y,
+        sizeCm: szCm,
+        rotationDeg: 0,
+        opacity: 0.96,
+        color: stampColor,
+        text: stampKind === 'text' ? (stampText.trim() || 'MANAS') : undefined,
+        fontStyle: stampKind === 'text' ? stampFont : undefined,
+        motifId: stampKind === 'motif' ? stampMotif : undefined,
+        imageB64: stampKind === 'image' ? (stampImageB64 ?? undefined) : undefined,
+      };
+      onChange({ ...project, stamps: [...(project.stamps || []), newStamp] });
+      setSelectedStampId(newStamp.id);
+      return;
+    }
+
     if (tool === 'edit') {
+      setSelectedStampId(null);
       svgRef.current?.setPointerCapture(e.pointerId);
       dragRef.current = {
         kind: 'piece',
@@ -1247,8 +1289,46 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
           ? piece.internalLines.map((ln) => ({ ...ln, points: ln.points.map((q) => ({ ...q })) }))
           : undefined,
         origButtons: (project.buttons || []).map((b) => ({ ...b })),
+        origStamps: (project.stamps || []).map((s) => ({ ...s })),
       };
     }
+  };
+
+  const handleUploadStampImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const b64 = String(reader.result || '');
+      if (b64) {
+        setStampImageB64(b64);
+        setStampKind('image');
+        setTool('stamp');
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleDeleteStamp = (stampId: string) => {
+    onChange({
+      ...project,
+      stamps: (project.stamps || []).filter((s) => s.id !== stampId),
+    });
+    if (selectedStampId === stampId) setSelectedStampId(null);
+  };
+
+  const handleDuplicateStamp = (stampId: string) => {
+    const src = (project.stamps || []).find((s) => s.id === stampId);
+    if (!src) return;
+    const copy: ClothStamp2D = {
+      ...src,
+      id: `stamp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      x: src.x + 4,
+      y: src.y + 4,
+    };
+    onChange({ ...project, stamps: [...(project.stamps || []), copy] });
+    setSelectedStampId(copy.id);
   };
 
   /** Scale selected piece's width or height cleanly to an exact typed value in cm around its center. */
@@ -1520,6 +1600,51 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
       return;
     }
 
+    if (drag.kind === 'stamp_move') {
+      onChange({
+        ...project,
+        stamps: (project.stamps || []).map((s) =>
+          s.id === drag.stampId
+            ? {
+                ...s,
+                x: Math.round((raw.x - drag.offsetX) * 2) / 2,
+                y: Math.round((raw.y - drag.offsetY) * 2) / 2,
+              }
+            : s
+        ),
+      });
+      return;
+    }
+
+    if (drag.kind === 'stamp_resize') {
+      const dist = Math.max(1.5, Math.hypot(raw.x - drag.cx, raw.y - drag.cy));
+      const ratio = Math.max(0.25, Math.min(4.0, dist / Math.max(1.5, drag.startDist)));
+      onChange({
+        ...project,
+        stamps: (project.stamps || []).map((s) =>
+          s.id === drag.stampId
+            ? {
+                ...s,
+                sizeCm: Math.max(3, Math.min(60, Math.round(drag.origSize * ratio * 2) / 2)),
+              }
+            : s
+        ),
+      });
+      return;
+    }
+
+    if (drag.kind === 'stamp_rotate') {
+      const curAngle = (Math.atan2(raw.y - drag.cy, raw.x - drag.cx) * 180) / Math.PI;
+      const nextRot = Math.round(drag.origRot + (curAngle - drag.startAngle));
+      onChange({
+        ...project,
+        stamps: (project.stamps || []).map((s) =>
+          s.id === drag.stampId ? { ...s, rotationDeg: nextRot } : s
+        ),
+      });
+      return;
+    }
+
     if (drag.kind === 'piece') {
       const dx = raw.x - drag.startX;
       const dy = raw.y - drag.startY;
@@ -1558,6 +1683,11 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
           b.pieceId === drag.pieceId
             ? { ...b, x: Math.round((b.x + dx) * 2) / 2, y: Math.round((b.y + dy) * 2) / 2 }
             : b
+        ),
+        stamps: drag.origStamps.map((s) =>
+          s.pieceId === drag.pieceId
+            ? { ...s, x: Math.round((s.x + dx) * 2) / 2, y: Math.round((s.y + dy) * 2) / 2 }
+            : s
         ),
       });
     }
@@ -1640,10 +1770,443 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
         )
       : 0;
 
+  const selectedStamp = useMemo(
+    () => (project.stamps || []).find((s) => s.id === selectedStampId) || null,
+    [project.stamps, selectedStampId]
+  );
+
+  // Blender-like X / Delete & Shift+D keyboard shortcuts for selected stamps & pieces inside 2D editor
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((e.key === 'Delete' || e.key === 'Backspace' || e.key.toLowerCase() === 'x') && selectedStampId) {
+        e.preventDefault();
+        handleDeleteStamp(selectedStampId);
+      } else if (e.shiftKey && e.key.toLowerCase() === 'd' && selectedStampId) {
+        e.preventDefault();
+        handleDuplicateStamp(selectedStampId);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedStampId, project]);
+
   return (
     <div className="flex h-full flex-col bg-[#09090b] text-zinc-100">
-      {/* Interactive Full-Bleed 2D CAD Canvas with Floating Apple Glass Controls */}
-      <div className="relative min-h-[260px] flex-1 overflow-hidden bg-[#0a0a0d]">
+      {/* Docked Non-Overlapping Contextual Top Strip (Zero overlap with 2D pattern canvas!) */}
+      <div className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-white/[0.08] bg-[#111114]/95 px-3 py-1.5 text-[10px]">
+        {tool === 'draw' && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              value={drawZone}
+              onChange={(e) => setDrawZone(e.target.value as ArrangementZone)}
+              aria-label="Target body region for new piece"
+              className="rounded-lg border border-white/[0.1] bg-[#09090b] px-2 py-1 text-[10px] font-medium text-white outline-none"
+            >
+              {QUICK_ZONES.map((z) => (
+                <option key={z.value} value={z.value} className="bg-[#141417]">
+                  Zone: {z.label}
+                </option>
+              ))}
+            </select>
+            {onTogglePickBodyZone3D && (
+              <button
+                type="button"
+                onClick={onTogglePickBodyZone3D}
+                title="Click any part of the 3D avatar to auto-target that body region"
+                className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold transition ${
+                  pickBodyZone3D
+                    ? 'bg-white text-black'
+                    : 'border border-white/[0.1] bg-white/[0.06] text-zinc-200 hover:bg-white/[0.14]'
+                }`}
+              >
+                <Crosshair className="h-3 w-3" /> {pickBodyZone3D ? 'Click 3D Avatar…' : 'Pick 3D Zone'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setMirrorDraw((v) => !v)}
+              title="Draw half a symmetric garment across the Mirror Axis"
+              className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-semibold transition ${
+                mirrorDraw
+                  ? 'bg-emerald-400 text-black'
+                  : 'border border-white/[0.1] bg-white/[0.06] text-zinc-200 hover:bg-white/[0.14]'
+              }`}
+            >
+              <FlipHorizontal2 className="h-3 w-3" /> Mirror {mirrorDraw ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrawFillPreview((v) => !v)}
+              className={`rounded-lg px-2 py-1 text-[10px] font-medium ${
+                drawFillPreview ? 'bg-white text-black font-semibold' : 'bg-white/[0.06] text-zinc-300'
+              }`}
+            >
+              Fill {drawFillPreview ? 'ON' : 'OFF'}
+            </button>
+            <span className="text-zinc-400">
+              {draftPoints.length > 0
+                ? `${draftPoints.length} pts${drawPaused ? ' · Pen Up' : ''}`
+                : 'LMB plot · RMB lift pen'}
+            </span>
+            {draftPoints.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setDraftPoints((prev) => prev.slice(0, -1))}
+                className="rounded-lg bg-white/[0.08] px-2 py-1 text-zinc-200 hover:bg-white/[0.15]"
+              >
+                Undo Pt
+              </button>
+            )}
+            {draftPoints.length >= (mirrorDraw ? 2 : 3) && (
+              <button
+                type="button"
+                onClick={finishDraftPolygon}
+                className="rounded-lg bg-[#30d158] px-2.5 py-1 font-semibold text-black hover:bg-[#49dc6e]"
+              >
+                Fill &amp; Create
+              </button>
+            )}
+            {draftPoints.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftPoints([]);
+                  setDrawPaused(false);
+                  setSnapGuides({ x: null, y: null });
+                }}
+                className="rounded-lg bg-white/[0.08] px-2 py-1 text-[#ff6961] hover:bg-white/[0.14]"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
+
+        {tool === 'edit' && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {selectedPiece ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleCopyAsBackPanel}
+                  title="Duplicate & mirror this panel as Back Panel"
+                  className="flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 font-semibold text-black transition hover:bg-zinc-200"
+                >
+                  <Copy className="h-3 w-3" /> Copy as Back
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectTool('draw')}
+                  className="flex items-center gap-1 rounded-lg bg-white/[0.07] px-2 py-1 font-medium text-white transition hover:bg-white/[0.14]"
+                >
+                  <Plus className="h-3 w-3" /> New Panel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectTool('cut')}
+                  className="flex items-center gap-1 rounded-lg bg-white/[0.07] px-2 py-1 font-medium text-rose-200 transition hover:bg-rose-500/20 hover:text-white"
+                >
+                  <Scissors className="h-3 w-3" /> Cut
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPocketHostId(selectedPiece.hostPieceId || selectedPiece.id);
+                    selectTool('pocket');
+                  }}
+                  className="rounded-lg bg-white/[0.07] px-2 py-1 font-medium text-zinc-200 transition hover:bg-white/[0.14] hover:text-white"
+                >
+                  + Pocket
+                </button>
+                <button
+                  type="button"
+                  onClick={handleMirrorPiece}
+                  title="Mirror Copy"
+                  className="rounded-lg bg-white/[0.07] p-1 text-zinc-200 transition hover:bg-white/[0.14] hover:text-white"
+                >
+                  <FlipHorizontal2 className="h-3 w-3" />
+                </button>
+                {selectedVert && selectedVert.pieceId === selectedPiece.id && selectedPiece.points.length > 3 && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteSelectedVertex}
+                    className="rounded-lg bg-[#ff375f]/20 px-2 py-1 font-medium text-[#ff6961] hover:bg-[#ff375f]/35"
+                  >
+                    Del Pt
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleDeletePiece(selectedPiece.id)}
+                  title="Delete selected panel"
+                  className="rounded-lg bg-white/[0.07] p-1 text-[#ff6961] transition hover:bg-[#ff375f]/20"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </>
+            ) : (
+              <span className="text-zinc-400">Drag corners or edge midpoints to curve · Use Draw or Templates to create panels</span>
+            )}
+            {selectedStamp && (
+              <div className="ml-auto flex items-center gap-1 rounded-lg border border-white/[0.12] bg-white/[0.05] px-2 py-0.5">
+                <span className="text-zinc-300">Stamp: {selectedStamp.text || selectedStamp.motifId || 'Image'}</span>
+                <button
+                  type="button"
+                  onClick={() => handleDuplicateStamp(selectedStamp.id)}
+                  title="Duplicate Stamp (Shift+D)"
+                  className="rounded bg-white/[0.1] px-1.5 py-0.5 text-zinc-200 hover:bg-white/[0.2]"
+                >
+                  Dup
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteStamp(selectedStamp.id)}
+                  title="Delete Stamp (X)"
+                  className="rounded bg-rose-500/20 px-1.5 py-0.5 text-rose-300 hover:bg-rose-500/35"
+                >
+                  Del
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tool === 'stamp' && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex rounded-lg border border-white/[0.1] bg-[#09090b] p-0.5">
+              {(
+                [
+                  ['text', 'Text', <Type key="t" className="h-3 w-3" />],
+                  ['image', 'PNG', <ImageIcon key="i" className="h-3 w-3" />],
+                  ['motif', 'Motif', <Sparkles key="m" className="h-3 w-3" />],
+                ] as const
+              ).map(([k, lbl, ic]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setStampKind(k)}
+                  className={`flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition ${
+                    stampKind === k ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {ic} {lbl}
+                </button>
+              ))}
+            </div>
+
+            {stampKind === 'text' && (
+              <>
+                <input
+                  type="text"
+                  value={stampText}
+                  onChange={(e) => setStampText(e.target.value)}
+                  placeholder="Stamp text (e.g. CHAI WALA)"
+                  aria-label="Stamp text"
+                  className="w-32 rounded-lg border border-white/[0.12] bg-[#09090b] px-2 py-1 text-[10.5px] font-semibold text-white outline-none focus:border-white/40"
+                />
+                <select
+                  value={stampFont}
+                  onChange={(e) => setStampFont(e.target.value as any)}
+                  className="rounded-lg border border-white/[0.1] bg-[#09090b] px-1.5 py-1 text-[10px] text-white outline-none"
+                >
+                  <option value="bold">Bold Sans</option>
+                  <option value="serif">Classic Serif</option>
+                  <option value="mono">Mono</option>
+                  <option value="script">Italic Script</option>
+                </select>
+              </>
+            )}
+
+            {stampKind === 'image' && (
+              <label className="flex cursor-pointer items-center gap-1 rounded-lg border border-white/[0.15] bg-white/[0.08] px-2.5 py-1 font-semibold text-white hover:bg-white/[0.16]">
+                <Upload className="h-3 w-3" />
+                <span>{stampImageB64 ? 'Change PNG' : 'Upload PNG'}</span>
+                <input type="file" accept="image/*" onChange={handleUploadStampImage} className="hidden" />
+              </label>
+            )}
+
+            {stampKind === 'motif' && (
+              <select
+                value={stampMotif}
+                onChange={(e) => setStampMotif(e.target.value as ClothStampMotifId)}
+                className="rounded-lg border border-white/[0.1] bg-[#09090b] px-2 py-1 text-[10px] font-medium text-white outline-none"
+              >
+                <option value="lotus">Lotus Emblem</option>
+                <option value="mandala">Mandala Crest</option>
+                <option value="om">Om Symbol</option>
+                <option value="paisley">Paisley Motif</option>
+                <option value="star">Star Crest</option>
+                <option value="bolt">Lightning Bolt</option>
+                <option value="badge">Shield Badge</option>
+              </select>
+            )}
+
+            {stampKind !== 'image' && (
+              <input
+                type="color"
+                value={stampColor}
+                onChange={(e) => setStampColor(e.target.value)}
+                title="Stamp ink color"
+                className="h-6 w-6 cursor-pointer rounded border border-white/20 bg-transparent p-0"
+              />
+            )}
+
+            <label className="flex items-center gap-1 text-zinc-400">
+              <span>Size</span>
+              <input
+                type="number"
+                min={4}
+                max={48}
+                value={stampWidthCm}
+                onChange={(e) => setStampWidthCm(Math.max(4, Math.min(48, Number(e.target.value) || 12)))}
+                className="w-16 rounded border border-white/[0.12] bg-[#09090b] px-2 py-0.5 text-center font-mono text-white outline-none"
+              />
+              <span>cm</span>
+            </label>
+
+            <span className="text-emerald-300">Click any panel to stamp · Drag handles to resize/rotate</span>
+
+            {selectedStamp && (
+              <button
+                type="button"
+                onClick={() => handleDeleteStamp(selectedStamp.id)}
+                className="ml-auto rounded-lg bg-rose-500/20 px-2 py-1 font-semibold text-rose-300 hover:bg-rose-500/35"
+              >
+                Delete Stamp
+              </button>
+            )}
+          </div>
+        )}
+
+        {tool === 'cut' && (
+          <div className="flex items-center gap-2">
+            <Scissors className="h-3.5 w-3.5 text-rose-400" />
+            <span className="font-semibold text-white">
+              {cutStart ? 'Click 2nd point across the panel to slice' : 'Click 1st cut point outside or on panel · Right-click cancels'}
+            </span>
+            {cutStart && (
+              <button
+                type="button"
+                onClick={() => setCutStart(null)}
+                className="rounded-lg bg-white/[0.1] px-2 py-0.5 text-rose-300"
+              >
+                Cancel
+              </button>
+            )}
+          </div>
+        )}
+
+        {tool === 'pocket' && (
+          <div className="flex items-center gap-2">
+            <Square className="h-3.5 w-3.5 text-white" />
+            <span className="font-semibold text-white">
+              Click anywhere on a panel to place a {pocketWidthCm}×{pocketHeightCm}cm {pocketShape} pocket
+            </span>
+            <span className="text-zinc-400">(or use Exact Side in Elastic &amp; Trim below)</span>
+          </div>
+        )}
+
+        {tool === 'sew' && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-white">
+              {sewPending ? 'Click matching Edge B' : 'Pick color & click Edge A'}
+            </span>
+            <span className="h-3 w-px bg-white/[0.12]" />
+            <button
+              type="button"
+              onClick={() => setActiveSeamColor('auto')}
+              className={`rounded-full px-2 py-0.5 text-[9.5px] font-semibold transition ${
+                activeSeamColor === 'auto'
+                  ? 'bg-white text-black'
+                  : 'bg-white/[0.08] text-zinc-300 hover:bg-white/[0.14]'
+              }`}
+            >
+              Auto
+            </button>
+            {SEAM_PALETTE.map((col) => (
+              <button
+                key={col}
+                type="button"
+                onClick={() => setActiveSeamColor(col)}
+                title={`Seam color ${col}`}
+                className={`h-3.5 w-3.5 rounded-full transition ${
+                  activeSeamColor === col ? 'scale-110 ring-2 ring-white ring-offset-1 ring-offset-[#111114]' : 'opacity-80 hover:opacity-100'
+                }`}
+                style={{ backgroundColor: col }}
+              />
+            ))}
+            {sewPending && (
+              <button
+                type="button"
+                onClick={() => setSewPending(null)}
+                className="ml-1 rounded-lg bg-white/[0.08] px-2 py-0.5 text-[#ff6961]"
+              >
+                Cancel
+              </button>
+            )}
+          </div>
+        )}
+
+        {tool === 'internal' && (
+          <div className="flex items-center gap-1.5">
+            <span className="text-zinc-300">Click points inside a panel for stitch/fold lines</span>
+            {intDraftPts.length >= 2 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => finishInternalLine('stitch')}
+                  className="rounded-lg bg-[#64d2ff] px-2 py-0.5 font-semibold text-black"
+                >
+                  Save Stitch
+                </button>
+                <button
+                  type="button"
+                  onClick={() => finishInternalLine('fold')}
+                  className="rounded-lg bg-[#bf5af2] px-2 py-0.5 font-semibold text-white"
+                >
+                  Save Fold
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIntDraftPts([])}
+                  className="rounded-lg bg-white/[0.08] px-2 py-0.5 text-[#ff6961]"
+                >
+                  Cancel
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {(tool === 'pin' || tool === 'elastic' || tool === 'button' || tool === 'trim') && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-zinc-300">
+              {tool === 'pin'
+                ? 'Click any edge to pin/unpin it to the avatar'
+                : tool === 'elastic'
+                  ? 'Click any edge to toggle elastic gathering'
+                  : tool === 'button'
+                    ? 'Click any panel to place 3D buttons (drag to move)'
+                    : 'Click any edge to configure border binding & thin topstitch'}
+            </span>
+          </div>
+        )}
+
+        {project.pieces.length === 0 && onOpenTemplates && (
+          <button
+            type="button"
+            onClick={onOpenTemplates}
+            className="ml-auto rounded-lg bg-white px-2.5 py-1 text-[10px] font-semibold text-black hover:bg-zinc-200"
+          >
+            Open Templates
+          </button>
+        )}
+      </div>
+
+      {/* Interactive Full-Bleed 2D CAD Canvas (100% Unobstructed — Zero Floating Overlays!) */}
+      <div className="relative min-h-[220px] flex-1 overflow-hidden bg-[#0a0a0d]">
         <svg
           ref={svgRef}
           viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`}
@@ -1657,7 +2220,7 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
             zoom(e.deltaY > 0 ? 1.1 : 0.91);
           }}
           className={`h-full w-full select-none touch-none ${
-            tool === 'draw' || tool === 'cut' || tool === 'pocket' || tool === 'internal' || tool === 'button'
+            tool === 'draw' || tool === 'cut' || tool === 'pocket' || tool === 'internal' || tool === 'button' || tool === 'stamp'
               ? 'cursor-crosshair'
               : tool === 'sew'
                 ? 'cursor-pointer'
@@ -2419,493 +2982,315 @@ export const PatternEditor2D: React.FC<PatternEditor2DProps> = ({
               ))}
             </g>
           )}
-        </svg>
 
-        {/* Subtle Blank-Canvas Onboarding Card (pointer-events-none wrapper so grid stays 100% clickable!) */}
-        {project.pieces.length === 0 && draftPoints.length === 0 && (
-          <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
-            <div className="pointer-events-auto flex max-w-lg flex-col items-center gap-1.5 rounded-2xl border border-white/[0.12] bg-[#1a1d24]/88 px-4 py-3 text-center shadow-xl backdrop-blur-xl">
-              <div className="text-[12px] font-semibold tracking-tight text-white">
-                Left-click to plot points · Right-click to lift pen (unfilled until you Fill)
-              </div>
-              <div className="text-[10.5px] leading-snug text-[#9aa3b2]">
-                Turn on <span className="font-semibold text-white">Mirror Draw</span> for symmetric patterns or click <span className="font-semibold text-white">Pick on 3D Body</span> to target head, arms, legs, or feet.
-              </div>
-              <div className="mt-1 flex flex-wrap items-center justify-center gap-1.5">
-                <select
-                  value={drawZone}
-                  onChange={(e) => setDrawZone(e.target.value as ArrangementZone)}
-                  className="rounded-full border border-white/[0.12] bg-white/[0.06] px-2.5 py-1 text-[10px] font-medium text-white outline-none"
-                >
-                  {QUICK_ZONES.map((z) => (
-                    <option key={z.value} value={z.value} className="bg-[#1a1d24]">
-                      Drawing: {z.label}
-                    </option>
-                  ))}
-                </select>
-                {onTogglePickBodyZone3D && (
-                  <button
-                    type="button"
-                    onClick={onTogglePickBodyZone3D}
-                    className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition ${
-                      pickBodyZone3D
-                        ? 'border-white bg-white text-black'
-                        : 'border-white/20 bg-white/[0.06] text-white hover:bg-white/[0.14]'
-                    }`}
-                  >
-                    <Crosshair className="h-3 w-3" /> {pickBodyZone3D ? 'Click 3D Avatar…' : 'Pick on 3D Body'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setMirrorDraw((v) => !v)}
-                  className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition ${
-                    mirrorDraw
-                      ? 'border-emerald-400 bg-emerald-400 text-black'
-                      : 'border-white/20 bg-white/[0.06] text-white hover:bg-white/[0.14]'
-                  }`}
-                >
-                  <FlipHorizontal2 className="h-3 w-3" /> Mirror {mirrorDraw ? 'ON' : 'OFF'}
-                </button>
-                {onOpenTemplates && (
-                  <button
-                    type="button"
-                    onClick={onOpenTemplates}
-                    className="rounded-full border border-white/25 bg-white px-3 py-1 text-[10px] font-semibold text-black transition hover:bg-zinc-200"
-                  >
-                    Open Templates
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Active Contextual Top Pill: Draw Progress + Mirror Draw + Pick 3D Body + Fill */}
-        {tool === 'draw' && (project.pieces.length > 0 || draftPoints.length > 0) && (
-          <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
-            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#1b1e26]/92 px-2.5 py-1 text-[10px] shadow-xl backdrop-blur-xl">
-              <select
-                value={drawZone}
-                onChange={(e) => setDrawZone(e.target.value as ArrangementZone)}
-                className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] font-medium text-white outline-none"
-              >
-                {QUICK_ZONES.map((z) => (
-                  <option key={z.value} value={z.value} className="bg-[#1a1d24]">
-                    {z.label}
-                  </option>
-                ))}
-              </select>
-              {onTogglePickBodyZone3D && (
-                <button
-                  type="button"
-                  onClick={onTogglePickBodyZone3D}
-                  title="Click any part of the 3D avatar to auto-target that body region"
-                  className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-semibold transition ${
-                    pickBodyZone3D
-                      ? 'bg-white text-black'
-                      : 'bg-white/[0.08] text-zinc-200 hover:bg-white/[0.16]'
-                  }`}
-                >
-                  <Crosshair className="h-3 w-3" /> {pickBodyZone3D ? 'Click 3D…' : '3D Zone'}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setMirrorDraw((v) => !v)}
-                title="Draw half a symmetric garment across the Mirror Axis"
-                className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-semibold transition ${
-                  mirrorDraw
-                    ? 'bg-emerald-400 text-black'
-                    : 'bg-white/[0.08] text-zinc-200 hover:bg-white/[0.16]'
-                }`}
-              >
-                <FlipHorizontal2 className="h-3 w-3" /> Mirror
-              </button>
-              <button
-                type="button"
-                onClick={() => setDrawFillPreview((v) => !v)}
-                title="Toggle draft fill preview"
-                className={`rounded-full px-2 py-0.5 text-[9.5px] font-medium ${
-                  drawFillPreview ? 'bg-white text-black font-semibold' : 'bg-white/[0.08] text-zinc-300'
-                }`}
-              >
-                Fill {drawFillPreview ? 'ON' : 'OFF'}
-              </button>
-              <span className="text-[#9aa3b2]">
-                {draftPoints.length} pts{drawPaused ? ' · Pen Up' : ''}
-              </span>
-              {draftPoints.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setDraftPoints((prev) => prev.slice(0, -1))}
-                  className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] text-[#dce2ee] hover:bg-white/[0.15]"
-                >
-                  Undo Pt
-                </button>
-              )}
-              {draftPoints.length >= (mirrorDraw ? 2 : 3) && (
-                <button
-                  type="button"
-                  onClick={finishDraftPolygon}
-                  className="rounded-full bg-[#30d158] px-2.5 py-0.5 text-[10px] font-semibold text-black hover:bg-[#49dc6e]"
-                >
-                  Fill &amp; Create
-                </button>
-              )}
-              {draftPoints.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraftPoints([]);
-                    setDrawPaused(false);
-                    setSnapGuides({ x: null, y: null });
-                  }}
-                  className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] text-[#ff6961] hover:bg-white/[0.14]"
-                >
-                  Clear
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Active Cut Knife Pill */}
-        {tool === 'cut' && (
-          <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
-            <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-rose-500/40 bg-[#1b1e26]/92 px-3 py-1 text-[10px] shadow-xl backdrop-blur-xl">
-              <Scissors className="h-3.5 w-3.5 text-rose-400" />
-              <span className="font-semibold text-white">
-                {cutStart ? 'Click 2nd point across the panel to slice' : 'Click 1st cut point outside or on panel · Right-click cancels'}
-              </span>
-              {cutStart && (
-                <button
-                  type="button"
-                  onClick={() => setCutStart(null)}
-                  className="rounded-full bg-white/[0.1] px-2 py-0.5 text-[9.5px] text-rose-300"
-                >
-                  Cancel
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Active Pocket Click-to-Place Pill */}
-        {tool === 'pocket' && (
-          <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
-            <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/25 bg-[#1b1e26]/92 px-3 py-1 text-[10px] shadow-xl backdrop-blur-xl">
-              <span className="font-semibold text-white">
-                Click anywhere on a panel to stamp a {pocketWidthCm}×{pocketHeightCm}cm {pocketShape} pocket
-              </span>
-              <span className="text-zinc-400">or configure exact Side below</span>
-            </div>
-          </div>
-        )}
-
-        {/* Active Color-Coded Sewing Pill */}
-        {tool === 'sew' && (
-          <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
-            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#1b1e26]/92 px-3 py-1.5 text-[10px] shadow-xl backdrop-blur-xl">
-              <span className="font-semibold text-white">
-                {sewPending ? 'Click matching Edge B' : 'Pick color & click Edge A'}
-              </span>
-              <span className="h-3 w-px bg-white/[0.12]" />
-              <button
-                type="button"
-                onClick={() => setActiveSeamColor('auto')}
-                className={`rounded-full px-2 py-0.5 text-[9.5px] font-semibold transition ${
-                  activeSeamColor === 'auto'
-                    ? 'bg-white text-black'
-                    : 'bg-white/[0.08] text-[#cbd5e1] hover:bg-white/[0.14]'
-                }`}
-              >
-                Auto
-              </button>
-              {SEAM_PALETTE.map((col) => (
-                <button
-                  key={col}
-                  type="button"
-                  onClick={() => setActiveSeamColor(col)}
-                  title={`Seam color ${col}`}
-                  className={`h-4 w-4 rounded-full transition ${
-                    activeSeamColor === col ? 'scale-110 ring-2 ring-white ring-offset-1 ring-offset-[#1b1e26]' : 'opacity-80 hover:opacity-100'
-                  }`}
-                  style={{ backgroundColor: col }}
-                />
-              ))}
-              {sewPending && (
-                <button
-                  type="button"
-                  onClick={() => setSewPending(null)}
-                  className="ml-1 rounded-full bg-white/[0.08] px-2 py-0.5 text-[9.5px] text-[#ff6961]"
-                >
-                  Cancel
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Active Internal Line Finish Pill */}
-        {tool === 'internal' && intDraftPts.length >= 2 && (
-          <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
-            <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#1b1e26]/92 px-3 py-1 text-[10px] shadow-xl backdrop-blur-xl">
-              <button
-                type="button"
-                onClick={() => finishInternalLine('stitch')}
-                className="rounded-full bg-[#64d2ff] px-2.5 py-0.5 font-semibold text-black"
-              >
-                Save Stitch Line
-              </button>
-              <button
-                type="button"
-                onClick={() => finishInternalLine('fold')}
-                className="rounded-full bg-[#bf5af2] px-2.5 py-0.5 font-semibold text-white"
-              >
-                Save Fold Crease
-              </button>
-              <button
-                type="button"
-                onClick={() => setIntDraftPts([])}
-                className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[#ff6961]"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Contextual Selection Pill (Copy as Back · New Panel · Cut · +Pocket · Mirror · Delete) */}
-        {tool === 'edit' && selectedPiece && (
-          <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
-            <div className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-full border border-white/[0.14] bg-[#1b1e26]/90 px-2 py-1 text-[10px] shadow-xl backdrop-blur-xl">
-              <button
-                type="button"
-                onClick={handleCopyAsBackPanel}
-                title="Duplicate & mirror this panel as Back Panel"
-                className="flex items-center gap-1 rounded-full bg-white px-2.5 py-1 font-semibold text-black transition hover:bg-zinc-200"
-              >
-                <Copy className="h-3 w-3" /> Copy as Back
-              </button>
-              <button
-                type="button"
-                onClick={() => selectTool('draw')}
-                title="Plot a brand-new polygon panel"
-                className="flex items-center gap-1 rounded-full bg-white/[0.07] px-2.5 py-1 font-medium text-white transition hover:bg-white/[0.14]"
-              >
-                <Plus className="h-3 w-3" /> New Panel
-              </button>
-              <button
-                type="button"
-                onClick={() => selectTool('cut')}
-                title="Draw a knife line to cut/split this panel"
-                className="flex items-center gap-1 rounded-full bg-white/[0.07] px-2.5 py-1 font-medium text-rose-200 transition hover:bg-rose-500/20 hover:text-white"
-              >
-                <Scissors className="h-3 w-3" /> Cut
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPocketHostId(selectedPiece.hostPieceId || selectedPiece.id);
-                  selectTool('pocket');
+          {/* Direct Click-to-Stamp Decals (Image / Text / Motif) with Drag, Resize & Rotate Handles */}
+          {(project.stamps || []).map((st) => {
+            const isSel = selectedStampId === st.id;
+            const hw = Math.max(1.5, st.sizeCm * 0.5);
+            const hh = st.kind === 'text' ? Math.max(1.4, st.sizeCm * 0.22) : hw;
+            const fontMap: Record<string, string> = {
+              bold: 'Impact, "Arial Black", sans-serif',
+              serif: 'Georgia, serif',
+              mono: 'ui-monospace, monospace',
+              script: 'Georgia, "Times New Roman", serif',
+            };
+            const motifGlyph: Record<ClothStampMotifId, string> = {
+              lotus: '❀',
+              mandala: '❂',
+              om: 'ॐ',
+              star: '★',
+              bolt: '⚡',
+              paisley: '❦',
+              badge: '❖',
+            };
+            return (
+              <g
+                key={st.id}
+                transform={`translate(${st.x}, ${st.y}) rotate(${st.rotationDeg})`}
+                className="cursor-move"
+                onPointerDown={(e) => {
+                  if (e.button !== 0) return;
+                  e.stopPropagation();
+                  setSelectedStampId(st.id);
+                  const raw = clientToBoard(e.clientX, e.clientY);
+                  svgRef.current?.setPointerCapture(e.pointerId);
+                  dragRef.current = {
+                    kind: 'stamp_move',
+                    stampId: st.id,
+                    offsetX: raw.x - st.x,
+                    offsetY: raw.y - st.y,
+                  };
                 }}
-                title="Open Pocket Builder & click anywhere on a panel to place"
-                className="rounded-full bg-white/[0.07] px-2.5 py-1 font-medium text-[#d6dce8] transition hover:bg-white/[0.14] hover:text-white"
               >
-                + Pocket
-              </button>
+                <rect
+                  x={-hw}
+                  y={-hh}
+                  width={hw * 2}
+                  height={hh * 2}
+                  fill="rgba(255,255,255,0.02)"
+                  stroke={isSel ? '#38bdf8' : 'rgba(255,255,255,0.35)'}
+                  strokeWidth={isSel ? 0.45 : 0.25}
+                  strokeDasharray={isSel ? undefined : '1.0 0.8'}
+                />
+                {st.kind === 'image' && st.imageB64 ? (
+                  <image
+                    href={st.imageB64}
+                    x={-hw}
+                    y={-hh}
+                    width={hw * 2}
+                    height={hh * 2}
+                    opacity={st.opacity}
+                    preserveAspectRatio="xMidYMid meet"
+                    pointerEvents="none"
+                  />
+                ) : st.kind === 'text' ? (
+                  <text
+                    x={0}
+                    y={0}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fill={st.color}
+                    opacity={st.opacity}
+                    fontSize={Math.max(1.8, Math.min(hh * 1.45, (hw * 2.2) / Math.max(3, (st.text || 'TEXT').length * 0.58)))}
+                    fontWeight="800"
+                    fontStyle={st.fontStyle === 'script' ? 'italic' : 'normal'}
+                    fontFamily={fontMap[st.fontStyle || 'bold']}
+                    pointerEvents="none"
+                    style={{ paintOrder: 'stroke', stroke: 'rgba(0,0,0,0.45)', strokeWidth: 0.35 }}
+                  >
+                    {st.text || 'TEXT'}
+                  </text>
+                ) : (
+                  <text
+                    x={0}
+                    y={0}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fill={st.color}
+                    opacity={st.opacity}
+                    fontSize={Math.min(hw, hh) * 1.55}
+                    pointerEvents="none"
+                  >
+                    {motifGlyph[st.motifId || 'star']}
+                  </text>
+                )}
+
+                {isSel && (
+                  <>
+                    {/* Cyan Rotate Handle (Top) */}
+                    <line x1={0} y1={-hh} x2={0} y2={-hh - 3.0} stroke="#38bdf8" strokeWidth={0.35} />
+                    <circle
+                      cx={0}
+                      cy={-hh - 3.2}
+                      r={1.15}
+                      fill="#38bdf8"
+                      stroke="#0b0d12"
+                      strokeWidth={0.3}
+                      className="cursor-grab"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        const raw = clientToBoard(e.clientX, e.clientY);
+                        svgRef.current?.setPointerCapture(e.pointerId);
+                        dragRef.current = {
+                          kind: 'stamp_rotate',
+                          stampId: st.id,
+                          cx: st.x,
+                          cy: st.y,
+                          startAngle: (Math.atan2(raw.y - st.y, raw.x - st.x) * 180) / Math.PI,
+                          origRot: st.rotationDeg,
+                        };
+                      }}
+                    />
+                    {/* White Corner Resize Handle (Bottom-Right) */}
+                    <rect
+                      x={hw - 1.1}
+                      y={hh - 1.1}
+                      width={2.2}
+                      height={2.2}
+                      rx={0.4}
+                      fill="#ffffff"
+                      stroke="#0b0d12"
+                      strokeWidth={0.3}
+                      className="cursor-nwse-resize"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        const raw = clientToBoard(e.clientX, e.clientY);
+                        svgRef.current?.setPointerCapture(e.pointerId);
+                        dragRef.current = {
+                          kind: 'stamp_resize',
+                          stampId: st.id,
+                          cx: st.x,
+                          cy: st.y,
+                          startDist: Math.max(1.5, Math.hypot(raw.x - st.x, raw.y - st.y)),
+                          origSize: st.sizeCm,
+                        };
+                      }}
+                    />
+                  </>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {/* Docked Non-Overlapping Sub-Tool Bar for Anchor / Detail */}
+      {(isAnchorGroup || isDetailGroup) && (
+        <div className="relative z-20 flex shrink-0 flex-wrap items-center justify-center gap-1 border-t border-white/[0.08] bg-[#0e0e11] px-3 py-1 text-[10px]">
+          {isAnchorGroup ? (
+            <>
               <button
                 type="button"
-                onClick={handleMirrorPiece}
-                title="Mirror Copy"
-                className="rounded-full bg-white/[0.07] p-1.5 text-[#cbd5e1] transition hover:bg-white/[0.14] hover:text-white"
-              >
-                <FlipHorizontal2 className="h-3 w-3" />
-              </button>
-              {selectedVert && selectedVert.pieceId === selectedPiece.id && selectedPiece.points.length > 3 && (
-                <button
-                  type="button"
-                  onClick={handleDeleteSelectedVertex}
-                  title="Delete selected corner vertex (Backspace)"
-                  className="rounded-full bg-[#ff375f]/20 px-2 py-1 font-medium text-[#ff6961] transition hover:bg-[#ff375f]/35"
-                >
-                  Del Pt
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => handleDeletePiece(selectedPiece.id)}
-                title="Delete selected panel"
-                className="rounded-full bg-white/[0.07] p-1.5 text-[#ff6961] transition hover:bg-[#ff375f]/20"
-              >
-                <Trash2 className="h-3 w-3" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Sub-Toggle Pill above Floating Tool Dock for Anchor / Detail tools */}
-        {(isAnchorGroup || isDetailGroup) && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-[52px] flex justify-center px-3">
-            <div className="pointer-events-auto flex items-center gap-1 rounded-full border border-white/[0.12] bg-[#1a1d24]/92 p-0.5 text-[10px] shadow-lg backdrop-blur-xl">
-              {isAnchorGroup ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => selectTool('pin')}
-                    className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
-                      tool === 'pin' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    <Pin className="h-3 w-3" /> Tack Pin
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => selectTool('elastic')}
-                    className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
-                      tool === 'elastic' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    <Waves className="h-3 w-3" /> Elastic Gather
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => selectTool('pocket')}
-                    className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
-                      tool === 'pocket' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    <Square className="h-3 w-3" /> Pockets
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => selectTool('button')}
-                    className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
-                      tool === 'button' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    <CircleDot className="h-3 w-3" /> Buttons
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => selectTool('trim')}
-                    className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
-                      tool === 'trim' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    <Sparkles className="h-3 w-3" /> Borders &amp; Stitch
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => selectTool('internal')}
-                    className={`flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
-                      tool === 'internal' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    <Spline className="h-3 w-3" /> Internal Line
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Unified Non-Overlapping Floating Bottom Row: 6-Tool Dock + Utility Pill */}
-        <div className="pointer-events-none absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
-          <div className="hidden w-6 xl:block" aria-hidden="true" />
-
-          <div className="pointer-events-auto flex items-center gap-0.5 rounded-2xl border border-white/[0.14] bg-[#111114]/94 p-1 shadow-2xl backdrop-blur-xl">
-            {(
-              [
-                ['edit', 'Shape', <MousePointer2 key="e" className="h-3.5 w-3.5" />, tool === 'edit', 'Move corners, drag edge midpoints to curve IN/OUT, or move panels'],
-                ['draw', 'Draw', <PenTool key="d" className="h-3.5 w-3.5" />, tool === 'draw', 'Left-click points, Right-click lifts pen, Mirror Draw supported'],
-                ['cut', 'Cut', <Scissors key="c" className="h-3.5 w-3.5" />, tool === 'cut', 'Draw a 2-point knife line across any panel to split it'],
-                ['sew', 'Sew', <Link2 key="s" className="h-3.5 w-3.5" />, tool === 'sew', 'Color-coded edge-to-edge sewing'],
-                ['pin', 'Anchor', <Pin key="p" className="h-3.5 w-3.5" />, isAnchorGroup, 'Tack pins & elastic gathering edges'],
-                ['trim', 'Detail', <Sparkles key="t" className="h-3.5 w-3.5" />, isDetailGroup, 'Pockets, 3D buttons, borders/topstitch & internal lines'],
-              ] as const
-            ).map(([id, label, icon, active, title]) => (
-              <button
-                key={id}
-                type="button"
-                title={title}
-                onClick={() => selectTool(id)}
-                className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[10.5px] font-medium transition ${
-                  active
-                    ? 'bg-white text-black shadow-sm font-semibold'
-                    : 'text-zinc-400 hover:bg-white/[0.08] hover:text-white'
+                onClick={() => selectTool('pin')}
+                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+                  tool === 'pin' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                {icon}
-                <span>{label}</span>
+                <Pin className="h-3 w-3" /> Tack Pin
               </button>
-            ))}
-          </div>
+              <button
+                type="button"
+                onClick={() => selectTool('elastic')}
+                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+                  tool === 'elastic' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Waves className="h-3 w-3" /> Elastic Gather
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => selectTool('pocket')}
+                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+                  tool === 'pocket' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Square className="h-3 w-3" /> Pockets
+              </button>
+              <button
+                type="button"
+                onClick={() => selectTool('button')}
+                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+                  tool === 'button' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <CircleDot className="h-3 w-3" /> Buttons
+              </button>
+              <button
+                type="button"
+                onClick={() => selectTool('trim')}
+                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+                  tool === 'trim' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Sparkles className="h-3 w-3" /> Borders &amp; Stitch
+              </button>
+              <button
+                type="button"
+                onClick={() => selectTool('internal')}
+                className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+                  tool === 'internal' ? 'bg-white text-black font-semibold' : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Spline className="h-3 w-3" /> Internal Line
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
-          {/* Floating Glass Utility Pill (Undo/Redo · Guide Mode · cm · Zoom) */}
-          <div className="pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full border border-white/[0.14] bg-[#111114]/92 p-1 text-[10px] shadow-lg backdrop-blur-xl">
-            {onUndo && (
-              <button
-                type="button"
-                onClick={onUndo}
-                disabled={!canUndo}
-                title="Undo pattern edit (Ctrl+Z)"
-                className="rounded-full p-1 text-zinc-300 hover:bg-white/[0.1] disabled:opacity-30"
-              >
-                <Undo2 className="h-3 w-3" />
-              </button>
-            )}
-            {onRedo && (
-              <button
-                type="button"
-                onClick={onRedo}
-                disabled={!canRedo}
-                title="Redo pattern edit (Ctrl+Shift+Z)"
-                className="rounded-full p-1 text-zinc-300 hover:bg-white/[0.1] disabled:opacity-30"
-              >
-                <Redo2 className="h-3 w-3" />
-              </button>
-            )}
-            <span className="mx-0.5 h-3 w-px bg-white/[0.1]" />
-            <select
-              value={guideMode}
-              onChange={(e) => setGuideMode(e.target.value as GuideMode)}
-              title="1:1 cm Avatar Body Reference Silhouette (Top, Bottom, Both, Shoes, Headgear)"
-              aria-label="2D Silhouette Guide Mode"
-              className="rounded-full bg-white/[0.08] px-1.5 py-0.5 text-[9.5px] font-semibold text-white outline-none"
-            >
-              <option value="both" className="bg-[#141417]">Guide: Top+Bot</option>
-              <option value="top" className="bg-[#141417]">Guide: Top</option>
-              <option value="bottom" className="bg-[#141417]">Guide: Bottom</option>
-              <option value="footwear" className="bg-[#141417]">Guide: Shoes</option>
-              <option value="headgear" className="bg-[#141417]">Guide: Hat</option>
-              <option value="off" className="bg-[#141417]">Guide: Off</option>
-            </select>
+      {/* Docked Non-Overlapping Bottom Tool Dock & View Controls */}
+      <div className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/[0.09] bg-[#111114] px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-0.5 rounded-xl border border-white/[0.1] bg-[#09090b] p-0.5">
+          {(
+            [
+              ['edit', 'Shape', <MousePointer2 key="e" className="h-3.5 w-3.5" />, tool === 'edit', 'Move corners, drag edge midpoints to curve IN/OUT, or move panels'],
+              ['draw', 'Draw', <PenTool key="d" className="h-3.5 w-3.5" />, tool === 'draw', 'Left-click points, Right-click lifts pen, Mirror Draw supported'],
+              ['cut', 'Cut', <Scissors key="c" className="h-3.5 w-3.5" />, tool === 'cut', 'Draw a 2-point knife line across any panel to split it'],
+              ['sew', 'Sew', <Link2 key="s" className="h-3.5 w-3.5" />, tool === 'sew', 'Color-coded edge-to-edge sewing'],
+              ['stamp', 'Stamp', <Stamp key="st" className="h-3.5 w-3.5" />, tool === 'stamp', 'Click directly on any panel to stamp Text, PNG images, or Motifs'],
+              ['pin', 'Anchor', <Pin key="p" className="h-3.5 w-3.5" />, isAnchorGroup, 'Tack pins & elastic gathering edges'],
+              ['trim', 'Detail', <Sparkles key="t" className="h-3.5 w-3.5" />, isDetailGroup, 'Pockets, 3D buttons, borders/topstitch & internal lines'],
+            ] as const
+          ).map(([id, label, icon, active, title]) => (
             <button
+              key={id}
               type="button"
-              onClick={() => setShowDimensions((v) => !v)}
-              title="Toggle cm edge measurements"
-              className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold transition ${
-                showDimensions ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'
+              title={title}
+              onClick={() => selectTool(id)}
+              className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[10.5px] font-medium transition ${
+                active
+                  ? 'bg-white text-black shadow-sm font-semibold'
+                  : 'text-zinc-400 hover:bg-white/[0.08] hover:text-white'
               }`}
             >
-              cm
+              {icon}
+              <span>{label}</span>
             </button>
-            <span className="mx-0.5 h-3 w-px bg-white/[0.1]" />
-            <button type="button" onClick={() => zoom(1.2)} title="Zoom out" className="rounded-full p-1 text-zinc-300 hover:bg-white/[0.1]">
-              <ZoomOut className="h-3 w-3" />
+          ))}
+        </div>
+
+        {/* Utility Controls (Undo/Redo · Guide Mode · cm · Zoom) */}
+        <div className="flex shrink-0 items-center gap-1 rounded-xl border border-white/[0.1] bg-[#09090b] px-1.5 py-0.5 text-[10px]">
+          {onUndo && (
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title="Undo pattern edit (Ctrl+Z)"
+              className="rounded-lg p-1 text-zinc-300 hover:bg-white/[0.1] disabled:opacity-30"
+            >
+              <Undo2 className="h-3 w-3" />
             </button>
-            <button type="button" onClick={fitView} title="Fit all panels" className="rounded-full p-1 text-zinc-300 hover:bg-white/[0.1]">
-              <Maximize2 className="h-3 w-3" />
+          )}
+          {onRedo && (
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title="Redo pattern edit (Ctrl+Shift+Z)"
+              className="rounded-lg p-1 text-zinc-300 hover:bg-white/[0.1] disabled:opacity-30"
+            >
+              <Redo2 className="h-3 w-3" />
             </button>
-            <button type="button" onClick={() => zoom(0.83)} title="Zoom in" className="rounded-full p-1 text-zinc-300 hover:bg-white/[0.1]">
-              <ZoomIn className="h-3 w-3" />
-            </button>
-          </div>
+          )}
+          <span className="h-3 w-px bg-white/[0.1]" />
+          <select
+            value={guideMode}
+            onChange={(e) => setGuideMode(e.target.value as GuideMode)}
+            title="1:1 cm Avatar Body Reference Silhouette"
+            aria-label="2D Silhouette Guide Mode"
+            className="rounded-lg bg-white/[0.07] px-1.5 py-0.5 text-[9.5px] font-semibold text-white outline-none"
+          >
+            <option value="both" className="bg-[#141417]">Guide: Top+Bot</option>
+            <option value="top" className="bg-[#141417]">Guide: Top</option>
+            <option value="bottom" className="bg-[#141417]">Guide: Bottom</option>
+            <option value="footwear" className="bg-[#141417]">Guide: Shoes</option>
+            <option value="headgear" className="bg-[#141417]">Guide: Hat</option>
+            <option value="off" className="bg-[#141417]">Guide: Off</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => setShowDimensions((v) => !v)}
+            title="Toggle cm edge measurements"
+            className={`rounded-lg px-1.5 py-0.5 text-[9.5px] font-semibold transition ${
+              showDimensions ? 'bg-white text-black' : 'text-zinc-400 hover:text-white'
+            }`}
+          >
+            cm
+          </button>
+          <span className="h-3 w-px bg-white/[0.1]" />
+          <button type="button" onClick={() => zoom(1.2)} title="Zoom out" className="rounded-lg p-1 text-zinc-300 hover:bg-white/[0.1]">
+            <ZoomOut className="h-3 w-3" />
+          </button>
+          <button type="button" onClick={fitView} title="Fit all panels" className="rounded-lg p-1 text-zinc-300 hover:bg-white/[0.1]">
+            <Maximize2 className="h-3 w-3" />
+          </button>
+          <button type="button" onClick={() => zoom(0.83)} title="Zoom in" className="rounded-lg p-1 text-zinc-300 hover:bg-white/[0.1]">
+            <ZoomIn className="h-3 w-3" />
+          </button>
         </div>
       </div>
 

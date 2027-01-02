@@ -118,27 +118,27 @@ jobs:
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v5.0.0' }}
-          name: "Manas v5.0.0 — Hair Loom 3D Studio, Modular Hair/Beard Export & Pro Body Proportions"
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v7.0.0' }}
+          name: "Manas v7.0.0 — Blender-Native Studio, 1-Click Blender Export, T-Pose Cloth Sewing & Anti-Clipping"
           make_latest: true
           body: |
-            ## Manas v5.0.0 — Hair Loom 3D Studio, Modular Hair/Beard Export & Pro Body Proportions
+            ## Manas v7.0.0 — Blender-Native Studio, 1-Click Blender Export & Game-Dev Suite
 
             **No Python, No Node.js, No Terminal Required!** Just download and double-click:
 
-            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-5.0.0.exe`
-            - **Windows Portable (Instant Run, No Install):** `Manas-5.0.0-Portable.exe`
-            - **Linux:** `Manas-5.0.0.AppImage`
+            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-7.0.0.exe`
+            - **Windows Portable (Instant Run, No Install):** `Manas-7.0.0-Portable.exe`
+            - **Linux:** `Manas-7.0.0.AppImage`
 
-            *(Windows SmartScreen note: Since this is an unsigned indie open-source `.exe`, Windows Defender may show "Windows protected your PC" on first run — click **More info → Run anyway**.)*
+            *(Windows SmartScreen note: Click **More info → Run anyway** on first launch.)*
 
-            ### What's New in v5.0.0
-            - **Manas Hair Loom 3D**: Draw & sculpt hair and beards directly on the 3D head/jaw with 6 Blender-inspired brushes (`Add`, `Comb`, `Cut`, `Puff`, `Pinch`, `Smooth`) + `Tie Pin` (Ponytail, Juda Bun, 3-Strand Choti Braid), non-destructive modifiers (`Auto-Fill Children`, `Clump`, `Curl`, `Frizz`, `Width`, `Tip Taper`, `Gravity`), and 15 built-in editable starter guides.
-            - **Both Hair Geometry Modes**: Instant toggle between **Stylized 3D Locks** (volumetric faceted locks) and **Alpha Hair Cards** (arched C-profile layered cards with procedural 4-lane Albedo+Alpha+Normal atlas).
-            - **Hybrid Beard Studio**: Combines crisp Barber Skin Under-Shade fades (`Cheek Line`, `Neck Trim`, `Fade Softness`, `Sideburns`) with sculptable 3D facial hair automatically synced to jaw/mouth talking blendshapes.
-            - **Standalone Modular Hair / Beard `.GLB` Export**: Export Hair-only, Beard-only, or Hair+Beard `.glb` assets (`Head BoneAttachment3D` or `Skinned 53-Bone Rig`) to dynamically swap across NPCs in Godot 4.
-            - **Pro Body Proportions & Interactive Body Map**: 20+ bone-weighted anatomical proportion deformers, 8 silhouette archetypes, Stylized ↔ Realistic proportion engine, and Godot 4 runtime body blendshapes.
-            - **Clean Undressed Default + Auto Modesty Cover**: Starts with a clean undressed male character wearing fitted studio boxer-briefs (auto-hides whenever outerwear is equipped).
+            ### What's New in v7.0.0
+            - **Multi-Layer Garment Anti-Clipping**: Automatic KD-Tree layered push-out solver ensures long T-shirts, kurtas, and outer drapes sit cleanly over overlapping pants/bottoms with zero fabric clipping.
+            - **Strict T-Pose Cloth Studio + Separate Top / Bottom / Drape / Shoes / Headgear Tabs**: Design sleeves cleanly on straight horizontal T-Pose arms, auto-bake back to the 100% Mixamo-compatible Bind A-Pose rig, and work across 5 independent slot tabs with zero UI overlap.
+            - **Click-to-Stamp Image & Text Decals on Cloth**: Stamp custom PNG logos, motifs, or text directly onto 2D cloth panels and drag/scale/rotate directly on the canvas.
+            - **Blender-Native Controls, Scene Outliner & Axis Guide Lines**: MMB Orbit / Shift+MMB Pan / Scroll Zoom keymap, `Numpad 5` Ortho/Persp, `Numpad .` Frame Selected, `H`/`Alt+H` Hide/Unhide, `Z` shading cycle, `G`/`R`/`S` + live X/Y/Z 3D guide lines, and Blender workspaces (`Layout`, `Sculpt`, `Cloth`, `Groom`, `Animate`).
+            - **1-Click Blender Export (Native `.blend` + Blender 4.x Bridge Add-on)**: Exports un-culled modular `.glb` + auto-setup script + installable Blender 4.x add-on (and automatically builds a native `.blend` file when Blender is installed!).
+            - **Full Game-Dev Suite**: Modular standalone rigged clothing `.glb` export, Godot 4 / Blender / Unreal 5 / Unity export profiles, 18 dialogue lip-sync & emotion Shape Keys, Handheld Prop Socket previewer, Calisthenics Weight/Clipping Stress-Test, Seamless Loop Blend, `.manas` Character Project Library, Ragdoll Capsules JSON, Weathering/Hem Dirt sliders, and Transparent PNG Portrait Renderer.
           files: |
             release-assets/Manas-*.exe
             release-assets/Manas-*.AppImage
@@ -167,5 +167,5 @@ jobs:
       - name: Attach macOS DMG to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v5.0.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v7.0.0' }}
           files: dist-desktop/Manas-*.dmg

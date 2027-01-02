@@ -21,10 +21,17 @@ export interface AnatomicalCapsule {
 export interface AvatarCollisionMesh {
   cellSize: number;
   buckets: Map<number, number[]>;
-  verts: Float32Array; // M * 3
+  verts: Float32Array; // M * 3 (in active pose — Strict T-Pose when drafting clothes!)
   normals: Float32Array; // M * 3
   capsules: AnatomicalCapsule[];
   landmarks: AvatarLandmarks;
+  /** True when collider was extracted in Strict T-Pose so baking transforms sleeves back to Bind A-Pose! */
+  isTPose?: boolean;
+  /** Per-vertex world-space inverse delta matrices (T-Pose -> Bind A-Pose) sampled per body skin vertex */
+  bodyVertCount?: number;
+  bodySkinIndices?: Uint16Array;
+  bodySkinWeights?: Float32Array;
+  tposeToBindMatrices?: THREE.Matrix4[];
 }
 
 function hashCell(ix: number, iy: number, iz: number): number {
@@ -32,12 +39,186 @@ function hashCell(ix: number, iy: number, iz: number): number {
 }
 
 /**
+ * Compute exact local Euler rotations (degrees) to place ANY morphed Manas character into a
+ * STRICT HORIZONTAL T-POSE (straight horizontal arms at shoulder height, straight elbows, straight wrists)
+ * for effortless sleeve & shoulder pattern drafting!
+ */
+export function computeStrictTPoseBonePoses(
+  bonesMap: Record<string, THREE.Object3D>
+): Record<string, { rx: number; ry: number; rz: number }> {
+  const RAD2DEG = 180 / Math.PI;
+  const poses: Record<string, { rx: number; ry: number; rz: number }> = {};
+
+  const alignArmSide = (side: 'Left' | 'Right') => {
+    const signX = side === 'Left' ? 1 : -1;
+    const uNode = bonesMap[`${side}UpperArm`];
+    const lNode = bonesMap[`${side}LowerArm`];
+    const hNode = bonesMap[`${side}Hand`];
+    if (!uNode || !lNode) return;
+
+    uNode.updateMatrixWorld(true);
+    const pSh = new THREE.Vector3();
+    const pEl = new THREE.Vector3();
+    uNode.getWorldPosition(pSh);
+    lNode.getWorldPosition(pEl);
+    const upperDir = pEl.clone().sub(pSh).normalize();
+    const targetDir = new THREE.Vector3(signX, 0, 0);
+
+    // Compute exact world-space rotation from bind A-Pose upper arm vector to strict horizontal ±X!
+    const qWorldDelta = new THREE.Quaternion().setFromUnitVectors(upperDir, targetDir);
+    const parentWorldQ = new THREE.Quaternion();
+    if (uNode.parent) uNode.parent.getWorldQuaternion(parentWorldQ);
+    const localQ = parentWorldQ.clone().invert().multiply(qWorldDelta).multiply(parentWorldQ);
+    const eU = new THREE.Euler().setFromQuaternion(localQ, 'XYZ');
+
+    poses[`${side}UpperArm`] = {
+      rx: Math.round(eU.x * RAD2DEG * 10) / 10,
+      ry: Math.round(eU.y * RAD2DEG * 10) / 10,
+      rz: Math.round(eU.z * RAD2DEG * 10) / 10,
+    };
+
+    // Temporarily apply upper arm rotation so we can straighten any residual forearm/elbow bend dead-flat!
+    const prevQ = uNode.quaternion.clone();
+    uNode.rotation.set(eU.x, eU.y, eU.z, 'XYZ');
+    uNode.updateMatrixWorld(true);
+
+    if (hNode) {
+      const pEl2 = new THREE.Vector3();
+      const pHa2 = new THREE.Vector3();
+      lNode.getWorldPosition(pEl2);
+      hNode.getWorldPosition(pHa2);
+      const foreDir = pHa2.clone().sub(pEl2).normalize();
+      if (foreDir.lengthSq() > 0.5 && foreDir.dot(targetDir) < 0.9995) {
+        const qForeDelta = new THREE.Quaternion().setFromUnitVectors(foreDir, targetDir);
+        const lParentQ = new THREE.Quaternion();
+        if (lNode.parent) lNode.parent.getWorldQuaternion(lParentQ);
+        const lLocalQ = lParentQ.clone().invert().multiply(qForeDelta).multiply(lParentQ);
+        const eL = new THREE.Euler().setFromQuaternion(lLocalQ, 'XYZ');
+        poses[`${side}LowerArm`] = {
+          rx: Math.round(eL.x * RAD2DEG * 10) / 10,
+          ry: Math.round(eL.y * RAD2DEG * 10) / 10,
+          rz: Math.round(eL.z * RAD2DEG * 10) / 10,
+        };
+      }
+    }
+
+    uNode.quaternion.copy(prevQ);
+    uNode.updateMatrixWorld(true);
+  };
+
+  alignArmSide('Left');
+  alignArmSide('Right');
+  return poses;
+}
+
+/**
+ * Transform a cloth mesh simulated in Strict T-Pose cleanly back into Bind A-Pose coordinates
+ * using exact inverse skinning matrices from the avatar skeleton (zero sleeve distortion, 100% Mixamo-safe!).
+ */
+export function convertTPosePositionsToBindPose(
+  positions: Float32Array,
+  avatar: AvatarCollisionMesh
+): Float32Array {
+  if (
+    !avatar.isTPose ||
+    !avatar.bodyVertCount ||
+    !avatar.bodySkinIndices ||
+    !avatar.bodySkinWeights ||
+    !avatar.tposeToBindMatrices ||
+    avatar.tposeToBindMatrices.length === 0
+  ) {
+    return new Float32Array(positions);
+  }
+
+  const out = new Float32Array(positions.length);
+  const nVerts = positions.length / 3;
+  const vIn = new THREE.Vector3();
+  const vOut = new THREE.Vector3();
+  const vBone = new THREE.Vector3();
+  const invMats = avatar.tposeToBindMatrices;
+  const sIdx = avatar.bodySkinIndices;
+  const sWgt = avatar.bodySkinWeights;
+  const bCount = avatar.bodyVertCount;
+  const cs = avatar.cellSize;
+
+  for (let i = 0; i < nVerts; i++) {
+    const px = positions[i * 3];
+    const py = positions[i * 3 + 1];
+    const pz = positions[i * 3 + 2];
+    vIn.set(px, py, pz);
+
+    // Find nearest body vertex in the T-Pose spatial hash (expand search radius 1..2 cells if loose sleeve)
+    const cx = Math.floor(px / cs);
+    const cy = Math.floor(py / cs);
+    const cz = Math.floor(pz / cs);
+    let bestIdx = -1;
+    let bestD2 = Infinity;
+
+    for (let rad = 1; rad <= 3 && bestIdx < 0; rad++) {
+      for (let dx = -rad; dx <= rad; dx++) {
+        for (let dy = -rad; dy <= rad; dy++) {
+          for (let dz = -rad; dz <= rad; dz++) {
+            const bucket = avatar.buckets.get(hashCell(cx + dx, cy + dy, cz + dz));
+            if (!bucket) continue;
+            for (let k = 0; k < bucket.length; k++) {
+              const vi = bucket[k];
+              if (vi >= bCount) continue; // strict body skin vertices only
+              const vx = avatar.verts[vi * 3] - px;
+              const vy = avatar.verts[vi * 3 + 1] - py;
+              const vz = avatar.verts[vi * 3 + 2] - pz;
+              const d2 = vx * vx + vy * vy + vz * vz;
+              if (d2 < bestD2) {
+                bestD2 = d2;
+                bestIdx = vi;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (bestIdx < 0) {
+      out[i * 3] = px;
+      out[i * 3 + 1] = py;
+      out[i * 3 + 2] = pz;
+      continue;
+    }
+
+    // Apply exact Linear Blend Skinning inverse (T-Pose -> Bind A-Pose!)
+    vOut.set(0, 0, 0);
+    let wSum = 0;
+    const base4 = bestIdx * 4;
+    for (let j = 0; j < 4; j++) {
+      const w = sWgt[base4 + j];
+      if (w <= 1e-5) continue;
+      const bi = sIdx[base4 + j];
+      const mat = invMats[bi];
+      if (!mat) continue;
+      vBone.copy(vIn).applyMatrix4(mat);
+      vOut.addScaledVector(vBone, w);
+      wSum += w;
+    }
+    if (wSum > 1e-4) {
+      out[i * 3] = vOut.x / wSum;
+      out[i * 3 + 1] = vOut.y / wSum;
+      out[i * 3 + 2] = vOut.z / wSum;
+    } else {
+      out[i * 3] = px;
+      out[i * 3 + 1] = py;
+      out[i * 3 + 2] = pz;
+    }
+  }
+  return out;
+}
+
+/**
  * Extract exact body mesh vertices, outward normals, watertight multi-capsule inner core, and landmarks
- * (including measured shoulderCrestY!) directly from the live Three.js character group.
+ * directly from the live Three.js character group (supports Strict T-Pose SkinnedMesh extraction!).
  */
 export function buildAvatarCollisionFromThreeGroup(
   root: THREE.Object3D,
-  activeSlot: 'top' | 'bottom' | 'drape' | 'footwear' | 'headgear' = 'top'
+  activeSlot: 'top' | 'bottom' | 'drape' | 'footwear' | 'headgear' = 'top',
+  useSkinnedPose = false
 ): AvatarCollisionMesh {
   root.updateMatrixWorld(true);
   const posList: number[] = [];
@@ -47,8 +228,10 @@ export function buildAvatarCollisionFromThreeGroup(
   const nTmp = new THREE.Vector3();
   const normalMat = new THREE.Matrix3();
 
-  // Extract Body skin mesh PLUS underlying pants/tops when sewing outer layers so garments never clip underlayers!
-  let colMeshes: THREE.Mesh[] = [];
+  // Extract Body skin mesh FIRST (so indices 0..bodyVertCount-1 carry skin weights for T-Pose -> Bind bake!)
+  // PLUS underlying pants/tops when sewing outer layers so garments never clip underlayers!
+  const bodyMeshes: THREE.Mesh[] = [];
+  const underMeshes: THREE.Mesh[] = [];
   root.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (m.isMesh && m.geometry) {
@@ -62,11 +245,11 @@ export function buildAvatarCollisionFromThreeGroup(
         (nm.includes('bottom') || matName === 'bottom');
       const isTopUnder =
         activeSlot === 'drape' && (nm.includes('top') || matName === 'top');
-      if (isBody || isBottom || isTopUnder) {
-        colMeshes.push(m);
-      }
+      if (isBody) bodyMeshes.push(m);
+      else if (isBottom || isTopUnder) underMeshes.push(m);
     }
   });
+  let colMeshes: THREE.Mesh[] = [...bodyMeshes, ...underMeshes];
   if (colMeshes.length === 0) {
     root.traverse((obj) => {
       const m = obj as THREE.Mesh;
@@ -74,19 +257,73 @@ export function buildAvatarCollisionFromThreeGroup(
     });
   }
 
+  // Capture exact T-Pose -> Bind A-Pose inverse bone matrices from the primary Body SkinnedMesh!
+  let bodyVertCount = 0;
+  let bodySkinIndices: Uint16Array | undefined;
+  let bodySkinWeights: Float32Array | undefined;
+  let tposeToBindMatrices: THREE.Matrix4[] | undefined;
+
+  const skinIdxList: number[] = [];
+  const skinWgtList: number[] = [];
+
   for (const m of colMeshes) {
     const geo = m.geometry;
     const posAttr = geo.attributes.position;
     if (!posAttr) continue;
     if (!geo.attributes.normal) geo.computeVertexNormals();
     const nrmAttr = geo.attributes.normal;
+    const isSkinned = useSkinnedPose && (m as THREE.SkinnedMesh).isSkinnedMesh && (m as THREE.SkinnedMesh).skeleton;
+    const isPrimaryBody = bodyMeshes.includes(m);
+
+    if (isSkinned) {
+      const sm = m as THREE.SkinnedMesh;
+      sm.skeleton.update();
+      if (isPrimaryBody && !tposeToBindMatrices) {
+        // World-space T-Pose bone transform is: M_world_tpose = sm.matrixWorld * bone.matrixWorld * boneInverse
+        // Wait: Three.js boneMatrices already equal `bone.matrixWorld * boneInverse` (when bindMatrix = I)!
+        // Therefore inverse (T-Pose -> Bind A-Pose) in world space is `(bone.matrixWorld * boneInverse)^-1`!
+        const mats: THREE.Matrix4[] = [];
+        for (let b = 0; b < sm.skeleton.bones.length; b++) {
+          const boneM = new THREE.Matrix4().multiplyMatrices(
+            sm.skeleton.bones[b].matrixWorld,
+            sm.skeleton.boneInverses[b]
+          );
+          mats.push(boneM.invert());
+        }
+        tposeToBindMatrices = mats;
+      }
+    }
+
+    const sIdxAttr = isPrimaryBody ? geo.attributes.skinIndex : null;
+    const sWgtAttr = isPrimaryBody ? geo.attributes.skinWeight : null;
     normalMat.getNormalMatrix(m.matrixWorld);
+
     for (let i = 0; i < posAttr.count; i++) {
-      vTmp.fromBufferAttribute(posAttr, i).applyMatrix4(m.matrixWorld);
+      vTmp.fromBufferAttribute(posAttr, i);
+      if (isSkinned) {
+        (m as THREE.SkinnedMesh).applyBoneTransform(i, vTmp);
+      }
+      vTmp.applyMatrix4(m.matrixWorld);
       nTmp.fromBufferAttribute(nrmAttr, i).applyMatrix3(normalMat).normalize();
       posList.push(vTmp.x, vTmp.y, vTmp.z);
       nrmList.push(nTmp.x, nTmp.y, nTmp.z);
+
+      if (isPrimaryBody) {
+        bodyVertCount++;
+        if (sIdxAttr && sWgtAttr) {
+          skinIdxList.push(sIdxAttr.getX(i), sIdxAttr.getY(i), sIdxAttr.getZ(i), sIdxAttr.getW(i));
+          skinWgtList.push(sWgtAttr.getX(i), sWgtAttr.getY(i), sWgtAttr.getZ(i), sWgtAttr.getW(i));
+        } else {
+          skinIdxList.push(0, 0, 0, 0);
+          skinWgtList.push(1, 0, 0, 0);
+        }
+      }
     }
+  }
+
+  if (bodyVertCount > 0 && skinIdxList.length === bodyVertCount * 4) {
+    bodySkinIndices = new Uint16Array(skinIdxList);
+    bodySkinWeights = new Float32Array(skinWgtList);
   }
 
   const verts = new Float32Array(posList);
@@ -313,7 +550,19 @@ export function buildAvatarCollisionFromThreeGroup(
     { a: knR, b: anR, r: 0.044, upperBody: false },
   ];
 
-  return { cellSize, buckets, verts, normals, capsules, landmarks };
+  return {
+    cellSize,
+    buckets,
+    verts,
+    normals,
+    capsules,
+    landmarks,
+    isTPose: useSkinnedPose,
+    bodyVertCount,
+    bodySkinIndices,
+    bodySkinWeights,
+    tposeToBindMatrices,
+  };
 }
 
 function smoothstep01(t: number): number {
