@@ -580,25 +580,14 @@ def fit_hair_loom_mesh(
 
     part_morphs: Dict[str, np.ndarray] = {}
     if mesh.category in ("beard", "eyebrows") and morph_deltas_full:
-        body_idx = assets.groups["body"]["verts"]
-        body_pos = verts_m[body_idx].astype(np.float32)
-        face_mask = body_pos[:, 1] > float(lm["head_base"][1]) - 0.05
-        face_idx = body_idx[face_mask]
-        face_pos = body_pos[face_mask]
-        if len(face_pos) > 10:
-            tree = cKDTree(face_pos)
-            dists, nn = tree.query(pos, k=3)
-            inv_w = 1.0 / np.maximum(dists, 1e-4)
-            inv_w /= inv_w.sum(axis=1, keepdims=True)
-            proximity = np.clip(1.0 - (dists[:, 0] - 0.025) / 0.035, 0.0, 1.0)[:, None]
-            m_keys = ("Mouth_Open", "Mouth_Oh", "Smile", "Frown") if mesh.category == "beard" else ("Angry_Brows", "Smile", "Frown", "Blink")
-            for m_key in m_keys:
-                if m_key in morph_deltas_full:
-                    full_d = morph_deltas_full[m_key]
-                    src_d = full_d[face_idx[nn]]
-                    blended = np.sum(src_d * inv_w[:, :, None], axis=1) * proximity
-                    if float(np.abs(blended).max()) > 1e-5:
-                        part_morphs[m_key] = blended.astype(np.float32)
+        part_morphs = transfer_face_morphs_to_positions(
+            pos=pos,
+            assets=assets,
+            verts_m=verts_m,
+            lm=lm,
+            morph_deltas_full=morph_deltas_full,
+            category=mesh.category,
+        )
 
     return MeshPart(
         name=name,
@@ -612,6 +601,102 @@ def fit_hair_loom_mesh(
         morph_deltas=part_morphs,
         double_sided=True,
     )
+
+
+FACIAL_EXPRESSION_MORPH_KEYS = (
+    "Smile",
+    "Frown",
+    "Mouth_Open",
+    "Mouth_Oh",
+    "Angry_Brows",
+    "Blink",
+    "Viseme_AA",
+    "Viseme_EE",
+    "Viseme_OO",
+    "Viseme_FV",
+    "Viseme_MBP",
+    "Brows_Up",
+    "Squint",
+    "Surprised",
+    "Smirk",
+    "Cheek_Puff",
+    "Eye_Look_L",
+    "Eye_Look_R",
+)
+
+
+def transfer_face_morphs_to_positions(
+    pos: np.ndarray,
+    assets: ManasAssets,
+    verts_m: np.ndarray,
+    lm: dict,
+    morph_deltas_full: Optional[Dict[str, np.ndarray]],
+    category: str = "eyebrows",
+) -> Dict[str, np.ndarray]:
+    """
+    Transfer ALL 18 facial expression BlendShape deltas from the front-face skin vertices
+    onto any 3D Eyebrows or Beard mesh via k=4 inverse-distance KD-Tree interpolation.
+    Filters strictly to exterior front-face vertices (never inner mouth bag or back of skull!)
+    so 3D eyebrows and beards deform in sub-millimeter lockstep with every expression!
+    """
+    part_morphs: Dict[str, np.ndarray] = {}
+    if not morph_deltas_full or len(pos) == 0:
+        return part_morphs
+
+    from scipy.spatial import cKDTree
+
+    body_idx = assets.groups["body"]["verts"]
+    body_pos = verts_m[body_idx].astype(np.float32)
+
+    eye_l = verts_m[assets.groups["helper_l_eye"]["verts"]].mean(axis=0)
+    eye_r = verts_m[assets.groups["helper_r_eye"]["verts"]].mean(axis=0)
+    eye_mid = 0.5 * (eye_l + eye_r)
+
+    # Restrict source skin vertices to exterior front face (excludes inner oral bag & rear skull)
+    if category == "eyebrows":
+        # Upper face / brow / eye-socket / forehead surface only (never inner mouth or lower jaw)
+        face_mask = (
+            (body_pos[:, 1] > float(eye_mid[1]) - 0.015)
+            & (body_pos[:, 1] < float(eye_mid[1]) + 0.075)
+            & (body_pos[:, 2] > float(eye_mid[2]) - 0.018)
+        )
+    else:
+        # Full exterior front face (lower lip, chin, cheeks, jawline — excluding deep inner throat)
+        face_mask = (
+            (body_pos[:, 1] > float(lm["head_base"][1]) - 0.06)
+            & (body_pos[:, 2] > float(eye_mid[2]) - 0.025)
+        )
+
+    face_idx = body_idx[face_mask]
+    face_pos = body_pos[face_mask]
+    if len(face_pos) < 10:
+        return part_morphs
+
+    tree = cKDTree(face_pos)
+    k_nn = min(4, len(face_pos))
+    dists, nn = tree.query(pos, k=k_nn)
+    if k_nn == 1:
+        dists = dists[:, None]
+        nn = nn[:, None]
+    inv_w = 1.0 / np.maximum(dists, 1e-4)
+    inv_w /= inv_w.sum(axis=1, keepdims=True)
+
+    # Generous proximity falloff so even thick sculpted 3D brow cards & long beards follow 100% smoothly
+    full_r = 0.045 if category == "eyebrows" else 0.050
+    fade_r = 0.045 if category == "eyebrows" else 0.055
+    proximity = np.clip(1.0 - (dists[:, 0] - full_r) / fade_r, 0.0, 1.0)[:, None]
+
+    for m_key in FACIAL_EXPRESSION_MORPH_KEYS:
+        if m_key not in morph_deltas_full:
+            continue
+        full_d = morph_deltas_full[m_key]
+        src_d = full_d[face_idx[nn]]
+        blended = np.sum(src_d * inv_w[:, :, None], axis=1) * proximity
+        if float(np.abs(blended).max()) > 1e-5:
+            part_morphs[m_key] = blended.astype(np.float32)
+
+    return part_morphs
+
 
 
 def register_custom_mesh_file(

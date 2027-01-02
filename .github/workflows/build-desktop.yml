@@ -118,21 +118,21 @@ jobs:
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v7.0.0' }}
-          name: "Manas v7.0.0 — Blender-Native Studio, 1-Click Blender Export, T-Pose Cloth Sewing & Anti-Clipping"
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v7.0.1' }}
+          name: "Manas v7.0.1 — Blender-Native Studio, 1-Click Blender Export, T-Pose Cloth Sewing & Anti-Clipping"
           make_latest: true
           body: |
-            ## Manas v7.0.0 — Blender-Native Studio, 1-Click Blender Export & Game-Dev Suite
+            ## Manas v7.0.1 — Blender-Native Studio, 1-Click Blender Export & Game-Dev Suite
 
             **No Python, No Node.js, No Terminal Required!** Just download and double-click:
 
-            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-7.0.0.exe`
-            - **Windows Portable (Instant Run, No Install):** `Manas-7.0.0-Portable.exe`
-            - **Linux:** `Manas-7.0.0.AppImage`
+            - **Windows Installer (Recommended — Desktop & Start Menu Shortcut):** `Manas-Setup-7.0.1.exe`
+            - **Windows Portable (Instant Run, No Install):** `Manas-7.0.1-Portable.exe`
+            - **Linux:** `Manas-7.0.1.AppImage`
 
             *(Windows SmartScreen note: Click **More info → Run anyway** on first launch.)*
 
-            ### What's New in v7.0.0
+            ### What's New in v7.0.1
             - **Multi-Layer Garment Anti-Clipping**: Automatic KD-Tree layered push-out solver ensures long T-shirts, kurtas, and outer drapes sit cleanly over overlapping pants/bottoms with zero fabric clipping.
             - **Strict T-Pose Cloth Studio + Separate Top / Bottom / Drape / Shoes / Headgear Tabs**: Design sleeves cleanly on straight horizontal T-Pose arms, auto-bake back to the 100% Mixamo-compatible Bind A-Pose rig, and work across 5 independent slot tabs with zero UI overlap.
             - **Click-to-Stamp Image & Text Decals on Cloth**: Stamp custom PNG logos, motifs, or text directly onto 2D cloth panels and drag/scale/rotate directly on the canvas.
@@ -167,5 +167,5 @@ jobs:
       - name: Attach macOS DMG to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v7.0.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v7.0.1' }}
           files: dist-desktop/Manas-*.dmg

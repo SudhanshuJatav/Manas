@@ -518,14 +518,27 @@ def generate_skin_textures(spec: CharacterSpec, size: int = 512) -> PBRMaterialT
     lrx, lry = int(0.0085 * size), int(0.022 * size)
     draw.ellipse([lx - lrx, ly - lry, lx + lrx, ly + lry], fill=lip_col)
 
+    # 2b. Dark inner oral cavity UV island (u in [0.768, 0.925], glTF v in [0.855, 0.992] -> zero hand overlap!)
+    # Ensures opening the mouth (Mouth_Open / Viseme_AA / Yell / Surprised) reveals a realistic dark mouth interior!
+    ox0, oy0 = uv_px(0.768, 0.855)
+    ox1, oy1 = uv_px(0.926, 0.996)
+    draw.rectangle([ox0, oy0, ox1, oy1], fill=(54, 19, 21, 245))
+    # Deeper throat shadow toward the back of the oral bag
+    tx0, ty0 = uv_px(0.790, 0.875)
+    tx1, ty1 = uv_px(0.895, 0.960)
+    draw.ellipse([tx0, ty0, tx1, ty1], fill=(28, 10, 12, 235))
+
     # 3. Expressive eyebrows around (u=0.820, v=0.483 & 0.551)
+    # Soften flat painted 2D brow into a subtle brow-bone shadow when 3D sculpted eyebrows are equipped!
     hair_rgb = hex_to_rgb(spec.hair.color)
     gray = float(spec.hair.graying)
+    has_3d_brows = bool(spec.hair.eyebrows_custom_mhclo)
+    brow_alpha = 52 if has_3d_brows else 220
     brow_rgb = (
         int(hair_rgb[0] * (1 - 0.5 * gray) + 150 * 0.5 * gray),
         int(hair_rgb[1] * (1 - 0.5 * gray) + 150 * 0.5 * gray),
         int(hair_rgb[2] * (1 - 0.5 * gray) + 150 * 0.5 * gray),
-        220,
+        brow_alpha,
     )
     brow_thickness = max(2, int((0.0058 if spec.body.gender > 0.5 else 0.0038) * size))
     draw.line([uv_px(0.823, 0.502), uv_px(0.817, 0.484), uv_px(0.823, 0.464)], fill=brow_rgb, width=brow_thickness, joint="curve")

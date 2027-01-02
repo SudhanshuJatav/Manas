@@ -141,7 +141,7 @@ def assemble_character(
             all_weights=assets.weights,
             tris_v=eg["tris_v"],
             tris_vt=eg["tris_vt"],
-            morph_deltas_full=None,
+            morph_deltas_full=morph_deltas_full,
         )
         # Remap eye UVs cleanly into spherical front projection so iris faces +Z!
         if len(ep.positions) > 0:

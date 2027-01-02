@@ -2033,7 +2033,7 @@ export function App() {
             </div>
             <span className="text-[13px] font-semibold tracking-tight text-white">Manas</span>
             <span className="rounded-full border border-white/[0.14] bg-white/[0.06] px-2 py-0.5 font-mono text-[9.5px] font-semibold text-zinc-300">
-              v7.0
+              v7.0.1
             </span>
           </div>
 

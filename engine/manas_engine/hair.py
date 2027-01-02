@@ -1148,7 +1148,10 @@ def build_hair_and_accessories(
         if b_asset.is_hair_loom:
             bp = fit_hair_loom_mesh(b_asset, assets, verts, lm, "Beard", "Beard", morph_deltas_full=morph_deltas_full)
         else:
+            from .mhclo_loader import transfer_face_morphs_to_positions
             bp = fit_custom_free_mesh(b_asset, assets, verts, "Beard", "Beard", auto_conform=False)
+            if len(bp.positions) > 0 and morph_deltas_full:
+                bp.morph_deltas = transfer_face_morphs_to_positions(bp.positions, assets, verts, lm, morph_deltas_full, category="beard")
         if len(bp.positions) > 0:
             parts.append(bp)
 
@@ -1158,7 +1161,10 @@ def build_hair_and_accessories(
         if e_asset.is_hair_loom:
             ep = fit_hair_loom_mesh(e_asset, assets, verts, lm, "Eyebrows", "Eyebrows", morph_deltas_full=morph_deltas_full)
         else:
+            from .mhclo_loader import transfer_face_morphs_to_positions
             ep = fit_custom_free_mesh(e_asset, assets, verts, "Eyebrows", "Eyebrows", auto_conform=False)
+            if len(ep.positions) > 0 and morph_deltas_full:
+                ep.morph_deltas = transfer_face_morphs_to_positions(ep.positions, assets, verts, lm, morph_deltas_full, category="eyebrows")
         if len(ep.positions) > 0:
             parts.append(ep)
 

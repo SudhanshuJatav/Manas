@@ -49,6 +49,39 @@ export function computeStrictTPoseBonePoses(
   const RAD2DEG = 180 / Math.PI;
   const poses: Record<string, { rx: number; ry: number; rz: number }> = {};
 
+  // Save current rotations on upper-body/arm chain and temporarily reset to clean Bind A-Pose
+  // so calling this function repeatedly (even when ALREADY in T-Pose!) is 100% idempotent and NEVER flaps!
+  const chainNames = [
+    'Hips',
+    'Spine',
+    'Spine1',
+    'Spine2',
+    'Chest',
+    'UpperChest',
+    'LeftShoulder',
+    'RightShoulder',
+    'LeftUpperArm',
+    'RightUpperArm',
+    'LeftLowerArm',
+    'RightLowerArm',
+    'LeftHand',
+    'RightHand',
+  ];
+  const savedQuats: Array<{ node: THREE.Object3D; q: THREE.Quaternion }> = [];
+  for (const bn of chainNames) {
+    const nd = bonesMap[bn];
+    if (nd) {
+      savedQuats.push({ node: nd, q: nd.quaternion.clone() });
+      nd.quaternion.identity();
+    }
+  }
+  const rootAnchor = bonesMap['Hips'] || bonesMap['Spine'] || bonesMap['LeftUpperArm'];
+  if (rootAnchor) {
+    let top: THREE.Object3D = rootAnchor;
+    while (top.parent) top = top.parent;
+    top.updateMatrixWorld(true);
+  }
+
   const alignArmSide = (side: 'Left' | 'Right') => {
     const signX = side === 'Left' ? 1 : -1;
     const uNode = bonesMap[`${side}UpperArm`];
@@ -78,7 +111,6 @@ export function computeStrictTPoseBonePoses(
     };
 
     // Temporarily apply upper arm rotation so we can straighten any residual forearm/elbow bend dead-flat!
-    const prevQ = uNode.quaternion.clone();
     uNode.rotation.set(eU.x, eU.y, eU.z, 'XYZ');
     uNode.updateMatrixWorld(true);
 
@@ -101,13 +133,21 @@ export function computeStrictTPoseBonePoses(
         };
       }
     }
-
-    uNode.quaternion.copy(prevQ);
-    uNode.updateMatrixWorld(true);
   };
 
   alignArmSide('Left');
   alignArmSide('Right');
+
+  // Restore saved quaternions cleanly
+  for (const { node, q } of savedQuats) {
+    node.quaternion.copy(q);
+  }
+  if (rootAnchor) {
+    let top: THREE.Object3D = rootAnchor;
+    while (top.parent) top = top.parent;
+    top.updateMatrixWorld(true);
+  }
+
   return poses;
 }
 

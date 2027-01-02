@@ -727,6 +727,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
   const clipsRef = useRef<THREE.AnimationClip[]>([]);
   const bonesMapRef = useRef<Record<string, THREE.Object3D>>({});
   const restPosMapRef = useRef<Record<string, THREE.Vector3>>({});
+  const strictTPoseCacheRef = useRef<Record<string, BonePose> | null>(null);
   const customClockRef = useRef<number>(0);
   const isDraggingGizmoRef = useRef<boolean>(false);
   const gizmoPinnedFeetRef = useRef<{ left: THREE.Vector3; right: THREE.Vector3 } | null>(null);
@@ -879,6 +880,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     orthoMode,
     stressTestActive,
     hiddenParts,
+    expressions,
   });
   stateRef.current = {
     workspaceMode,
@@ -932,6 +934,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     orthoMode,
     stressTestActive,
     hiddenParts,
+    expressions,
   };
 
   const applyPoseToBones = (poses: Record<string, BonePose>) => {
@@ -1899,6 +1902,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
             }
           }
         });
+        syncLiveHairLoomExpressions(targetExpr);
 
         const f = headFrameRef.current;
         camera.position.set(0.06, f.skullCenter[1] - 0.02, f.skullCenter[2] + 0.72);
@@ -1938,6 +1942,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         for (const sm of savedMorphs) {
           for (let i = 0; i < sm.values.length; i++) sm.mesh.morphTargetInfluences[i] = sm.values[i];
         }
+        syncLiveHairLoomExpressions(stateRef.current.expressions);
       }
     };
   }, [capturePortraitRef]);
@@ -3044,8 +3049,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       const st = stateRef.current;
 
       if (st.clothSimActive) {
-        // Hold avatar strictly in dead-level horizontal T-Pose during 2D->3D Cloth Sewing & Draping!
-        applyPoseToBones(computeStrictTPoseBonePoses(bonesMapRef.current));
+        // Hold avatar strictly & rock-steady in dead-level horizontal T-Pose during 2D->3D Cloth Sewing & Draping!
+        if (!strictTPoseCacheRef.current && Object.keys(bonesMapRef.current).length > 0) {
+          strictTPoseCacheRef.current = computeStrictTPoseBonePoses(bonesMapRef.current);
+        }
+        if (strictTPoseCacheRef.current) {
+          applyPoseToBones(strictTPoseCacheRef.current);
+        }
         if (st.clothSimRunning && clothSimRef.current && avatarColRef.current && st.clothPatternProject) {
           const sim = clothSimRef.current;
           sim.step(st.clothPatternProject, avatarColRef.current, 4);
@@ -3277,7 +3287,50 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     }
   }, [workspaceMode, poseMode, selectedBone, selectedIKHandle, gizmoMode, axisLock, showRigWidgets, glbBuffer]);
 
-  // Live 60 FPS Facial BlendShape Expressions (Smile, Frown, Mouth_Open, Mouth_Oh, Angry_Brows, Blink)
+  // Helper: deform live unbaked Hair Loom Eyebrows & Beard meshes in 100% lockstep with Body facial morph targets!
+  const syncLiveHairLoomExpressions = (exprMap: Record<string, number> | undefined) => {
+    const grp = hairLoomGroupRef.current;
+    if (!grp || !exprMap) return;
+    grp.traverse((child: any) => {
+      if (!child.isMesh || !child.userData?.restPositions || !child.userData?.faceBindVertIdx || !child.userData?.faceBindMesh) {
+        return;
+      }
+      const restPos: Float32Array = child.userData.restPositions;
+      const bindIdx: Int32Array = child.userData.faceBindVertIdx;
+      const bodyMesh: THREE.Mesh = child.userData.faceBindMesh;
+      const dict = bodyMesh.morphTargetDictionary;
+      const morphPositions = bodyMesh.geometry?.morphAttributes?.position as THREE.BufferAttribute[] | undefined;
+      if (!dict || !morphPositions) return;
+
+      const posAttr = child.geometry.attributes.position as THREE.BufferAttribute;
+      const dst = posAttr.array as Float32Array;
+      dst.set(restPos);
+
+      for (const [k, rawVal] of Object.entries(exprMap)) {
+        const w = Number(rawVal) || 0;
+        if (Math.abs(w) < 1e-4) continue;
+        const mIdx = dict[k];
+        if (mIdx === undefined) continue;
+        const mAttr = morphPositions[mIdx];
+        if (!mAttr) continue;
+        const mArr = mAttr.array as Float32Array;
+        const nVerts = bindIdx.length;
+        for (let i = 0; i < nVerts; i++) {
+          const bvi = bindIdx[i];
+          if (bvi < 0) continue;
+          const b3 = bvi * 3;
+          const d3 = i * 3;
+          dst[d3] += mArr[b3] * w;
+          dst[d3 + 1] += mArr[b3 + 1] * w;
+          dst[d3 + 2] += mArr[b3 + 2] * w;
+        }
+      }
+      posAttr.needsUpdate = true;
+      child.geometry.computeVertexNormals();
+    });
+  };
+
+  // Live 60 FPS Facial BlendShape Expressions (all 18 emotions & visemes across Body, Eyes, Baked + Live Eyebrows & Beard!)
   useEffect(() => {
     const root = modelGroupRef.current;
     if (!root || !expressions) return;
@@ -3291,7 +3344,8 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         }
       }
     });
-  }, [expressions, glbBuffer]);
+    syncLiveHairLoomExpressions(expressions);
+  }, [expressions, glbBuffer, avatarMeshVersion]);
 
   // Load new GLB
   useEffect(() => {
@@ -3353,6 +3407,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
         // Extract exact morphed body surface + landmarks in bind A-pose (or Strict T-Pose if in Cloth Studio)
         applyPoseToBones({});
         root.updateMatrixWorld(true);
+        strictTPoseCacheRef.current = computeStrictTPoseBonePoses(bmap);
         hairLoomHeadRestInvRef.current = bmap['Head'] ? bmap['Head'].matrixWorld.clone().invert() : null;
         if (hairLoomGroupRef.current) {
           hairLoomGroupRef.current.userData.liveHeightDeltaY = 0;
@@ -3586,11 +3641,12 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       return;
     }
 
-    // Lock avatar strictly in horizontal T-Pose (compute from clean bind pose!) & rebuild skinned layer-aware collision!
+    // Lock avatar strictly in horizontal T-Pose (using cached Bind->T-Pose angles!) & rebuild skinned layer-aware collision!
     if (mixerRef.current) mixerRef.current.stopAllAction();
-    applyPoseToBones({});
-    root.updateMatrixWorld(true);
-    applyPoseToBones(computeStrictTPoseBonePoses(bonesMapRef.current));
+    if (!strictTPoseCacheRef.current) {
+      strictTPoseCacheRef.current = computeStrictTPoseBonePoses(bonesMapRef.current);
+    }
+    applyPoseToBones(strictTPoseCacheRef.current);
     root.updateMatrixWorld(true);
     avatarColRef.current = buildAvatarCollisionFromThreeGroup(root, clothPatternProject.slot, true);
 
@@ -4188,6 +4244,70 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
       mesh.name = layerKey === 'hair' ? 'HairLoom_Hair' : layerKey === 'beard' ? 'HairLoom_Beard' : 'HairLoom_Eyebrows';
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+
+      // Bind live unbaked Eyebrows & Beard vertices to nearest exterior front-face Body vertex
+      // so all 18 facial expressions move them in real-time lockstep even BEFORE baking!
+      if ((layerKey === 'eyebrows' || layerKey === 'beard') && modelGroupRef.current) {
+        let bodyMesh: THREE.Mesh | null = null;
+        modelGroupRef.current.traverse((obj: any) => {
+          if (bodyMesh) return;
+          if (obj.isMesh && obj.morphTargetDictionary && obj.geometry?.morphAttributes?.position?.length) {
+            const nm = (obj.name || '').toLowerCase();
+            if (nm.includes('body') || nm.includes('character') || nm.includes('skin') || !nm.includes('eye')) {
+              bodyMesh = obj;
+            }
+          }
+        });
+        if (bodyMesh) {
+          const bPosAttr = (bodyMesh as THREE.Mesh).geometry.attributes.position as THREE.BufferAttribute;
+          const bArr = bPosAttr.array as Float32Array;
+          const bCount = bPosAttr.count;
+          const eyeY = frame.skullCenter[1] - frame.ry * 0.14;
+          const faceMinY = layerKey === 'eyebrows' ? eyeY - 0.02 : frame.skullCenter[1] - frame.ry * 1.35;
+          const faceMaxY = layerKey === 'eyebrows' ? eyeY + 0.085 : eyeY + 0.04;
+          const faceMinZ = frame.skullCenter[2] + 0.005;
+
+          const candIndices: number[] = [];
+          for (let j = 0; j < bCount; j++) {
+            const j3 = j * 3;
+            const by = bArr[j3 + 1];
+            const bz = bArr[j3 + 2];
+            if (by >= faceMinY && by <= faceMaxY && bz >= faceMinZ) {
+              candIndices.push(j);
+            }
+          }
+          if (candIndices.length > 0) {
+            const nV = built.positions.length / 3;
+            const bindIdx = new Int32Array(nV);
+            const maxDistSq = (layerKey === 'eyebrows' ? 0.055 : 0.075) ** 2;
+            for (let i = 0; i < nV; i++) {
+              const i3 = i * 3;
+              const px = built.positions[i3];
+              const py = built.positions[i3 + 1];
+              const pz = built.positions[i3 + 2];
+              let bestD = Infinity;
+              let bestJ = -1;
+              for (let c = 0; c < candIndices.length; c++) {
+                const j = candIndices[c];
+                const j3 = j * 3;
+                const dx = bArr[j3] - px;
+                const dy = bArr[j3 + 1] - py;
+                const dz = bArr[j3 + 2] - pz;
+                const d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < bestD) {
+                  bestD = d2;
+                  bestJ = j;
+                }
+              }
+              bindIdx[i] = bestD <= maxDistSq ? bestJ : -1;
+            }
+            mesh.userData.restPositions = new Float32Array(built.positions);
+            mesh.userData.faceBindVertIdx = bindIdx;
+            mesh.userData.faceBindMesh = bodyMesh;
+          }
+        }
+      }
+
       grp.add(mesh);
     };
 
@@ -4236,6 +4356,7 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     }
     scene.add(grp);
     hairLoomGroupRef.current = grp;
+    syncLiveHairLoomExpressions(stateRef.current.expressions);
 
     onHairLoomStats?.({
       hairTris,
@@ -4357,10 +4478,13 @@ export const Viewport3D: React.FC<Viewport3DProps> = ({
     if (!mixer || poseMode) return;
     mixer.stopAllAction();
     if (clothSimActive) {
-      applyPoseToBones({});
-      if (modelGroupRef.current) modelGroupRef.current.updateMatrixWorld(true);
-      applyPoseToBones(computeStrictTPoseBonePoses(bonesMapRef.current));
-      if (modelGroupRef.current) modelGroupRef.current.updateMatrixWorld(true);
+      if (!strictTPoseCacheRef.current && Object.keys(bonesMapRef.current).length > 0) {
+        strictTPoseCacheRef.current = computeStrictTPoseBonePoses(bonesMapRef.current);
+      }
+      if (strictTPoseCacheRef.current) {
+        applyPoseToBones(strictTPoseCacheRef.current);
+        if (modelGroupRef.current) modelGroupRef.current.updateMatrixWorld(true);
+      }
       return;
     }
     if ((workspaceMode === 'hair' && hairLoomActive) || activeClip === 'BindPose') {

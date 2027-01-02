@@ -113,10 +113,10 @@ const ZERO_18_EXPRESSIONS: Record<string, number> = {
 
 const EXPRESSION_PRESETS: Record<string, { label: string; values: Record<string, number> }> = {
   neutral: { label: 'Neutral', values: { ...ZERO_18_EXPRESSIONS } },
-  happy: { label: 'Happy', values: { ...ZERO_18_EXPRESSIONS, Smile: 0.9, Brows_Up: 0.2, Mouth_Open: 0.18 } },
-  talk: { label: 'Talk', values: { ...ZERO_18_EXPRESSIONS, Smile: 0.22, Viseme_AA: 0.72, Mouth_Open: 0.45 } },
-  yell: { label: 'Yell!', values: { ...ZERO_18_EXPRESSIONS, Frown: 0.65, Mouth_Open: 1.0, Angry_Brows: 1.0, Squint: 0.35 } },
-  surprised: { label: 'Shock', values: { ...ZERO_18_EXPRESSIONS, Surprised: 0.9, Brows_Up: 0.85, Mouth_Oh: 0.7 } },
+  happy: { label: 'Happy', values: { ...ZERO_18_EXPRESSIONS, Smile: 0.9, Brows_Up: 0.2, Mouth_Open: 0.14 } },
+  talk: { label: 'Talk', values: { ...ZERO_18_EXPRESSIONS, Smile: 0.18, Viseme_AA: 0.65 } },
+  yell: { label: 'Yell!', values: { ...ZERO_18_EXPRESSIONS, Frown: 0.45, Mouth_Open: 0.85, Angry_Brows: 0.95, Squint: 0.22 } },
+  surprised: { label: 'Shock', values: { ...ZERO_18_EXPRESSIONS, Surprised: 0.95 } },
   smirk: { label: 'Smirk', values: { ...ZERO_18_EXPRESSIONS, Smirk: 0.9, Squint: 0.22 } },
 };
 

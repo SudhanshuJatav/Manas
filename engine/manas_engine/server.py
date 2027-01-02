@@ -92,7 +92,7 @@ async def _lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Manas Character Studio Engine", version="7.0.0", lifespan=_lifespan)
+app = FastAPI(title="Manas Character Studio Engine", version="7.0.1", lifespan=_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -112,7 +112,7 @@ def health():
     return {
         "status": "ok",
         "app": "Manas",
-        "version": "7.0.0",
+        "version": "7.0.1",
         "targets_loaded": len(assets.targets),
         "bones": len(assets.rig_bones),
         "mhclo_assets": len(mh_lib),
